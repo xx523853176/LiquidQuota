@@ -1,0 +1,2156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Google AI 多源用量监控</title>
+<style>
+  :root {
+    --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --pill-opt-y: 0px;
+    /* 2B：清透薄玻璃 + 上亮下暗立体玻璃受光边 */
+    --text-1: #FFFFFF;
+    --text-2: rgba(255, 255, 255, 0.90);
+    --text-3: rgba(255, 255, 255, 0.78);
+    --tshadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 8px rgba(0, 0, 0, 0.28);
+    --div: rgba(255, 255, 255, 0.09);
+    --track: rgba(255, 255, 255, 0.14);
+    --btn-bg: rgba(255, 255, 255, 0.07);
+    --btn-bd: rgba(255, 255, 255, 0.13);
+    --btn-hv: rgba(255, 255, 255, 0.16);
+    --ring-inner: rgba(0, 0, 0, 0.34);
+    --mono-icon: rgba(255, 255, 255, 0.94);
+    --c-gem: #5B9BFF;
+    --c-aggem: #9D7BFF;
+    --c-agcg: #D97757;
+    --c-studio: #34C78A;
+    --c-warn-txt: #FDE68A;
+    --c-crit-txt: #FECDD3;
+    --c-exh-txt: #FDA4AF;
+    --c-bar-warn: #FBBF24;
+    --c-bar-crit: #FF6B7A;
+    --c-bar-exh: #F43F5E;
+    --spark-grid: rgba(255, 255, 255, 0.10);
+    --spark-txt: rgba(255, 255, 255, 0.72);
+    --spark-shadow: rgba(0, 0, 0, 0.30);
+  }
+  body.native-backdrop.native-light {
+    color-scheme: light;
+    --c-gem: #2563EB;
+    --c-aggem: #7C3AED;
+    --c-agcg: #EA580C;
+    --c-studio: #059669;
+    --text-1: #141821;
+    --text-2: rgba(20, 24, 33, 0.84);
+    --text-3: rgba(20, 24, 33, 0.72);
+    --tshadow: none;
+    --div: rgba(15, 23, 42, 0.12);
+    --track: rgba(15, 23, 42, 0.12);
+    --btn-bg: rgba(15, 23, 42, 0.06);
+    --btn-bd: rgba(15, 23, 42, 0.12);
+    --btn-hv: rgba(15, 23, 42, 0.12);
+    --ring-inner: rgba(255, 255, 255, 0.62);
+    --mono-icon: #141821;
+    --c-warn-txt: #B45309;
+    --c-crit-txt: #BE123C;
+    --c-exh-txt: #9F1239;
+    --c-bar-warn: #D97706;
+    --c-bar-crit: #E11D48;
+    --c-bar-exh: #BE123C;
+    --spark-grid: rgba(15, 23, 42, 0.12);
+    --spark-txt: rgba(20, 24, 33, 0.72);
+    --spark-shadow: transparent;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    font-family: var(--pill-font);
+    color: var(--text-1);
+    text-shadow: var(--tshadow);
+  }
+
+  /* WebGL Liquid Glass Shader 承担形状裁切、折射、柔焦与菲涅尔亮边 */
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    background: transparent;
+    border: none;
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+  }
+  body.native-backdrop.mode-full .shell {
+    border-radius: 8px;
+    overflow: hidden;
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+  body.native-backdrop.mode-dock-right .shell,
+  body.native-backdrop.mode-dock-left .shell,
+  body.native-backdrop.mode-notch .shell {
+    border-radius: 10px;
+    overflow: hidden;
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+  body.native-backdrop.mode-full.native-light .shell,
+  body.native-backdrop.mode-dock-right.native-light .shell,
+  body.native-backdrop.mode-dock-left.native-light .shell,
+  body.native-backdrop.mode-notch.native-light .shell {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+  }
+  body.native-backdrop.native-light .plan-badge {
+    background: rgba(124, 58, 237, 0.12);
+    border-color: rgba(124, 58, 237, 0.32);
+    color: #5B21B6;
+  }
+  body.native-backdrop.native-light .hero::after {
+    background-image:
+      linear-gradient(90deg, rgba(15, 23, 42, 0.12), rgba(15, 23, 42, 0.12)),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.55));
+  }
+  body.native-backdrop.native-light .src-item:not(:last-child)::after {
+    background-image:
+      linear-gradient(90deg, transparent 0%, rgba(15, 23, 42, 0.10) 10%, rgba(15, 23, 42, 0.10) 90%, transparent 100%),
+      linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.50) 10%, rgba(255, 255, 255, 0.50) 90%, transparent 100%);
+  }
+  body.native-backdrop.native-light .alert-pill.warn,
+  body.native-backdrop.native-light .notch-pill.warn {
+    background: rgba(217, 119, 6, 0.14);
+    border-color: rgba(217, 119, 6, 0.35);
+    color: #B45309;
+  }
+  body.native-backdrop.native-light .alert-pill.crit,
+  body.native-backdrop.native-light .alert-pill.exhausted,
+  body.native-backdrop.native-light .notch-pill.crit,
+  body.native-backdrop.native-light .notch-pill.exhausted {
+    background: rgba(225, 29, 72, 0.14);
+    border-color: rgba(225, 29, 72, 0.36);
+    color: #BE123C;
+  }
+  body.native-backdrop.native-light .notch-pill.warn b { color: var(--c-warn-txt); }
+  body.native-backdrop.native-light .notch-pill.crit b { color: var(--c-crit-txt); }
+  body.native-backdrop.native-light .notch-pill.exhausted b { color: var(--c-exh-txt); }
+  body.native-backdrop.native-light .spark-tab {
+    color: rgba(20, 24, 33, 0.56);
+  }
+  body.native-backdrop.native-light .spark-tab:hover {
+    color: rgba(20, 24, 33, 0.88);
+  }
+  body.native-backdrop.native-light .spark-tab.active {
+    color: #141821;
+    background: rgba(15, 23, 42, 0.08);
+    border-color: rgba(15, 23, 42, 0.14);
+  }
+  body.native-backdrop.native-light .spark-box {
+    background: rgba(15, 23, 42, 0.075);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+  }
+  body:not(.native-backdrop) .bar-track {
+    background: rgba(0, 0, 0, 0.24);
+    box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.12);
+  }
+  body:not(.native-backdrop) .live-pill {
+    background: rgba(0, 0, 0, 0.20);
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+  body:not(.native-backdrop) .spark-tab.active {
+    background: rgba(0, 0, 0, 0.26);
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+  body:not(.native-backdrop) .spark-box {
+    background: rgba(0, 0, 0, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  body:not(.native-backdrop) .notch-pill {
+    background: rgba(0, 0, 0, 0.22);
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+  body:not(.native-backdrop) .unpin-btn,
+  body:not(.native-backdrop) .dock-expand {
+    background: rgba(0, 0, 0, 0.22);
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  .bg-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 0;
+  }
+  body { transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease; }
+
+  .full-view, .dock-view, .notch-view {
+    display: none;
+    width: 100%;
+    height: 100%;
+    position: relative;
+    z-index: 2;
+    transition: opacity 0.14s ease-out;
+  }
+  .full-view {
+    height: auto;
+    flex-shrink: 0;
+  }
+  .shell.morphing .full-view,
+  .shell.morphing .dock-view,
+  .shell.morphing .notch-view {
+    opacity: 0;
+    transition: opacity 0.07s ease-out;
+  }
+  body.mode-full .full-view { display: flex; flex-direction: column; padding: 14px 17px 12px; }
+  body.mode-dock-right .dock-view,
+  body.mode-dock-left .dock-view { display: flex; flex-direction: column; align-items: center; padding: 28px 4px 24px; }
+  body.mode-notch .notch-view { display: flex; align-items: center; justify-content: center; padding: 0 24px 0 28px; gap: 10px; }
+  body.native-backdrop.mode-dock-right .dock-view,
+  body.native-backdrop.mode-dock-left .dock-view { padding: 12px 4px; }
+  body.native-backdrop.mode-notch .notch-view { padding: 0 14px; }
+
+  /* ================= 完整竖卡视图 ================= */
+  .head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .brand-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .plan-badge {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    height: 18px;
+    line-height: 16px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    border-radius: 999px;
+    background: rgba(157, 123, 255, 0.20);
+    border: 1px solid rgba(196, 181, 253, 0.42);
+    color: #EDE9FE;
+    flex-shrink: 0;
+  }
+  .plan-badge span {
+    display: inline-block;
+    line-height: 16px;
+    transform: translateY(var(--pill-opt-y));
+  }
+  .plan-badge.show { display: inline-flex; }
+  .unpin-btn {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    width: 15px; height: 15px;
+    border-radius: 50%;
+    border: 1px solid var(--btn-bd);
+    background: var(--btn-bg);
+    color: var(--text-2);
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .unpin-btn.show { display: inline-flex; }
+  .unpin-btn:hover { background: var(--btn-hv); color: var(--text-1); }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 18px;
+    line-height: 16px;
+    padding: 0 7px;
+    box-sizing: border-box;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-2);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  #liveTxt {
+    display: inline-block;
+    line-height: 16px;
+    transform: translateY(var(--pill-opt-y));
+  }
+  .live-dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: #34d399;
+    transition: background 0.25s, box-shadow 0.25s;
+  }
+  .live-dot.syncing {
+    background: #60a5fa;
+    box-shadow: 0 0 8px rgba(96, 165, 250, 0.95);
+    animation: dotPulse 0.85s ease-in-out infinite;
+  }
+  .live-dot.need-login {
+    background: #fbbf24;
+    box-shadow: 0 0 6px rgba(251, 191, 36, 0.65);
+  }
+  .live-dot.login-waiting {
+    background: #fbbf24;
+    box-shadow: 0 0 8px rgba(251, 191, 36, 0.90);
+    animation: dotPulse 1.05s ease-in-out infinite;
+  }
+  .live-dot.cached {
+    background: #93c5fd;
+  }
+  @keyframes dotPulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.35); opacity: 0.6; }
+  }
+
+  .hero {
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    justify-content: space-between;
+    margin-top: 7px;
+    padding-bottom: 11px;
+    flex-shrink: 0;
+  }
+  .hero::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    pointer-events: none;
+    background-image:
+      linear-gradient(90deg, rgba(0, 0, 0, 0.52), rgba(0, 0, 0, 0.52)),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0.20));
+    background-size: 100% 1px, 100% 1px;
+    background-position: 0 0, 0 1px;
+    background-repeat: no-repeat;
+  }
+  .hero-left {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 1px 0 2px;
+  }
+  .peak-val {
+    font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+    font-size: 28px;
+    font-weight: 600;
+    line-height: 32px;
+    height: 32px;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+  }
+  .peak-sub-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 18px;
+    min-height: 18px;
+  }
+  .peak-src {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-2);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .peak-src-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .peak-src-sep {
+    color: var(--text-3);
+  }
+  .peak-sub {
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .alert-pill {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 18px;
+    line-height: 16px;
+    padding: 0 7px;
+    box-sizing: border-box;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .alert-pill span:not(.alert-dot) {
+    display: inline-block;
+    line-height: 16px;
+    transform: translateY(var(--pill-opt-y));
+  }
+  .alert-pill.warn {
+    display: inline-flex;
+    background: rgba(245, 158, 11, 0.24);
+    border: 1px solid rgba(251, 191, 36, 0.55);
+    color: #FDE68A;
+  }
+  .alert-pill.crit {
+    display: inline-flex;
+    background: rgba(239, 68, 68, 0.28);
+    border: 1px solid rgba(255, 107, 122, 0.68);
+    color: #FFE4E6;
+  }
+  .alert-pill.exhausted {
+    display: inline-flex;
+    background: rgba(225, 29, 72, 0.34);
+    border: 1px solid rgba(251, 113, 133, 0.78);
+    color: #FFE4E6;
+  }
+  .alert-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #FF6B7A;
+  }
+  .alert-dot.exhausted-dot {
+    background: #E11D48;
+  }
+  .spark-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    width: 158px;
+    flex-shrink: 0;
+  }
+  .spark-tabs {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 2px;
+  }
+  .spark-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 18px;
+    line-height: 16px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: 999px;
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.48);
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s, border-color 0.14s;
+  }
+  .spark-tab span {
+    display: inline-block;
+    line-height: 16px;
+    transform: translateY(var(--pill-opt-y));
+  }
+  .spark-tab:hover { color: rgba(255, 255, 255, 0.82); }
+  .spark-tab.active {
+    color: #FFFFFF;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  .spark-box {
+    width: 158px;
+    height: 46px;
+    display: block;
+    background: rgba(8, 12, 22, 0.28);
+    border-radius: 8px;
+  }
+
+  .roll-digit {
+    display: inline-block;
+    overflow: hidden;
+    height: 14px;
+    line-height: 14px;
+  }
+  .roll-strip {
+    display: flex;
+    flex-direction: column;
+    transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .roll-strip span { height: 14px; line-height: 14px; display: block; text-align: center; }
+  .peak-val .roll-digit { height: 32px; line-height: 32px; }
+  .peak-val .roll-strip span { height: 32px; line-height: 32px; }
+
+  /* 竖向额度列表（无框通透 + 光学玻璃刻痕分割线，纯净双击聚焦） */
+  .sources {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    margin-top: 2px;
+  }
+  .src-item {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 9px 6px;
+    margin: 0 -6px;
+    position: relative;
+    cursor: pointer;
+    max-height: 140px;
+    opacity: 1;
+    transform: translateX(0) scale(1);
+    transition: opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                max-height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+                padding 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .src-item.src-entering {
+    opacity: 0;
+    transform: translateX(-8px);
+    max-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    overflow: hidden;
+  }
+  .src-item.src-leaving {
+    opacity: 0;
+    transform: translateX(10px) scale(0.98);
+    max-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    margin: 0;
+    overflow: hidden;
+    pointer-events: none;
+    transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+                max-height 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+                padding 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+                margin 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .src-item:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    bottom: 0;
+    height: 2px;
+    pointer-events: none;
+    background-image:
+      linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.38) 10%, rgba(0, 0, 0, 0.38) 90%, transparent 100%),
+      linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.13) 10%, rgba(255, 255, 255, 0.13) 90%, transparent 100%);
+    background-size: 100% 1px, 100% 1px;
+    background-position: 0 0, 0 1px;
+    background-repeat: no-repeat;
+  }
+
+  .src-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+  .src-name-wrap { display: flex; align-items: center; gap: 6px; }
+  .src-dot { width: 5.5px; height: 5.5px; border-radius: 50%; flex-shrink: 0; }
+  .src-name { font-size: 12px; font-weight: 600; color: var(--text-1); }
+  .src-hint { font-size: 9.5px; font-weight: 500; color: var(--text-3); }
+
+  /* 单行竖排额度：周期 | 倒计时 | 长精密进度条 | 右对齐滚轮百分比 */
+  .v-rows { display: flex; flex-direction: column; gap: 5px; }
+  .v-row {
+    display: grid;
+    grid-template-columns: 42px 46px 1fr 44px;
+    align-items: center;
+    gap: 6px;
+  }
+  .v-lbl { font-size: 10.2px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
+  .v-rst {
+    font-family: "Cascadia Mono", monospace;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .bar-track {
+    height: 3.4px;
+    border-radius: 99px;
+    background: var(--track);
+    transition: background-color 0.32s ease;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 99px;
+    transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.25s;
+    position: relative;
+    overflow: hidden;
+  }
+  .bar-fill.flash::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent);
+    animation: barPulse 0.72s ease-out forwards;
+  }
+  @keyframes barPulse {
+    0% { transform: translateX(-100%); opacity: 1; }
+    100% { transform: translateX(120%); opacity: 0; }
+  }
+  .v-num {
+    font-family: "Cascadia Mono", monospace;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 14px;
+    height: 14px;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+  }
+
+  /* ================= Edge Dock 侧面贴边条 ================= */
+  .dock-top-peak {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: transform 0.14s ease, filter 0.14s ease;
+  }
+  .dock-top-peak:hover { filter: brightness(1.12); }
+  .dock-top-peak:active { transform: scale(0.95); }
+  .dock-sep {
+    width: 32px;
+    height: 1px;
+    background: var(--div);
+    margin-top: 8px;
+    margin-bottom: 12px;
+    flex-shrink: 0;
+  }
+  .dock-list {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    flex: 1;
+  }
+  .dock-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .dock-logo {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .dock-logo svg {
+    width: 13px;
+    height: 13px;
+    display: block;
+  }
+  .dock-pct {
+    font-family: "Cascadia Mono", monospace;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--text-1);
+  }
+  .dock-expand {
+    width: 26px; height: 26px;
+    border-radius: 50%;
+    border: 1px solid var(--btn-bd);
+    background: var(--btn-bg);
+    color: var(--text-2);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+    margin-top: 8px;
+    flex-shrink: 0;
+  }
+  .dock-expand:hover { background: var(--btn-hv); color: var(--text-1); }
+
+  /* ================= Notch Panel 顶部灵动岛 ================= */
+  .notch-brand-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .notch-left {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    padding: 2px;
+    transition: transform 0.14s ease, filter 0.14s ease;
+  }
+  .notch-left:hover { filter: brightness(1.12); }
+  .notch-left:active { transform: scale(0.94); }
+  .notch-sep { width: 1px; height: 14px; background: var(--div); flex-shrink: 0; }
+  .notch-pills { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .notch-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 20px;
+    line-height: 18px;
+    padding: 0 8px;
+    box-sizing: border-box;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--text-3);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .notch-pill .notch-short,
+  .notch-pill b {
+    display: inline-block;
+    font-size: inherit;
+    line-height: 18px;
+    transform: translateY(var(--pill-opt-y));
+  }
+  .notch-pill.warn {
+    background: rgba(245, 158, 11, 0.18);
+    border: 1px solid rgba(251, 191, 36, 0.45);
+  }
+  .notch-pill.warn b { color: #FDE68A; }
+  .notch-pill.crit {
+    background: rgba(239, 68, 68, 0.22);
+    border: 1px solid rgba(255, 107, 122, 0.60);
+  }
+  .notch-pill.crit b { color: #FFE4E6; }
+  .notch-pill.exhausted {
+    background: rgba(225, 29, 72, 0.28);
+    border: 1px solid rgba(251, 113, 133, 0.72);
+  }
+  .notch-pill.exhausted b { color: #FFE4E6; }
+  .notch-short { color: var(--text-3); font-weight: 500; transition: color 0.32s ease; }
+  .notch-pill b { color: var(--text-1); font-weight: 700; transition: color 0.32s ease; }
+  .notch-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  .notch-expand {
+    width: 20px; height: 20px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+  .notch-expand:hover { background: var(--btn-hv); color: var(--text-1); }
+</style>
+</head>
+<body class="mode-full">
+<div class="shell" id="shell">
+  <canvas id="bgCanvas" class="bg-canvas"></canvas>
+  <!-- 公共 SVG 定义（官方四色星） -->
+  <svg width="0" height="0" style="position:absolute;">
+    <defs>
+      <clipPath id="starClip">
+        <path d="M13.2 1.6 Q14 0.3 14.8 1.6 Q17.6 10.4 26.4 13.2 Q27.7 14 26.4 14.8 Q17.6 17.6 14.8 26.4 Q14 27.7 13.2 26.4 Q10.4 17.6 1.6 14.8 Q0.3 14 1.6 13.2 Q10.4 10.4 13.2 1.6 Z"/>
+      </clipPath>
+      <linearGradient id="gVert" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#FF3B35"/>
+        <stop offset="24%" stop-color="#FF3B35"/>
+        <stop offset="39%" stop-color="#FF7E22"/>
+        <stop offset="53%" stop-color="#FFC800"/>
+        <stop offset="75%" stop-color="#5ED43B"/>
+        <stop offset="100%" stop-color="#0EC95F"/>
+      </linearGradient>
+      <radialGradient id="gBlue" cx="80%" cy="54%" r="53%">
+        <stop offset="0%" stop-color="#2F8BFF" stop-opacity="1"/>
+        <stop offset="46%" stop-color="#2F8BFF" stop-opacity="0.98"/>
+        <stop offset="72%" stop-color="#2F8BFF" stop-opacity="0.62"/>
+        <stop offset="100%" stop-color="#2F8BFF" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+  </svg>
+
+  <!-- 1. 完整竖卡视图 -->
+  <div class="full-view">
+    <div class="head-row">
+      <div class="brand">
+        <svg width="15" height="15" viewBox="0 0 28 28" style="flex-shrink:0;">
+          <g clip-path="url(#starClip)">
+            <rect width="28" height="28" fill="url(#gVert)"/>
+            <rect width="28" height="28" fill="url(#gBlue)"/>
+          </g>
+        </svg>
+        <span class="brand-label" id="heroLabel">GEMINI QUOTA</span>
+        <span class="plan-badge" id="planBadge"></span>
+        <button class="unpin-btn" id="btnUnpin"><svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
+      </div>
+      <div class="live-pill" id="livePill">
+        <span class="live-dot cached" id="liveDot"></span>
+        <span id="liveTxt">CACHED</span>
+      </div>
+    </div>
+
+    <div class="hero">
+      <div class="hero-left">
+        <div class="peak-val" id="peakVal"></div>
+        <div class="peak-sub-row">
+          <span class="peak-src" id="peakSrc" style="display:none;">
+            <span class="peak-src-dot" id="peakSrcDot"></span>
+            <span id="peakSrcTxt"></span>
+            <span class="peak-src-sep">·</span>
+          </span>
+          <div class="peak-sub" id="peakSub">5h —</div>
+          <span class="alert-pill" id="alertPill"></span>
+        </div>
+      </div>
+      <div class="spark-wrap" id="sparkWrap">
+        <div class="spark-tabs" id="sparkTabs">
+          <button type="button" class="spark-tab active" data-win="5h"><span>5h</span></button>
+          <button type="button" class="spark-tab" data-win="weekly"><span>Weekly</span></button>
+        </div>
+        <svg class="spark-box" viewBox="0 0 158 46">
+        <defs>
+          <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#5B9BFF" stop-opacity="0.22"/>
+            <stop offset="100%" stop-color="#5B9BFF" stop-opacity="0"/>
+          </linearGradient>
+          <filter id="fiberBlur" x="-30%" y="-30%" width="160%" height="160%">
+            <feGaussianBlur stdDeviation="2.1"/>
+          </filter>
+          <!-- 同步平移的双层光纤渐变光窗（无锯齿、无大白球、锋利如神经光束） -->
+          <linearGradient id="fiberGlowGrad" gradientUnits="userSpaceOnUse" x1="-60" y1="0" x2="0" y2="0">
+            <stop offset="0%" stop-color="#5B9BFF" stop-opacity="0"/>
+            <stop offset="52%" stop-color="#5B9BFF" stop-opacity="0.72"/>
+            <stop offset="84%" stop-color="#ffffff" stop-opacity="0.58"/>
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+          </linearGradient>
+          <linearGradient id="fiberCoreGrad" gradientUnits="userSpaceOnUse" x1="-60" y1="0" x2="0" y2="0">
+            <stop offset="0%" stop-color="#5B9BFF" stop-opacity="0"/>
+            <stop offset="48%" stop-color="#5B9BFF" stop-opacity="0.88"/>
+            <stop offset="86%" stop-color="#ffffff" stop-opacity="0.96"/>
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <line x1="24" y1="5" x2="155" y2="5" stroke="var(--spark-grid)" stroke-width="0.8" stroke-dasharray="2 2"/>
+        <line x1="24" y1="34" x2="155" y2="34" stroke="var(--spark-grid)" stroke-width="0.8" stroke-dasharray="2 2"/>
+        <text id="sparkYMax" x="21" y="7.5" text-anchor="end" font-family="Cascadia Mono, monospace" font-size="7.5" fill="var(--spark-txt)">100%</text>
+        <text id="sparkYMin" x="21" y="36.5" text-anchor="end" font-family="Cascadia Mono, monospace" font-size="7.5" fill="var(--spark-txt)">0%</text>
+        <text id="sparkXStart" x="24" y="44" text-anchor="start" font-family="Cascadia Mono, monospace" font-size="7.5" fill="var(--spark-txt)">-5h</text>
+        <text id="sparkXEnd" x="155" y="44" text-anchor="end" font-family="Cascadia Mono, monospace" font-size="7.5" fill="var(--spark-txt)">Now</text>
+        <g id="sparkSecLines"></g>
+        <path id="sparkArea" fill="url(#areaGrad)"/>
+        <path id="sparkShadow" fill="none" stroke="var(--spark-shadow)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path id="sparkLine" fill="none" stroke="#5B9BFF" stroke-opacity="0.96" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
+        <path id="fiberGlow" fill="none" stroke="url(#fiberGlowGrad)" stroke-width="4.4" stroke-linecap="round" filter="url(#fiberBlur)" opacity="0"/>
+        <path id="fiberCore" fill="none" stroke="url(#fiberCoreGrad)" stroke-width="1.35" stroke-linecap="round" opacity="0"/>
+        <circle id="sparkHalo" r="4.2" fill="#5B9BFF" opacity="0.24"/>
+        <circle id="sparkDot" r="1.8" fill="#5B9BFF"/>
+        </svg>
+      </div>
+    </div>
+
+    <div class="sources" id="sourcesBox"></div>
+  </div>
+
+  <!-- 2. Edge Dock 侧面贴边条（启用来源去色单色官方标准 Logo） -->
+  <div class="dock-view" id="dockView">
+    <div class="dock-top-peak" id="dockStar">
+      <svg width="16" height="16" viewBox="0 0 28 28" style="flex-shrink:0;">
+        <g clip-path="url(#starClip)">
+          <rect width="28" height="28" fill="url(#gVert)"/>
+          <rect width="28" height="28" fill="url(#gBlue)"/>
+        </g>
+      </svg>
+    </div>
+    <div class="dock-sep"></div>
+    <div class="dock-list" id="dockList"></div>
+    <button class="dock-expand" id="btnDockExpand">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 3L5 8l5 5"/>
+      </svg>
+    </button>
+  </div>
+
+  <!-- 3. Notch Panel 顶部灵动岛 -->
+  <div class="notch-view" id="notchView">
+    <div class="notch-brand-group">
+      <div class="notch-left" id="notchStar">
+        <svg width="15" height="15" viewBox="0 0 28 28">
+          <g clip-path="url(#starClip)">
+            <rect width="28" height="28" fill="url(#gVert)"/>
+            <rect width="28" height="28" fill="url(#gBlue)"/>
+          </g>
+        </svg>
+      </div>
+      <div class="notch-sep"></div>
+    </div>
+    <div class="notch-pills" id="notchPills"></div>
+    <button class="notch-expand" id="btnNotchExpand">▾</button>
+  </div>
+</div>
+
+<script src="glass.js"></script>
+<script>
+const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
+const getWin = () => window.__TAURI__?.window?.getCurrentWindow();
+const listen = (ev, cb) => window.__TAURI__?.event?.listen(ev, cb);
+const listenWin = (ev, cb) => {
+  const w = getWin();
+  if (w && typeof w.listen === "function") return w.listen(ev, cb);
+  return listen(ev, cb);
+};
+
+// 4 个官方标准去色单色矢量 Logo（严格对照参考图绘制，随主题自适应纯白/深炭）
+const MONO_LOGOS = {
+  // 1. Gemini 官方饱满四芒星（去色单色）
+  gem: `<svg width="13" height="13" viewBox="0 0 28 28" fill="var(--mono-icon)">
+    <path d="M13.2 1.8 Q14 0.5 14.8 1.8 Q17.5 10.5 26.2 13.2 Q27.5 14 26.2 14.8 Q17.5 17.5 14.8 26.2 Q14 27.5 13.2 26.2 Q10.5 17.5 1.8 14.8 Q0.5 14 1.8 13.2 Q10.5 10.5 13.2 1.8 Z"/>
+  </svg>`,
+  // 2. Antigravity 官方圆润拱形 A 桥（对照图 2）
+  ag_gem: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
+    <path d="M12 3.2C8.7 3.2 7.2 7.6 5.4 13.4C4.4 16.5 3.4 18.6 2.8 19.6C2.4 20.3 2.9 21.1 3.7 21.1C5.2 21.1 6.7 19.5 8.1 17.5C9.3 15.8 10.5 14.2 12 14.2C13.5 14.2 14.7 15.8 15.9 17.5C17.3 19.5 18.8 21.1 20.3 21.1C21.1 21.1 21.6 20.3 21.2 19.6C20.6 18.6 19.6 16.5 18.6 13.4C16.8 7.6 15.3 3.2 12 3.2Z"/>
+  </svg>`,
+  // 3. Claude 官方有机 11 瓣圆头星芒（对照图 3）
+  ag_cg: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
+    <g transform="translate(12,12)">
+      <circle r="3.4"/>
+      <rect x="-1.1" y="-9.6" width="2.2" height="7.5" rx="1.1" transform="rotate(-18)"/>
+      <rect x="-1.0" y="-9.0" width="2.0" height="7.0" rx="1.0" transform="rotate(14)"/>
+      <rect x="-1.1" y="-9.3" width="2.2" height="7.3" rx="1.1" transform="rotate(44)"/>
+      <rect x="-0.95" y="-9.2" width="1.9" height="7.2" rx="0.95" transform="rotate(78)"/>
+      <rect x="-1.0" y="-8.6" width="2.0" height="6.6" rx="1.0" transform="rotate(106)"/>
+      <rect x="-0.9" y="-9.1" width="1.8" height="7.1" rx="0.9" transform="rotate(138)"/>
+      <rect x="-0.95" y="-9.5" width="1.9" height="7.5" rx="0.95" transform="rotate(174)"/>
+      <rect x="-1.0" y="-9.0" width="2.0" height="7.0" rx="1.0" transform="rotate(208)"/>
+      <rect x="-1.05" y="-9.2" width="2.1" height="7.2" rx="1.05" transform="rotate(238)"/>
+      <rect x="-0.95" y="-9.4" width="1.9" height="7.4" rx="0.95" transform="rotate(272)"/>
+      <rect x="-1.05" y="-9.0" width="2.1" height="7.0" rx="1.05" transform="rotate(306)"/>
+    </g>
+  </svg>`,
+  // 4. Google AI Studio 官方双斜切圆角水滴块（对照图 4）
+  studio: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
+    <path d="M5.2 3.8H18.4C20.2 3.8 21.0 5.9 19.6 7.0L10.4 11.4C7.0 13.0 3.6 10.5 3.6 6.8V5.4C3.6 4.5 4.3 3.8 5.2 3.8Z"/>
+    <path d="M18.8 20.2H5.6C3.8 20.2 3.0 18.1 4.4 17.0L13.6 12.6C17.0 11.0 20.4 13.5 20.4 17.2V18.6C20.4 19.5 19.7 20.2 18.8 20.2Z"/>
+  </svg>`,
+};
+
+let SOURCES = [];
+let overallPeak = null;
+let overallPeakExhausted = false;
+let overallPeakSourceId = "";
+let overallPeakSourceShort = "";
+let peakHistory = [];
+let peakLastDelta = "5h —";
+let sparklineWindow = "5h";
+let serverNowTs = 0;
+let planBadge = "";
+let pinnedSourceId = null;
+let lastStatus = "cached";
+let lastStatusLabel = "CACHED";
+let lastStatusMsg = "";
+let isSyncing = false;
+let manualRefreshPending = false;
+let renderedSourceKey = "";
+let currentViewMode = "full";
+let currentMaterial = "liquid_glass";
+let currentColorScheme = "system";
+let screenshotHotkey = "Ctrl+Shift+S";
+let loginPhase = ""; // "", "waiting", "calibrating"
+let copiedTimer = 0;
+let handledUpdateInEvent = false;
+let isTakingShot = false;
+let activePointerOp = null;
+
+const shellEl = document.getElementById("shell");
+const glass = window.LiquidGlass.create({
+  canvas: document.getElementById("bgCanvas"),
+  dragTarget: shellEl,
+  enableSpringEar: true,
+  getModeInt: () => getViewModeInt(),
+  getViewModeName: () => currentViewMode,
+  shouldStartDrag: (e) => !e.target.closest("button, #notchStar, #dockStar, .src-item, .dock-item, .notch-pill"),
+});
+
+function cssColor(varName) {
+  return getComputedStyle(document.body).getPropertyValue(varName).trim();
+}
+
+function srcAccent(s) {
+  return cssColor(s.css_var) || "#5B9BFF";
+}
+
+const isExhausted = (v, exhaustedFlag = false) => Boolean(exhaustedFlag) && v !== null && v !== undefined;
+
+function normalizeSparkWin(w) {
+  return (w === "24h" || w === "7d" || w === "weekly") ? "weekly" : "5h";
+}
+
+function barColor(v, fallback, exhausted = false) {
+  if (v === null || v === undefined) return fallback;
+  if (isExhausted(v, exhausted)) return "var(--c-bar-exh)";
+  if (v >= 90) return "var(--c-bar-crit)";
+  if (v >= 80) return "var(--c-bar-warn)";
+  return fallback;
+}
+
+function getSourcePeak(s) {
+  if (!s || !s.has_data) return null;
+  if (s.cur === null && s.wk === null) return null;
+  return Math.max(s.cur ?? 0, s.wk ?? 0);
+}
+
+function getOverallPeak() {
+  if (overallPeak !== null && overallPeak !== undefined) return overallPeak;
+  let mx = null;
+  for (const s of SOURCES) {
+    if (s.id === "studio") continue;
+    const sp = getSourcePeak(s);
+    if (sp !== null) mx = mx === null ? sp : Math.max(mx, sp);
+  }
+  if (mx !== null) return mx;
+  for (const s of SOURCES) {
+    const sp = getSourcePeak(s);
+    if (sp !== null) mx = mx === null ? sp : Math.max(mx, sp);
+  }
+  return mx;
+}
+
+function renderRollingText(el, str) {
+  const prev = el.dataset.val || "";
+  if (prev === str) return;
+  el.dataset.val = str;
+  el.innerHTML = "";
+  const stepPx = (el.id === "peakVal") ? 32 : 14;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch >= "0" && ch <= "9") {
+      const wrap = document.createElement("span");
+      wrap.className = "roll-digit";
+      const strip = document.createElement("span");
+      strip.className = "roll-strip";
+      for (let d = 0; d <= 9; d++) {
+        const s = document.createElement("span");
+        s.textContent = d;
+        strip.appendChild(s);
+      }
+      const oldCh = prev[i];
+      const startDigit = (oldCh >= "0" && oldCh <= "9") ? Number(oldCh) : Number(ch);
+      strip.style.transition = "none";
+      strip.style.transform = `translateY(${-startDigit * stepPx}px)`;
+      wrap.appendChild(strip);
+      el.appendChild(wrap);
+      requestAnimationFrame(() => {
+        strip.style.transition = "transform 0.42s cubic-bezier(0.22, 1, 0.36, 1)";
+        strip.style.transform = `translateY(${-Number(ch) * stepPx}px)`;
+      });
+    } else {
+      const s = document.createElement("span");
+      s.textContent = ch;
+      el.appendChild(s);
+    }
+  }
+}
+
+function updateSparkTabs(windowKey) {
+  const wk = normalizeSparkWin(windowKey);
+  document.querySelectorAll("#sparkTabs .spark-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.win === wk);
+  });
+}
+
+function buildSparkPaths(rawPts, lo, denom, startTs, winSec, gapThr, xLeft, xRight, yTop, yBot) {
+  if (!rawPts || rawPts.length === 0) {
+    return { hasData: false, lineD: "", areaD: "", dotPt: [xRight, yBot] };
+  }
+  const segments = [];
+  let curSeg = [];
+  let prevTs = null;
+  let dotPt = [xRight, yBot];
+  for (const [ts, v] of rawPts) {
+    const tNorm = Math.max(0, Math.min(1, (ts - startTs) / winSec));
+    const px = xLeft + (xRight - xLeft) * tNorm;
+    const py = yBot - (yBot - yTop) * ((v - lo) / denom);
+    if (prevTs !== null && (ts - prevTs) > gapThr) {
+      if (curSeg.length > 0) segments.push(curSeg);
+      curSeg = [[px, py]];
+    } else {
+      curSeg.push([px, py]);
+    }
+    prevTs = ts;
+    dotPt = [px, py];
+  }
+  if (curSeg.length > 0) segments.push(curSeg);
+
+  const lineParts = [];
+  const areaParts = [];
+  for (const seg of segments) {
+    if (seg.length === 1) {
+      const [px, py] = seg[0];
+      const x0 = Math.max(xLeft, px - 1.5);
+      const x1 = Math.min(xRight, px + 1.5);
+      lineParts.push(`M ${x0.toFixed(1)} ${py.toFixed(1)} L ${x1.toFixed(1)} ${py.toFixed(1)}`);
+    } else {
+      let segD = `M ${seg[0][0].toFixed(1)} ${seg[0][1].toFixed(1)}`;
+      for (let i = 1; i < seg.length; i++) {
+        const mxp = ((seg[i - 1][0] + seg[i][0]) / 2).toFixed(1);
+        segD += ` C ${mxp} ${seg[i - 1][1].toFixed(1)}, ${mxp} ${seg[i][1].toFixed(1)}, ${seg[i][0].toFixed(1)} ${seg[i][1].toFixed(1)}`;
+      }
+      lineParts.push(segD);
+      areaParts.push(`${segD} L ${seg[seg.length - 1][0].toFixed(1)} ${yBot} L ${seg[0][0].toFixed(1)} ${yBot} Z`);
+    }
+  }
+  return { hasData: true, lineD: lineParts.join(" "), areaD: areaParts.join(" "), dotPt };
+}
+
+function drawSparkline(seriesList, primaryId, colHex, syncing = false, windowKey = "5h", nowTs = 0) {
+  const wk = normalizeSparkWin(windowKey);
+  const winSec = wk === "weekly" ? 604800 : 18000;
+  const gapThr = wk === "weekly" ? 43200 : 2700;
+  const endTs = (nowTs && nowTs > 0) ? nowTs : (Date.now() / 1000);
+  const startTs = endTs - winSec;
+
+  const xLeft = 24;
+  const xRight = 155;
+  const yTop = 5;
+  const yBot = 32.5;
+
+  const cleaned = (Array.isArray(seriesList) ? seriesList : []).map((s) => ({
+    id: s.id,
+    color: s.color || colHex,
+    pts: Array.isArray(s.pts)
+      ? s.pts
+          .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+          .slice()
+          .sort((a, b) => a[0] - b[0])
+      : [],
+  }));
+
+  const allVals = [];
+  for (const s of cleaned) {
+    for (const pt of s.pts) allVals.push(pt[1]);
+  }
+  const hasAnyData = allVals.length > 0;
+
+  let lo = 0;
+  let hi = 100;
+  if (hasAnyData) {
+    const mn = Math.min(...allVals);
+    const mx = Math.max(...allVals);
+    const span = Math.max(6, mx - mn);
+    lo = Math.max(0, Math.floor(mn - span * 0.15));
+    hi = Math.min(100, Math.ceil(mx + span * 0.15));
+    if (hi <= lo) hi = Math.min(100, lo + 10);
+  }
+  const denom = Math.max(1, hi - lo);
+
+  const secGroup = document.getElementById("sparkSecLines");
+  secGroup.innerHTML = "";
+
+  let primarySeries = cleaned.find((s) => s.id === primaryId) || null;
+  if (!primarySeries && cleaned.length > 0) primarySeries = cleaned[0];
+
+  const isNativeMode = document.body.classList.contains("native-backdrop");
+  const isLightMode = isNativeMode && document.body.classList.contains("native-light");
+  const secOpacity = "0.78";
+
+  for (const s of cleaned) {
+    if (primarySeries && s.id === primarySeries.id) continue;
+    const built = buildSparkPaths(s.pts, lo, denom, startTs, winSec, gapThr, xLeft, xRight, yTop, yBot);
+    if (!built.hasData || !built.lineD) continue;
+    const pathEl = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    pathEl.setAttribute("fill", "none");
+    pathEl.setAttribute("stroke", s.color);
+    pathEl.setAttribute("stroke-opacity", secOpacity);
+    pathEl.setAttribute("stroke-width", "1.5");
+    pathEl.setAttribute("stroke-linecap", "round");
+    pathEl.setAttribute("stroke-linejoin", "round");
+    pathEl.setAttribute("d", built.lineD);
+    secGroup.appendChild(pathEl);
+  }
+
+  const primColor = (primarySeries && primarySeries.color) || colHex;
+  const primBuilt = primarySeries
+    ? buildSparkPaths(primarySeries.pts, lo, denom, startTs, winSec, gapThr, xLeft, xRight, yTop, yBot)
+    : { hasData: false, lineD: "", areaD: "", dotPt: [xRight, yBot] };
+  const hasPrimData = primBuilt.hasData;
+  const lineD = primBuilt.lineD;
+  const areaD = primBuilt.areaD;
+  const dotPt = primBuilt.dotPt;
+
+  document.getElementById("sparkYMax").textContent = `${Math.round(hi)}%`;
+  document.getElementById("sparkYMin").textContent = `${Math.round(lo)}%`;
+  document.getElementById("sparkXStart").textContent = wk === "weekly" ? "-7d" : "-5h";
+
+  const shadow = document.getElementById("sparkShadow");
+  const line = document.getElementById("sparkLine");
+  shadow.setAttribute("d", lineD);
+  shadow.setAttribute("opacity", hasPrimData ? "1" : "0");
+  line.setAttribute("d", lineD);
+  line.setAttribute("stroke", primColor);
+  line.setAttribute("stroke-width", isLightMode ? "2.2" : "2.0");
+  line.setAttribute("stroke-opacity", hasPrimData ? "0.96" : "0");
+  document.getElementById("sparkArea").setAttribute("d", areaD);
+  document.querySelector("#areaGrad stop:first-child").setAttribute("stop-color", primColor);
+  document.querySelector("#areaGrad stop:last-child").setAttribute("stop-color", primColor);
+  document.getElementById("fiberGlow").setAttribute("d", lineD);
+  document.getElementById("fiberCore").setAttribute("d", lineD);
+  document.querySelector("#fiberGlowGrad stop:nth-child(1)").setAttribute("stop-color", primColor);
+  document.querySelector("#fiberGlowGrad stop:nth-child(2)").setAttribute("stop-color", primColor);
+  document.querySelector("#fiberCoreGrad stop:nth-child(1)").setAttribute("stop-color", primColor);
+  document.querySelector("#fiberCoreGrad stop:nth-child(2)").setAttribute("stop-color", primColor);
+  document.getElementById("sparkHalo").setAttribute("fill", primColor);
+  document.getElementById("sparkDot").setAttribute("fill", primColor);
+  document.getElementById("sparkHalo").setAttribute("opacity", hasPrimData ? "0.24" : "0");
+  document.getElementById("sparkDot").setAttribute("opacity", hasPrimData ? "1" : "0");
+  document.getElementById("sparkDot").setAttribute("cx", dotPt[0]);
+  document.getElementById("sparkDot").setAttribute("cy", dotPt[1]);
+  document.getElementById("sparkHalo").setAttribute("cx", dotPt[0]);
+  document.getElementById("sparkHalo").setAttribute("cy", dotPt[1]);
+
+  if (syncing && hasPrimData && lineD) {
+    // 图 1 同款双层光纤脉冲：沿完整贝塞尔曲线平移渐变光窗，0 锯齿、0 圆球
+    const fg = document.getElementById("fiberGlow");
+    const fc = document.getElementById("fiberCore");
+    const g1 = document.getElementById("fiberGlowGrad");
+    const g2 = document.getElementById("fiberCoreGrad");
+    const startAnimTs = performance.now();
+    const dur = 860;
+    const winW = 54;
+
+    function stepFiber(now) {
+      const p = Math.min(1, (now - startAnimTs) / dur);
+      const ease = 1 - Math.pow(1 - p, 2.0);
+      const x2 = 12 + (158 + winW + 10) * ease;
+      const x1 = x2 - winW;
+      g1.setAttribute("x1", x1.toFixed(1));
+      g1.setAttribute("x2", x2.toFixed(1));
+      g2.setAttribute("x1", x1.toFixed(1));
+      g2.setAttribute("x2", x2.toFixed(1));
+      const fade = p < 0.12 ? (p / 0.12) : (p > 0.82 ? (1 - p) / 0.18 : 1);
+      fg.setAttribute("stroke-width", "4.2");
+      fg.setAttribute("opacity", (fade * 0.92).toFixed(2));
+      fc.setAttribute("opacity", (fade * 0.98).toFixed(2));
+      if (p < 1) requestAnimationFrame(stepFiber);
+      else {
+        fg.setAttribute("opacity", "0");
+        fc.setAttribute("opacity", "0");
+      }
+    }
+    requestAnimationFrame(stepFiber);
+  }
+}
+
+window.addEventListener("mousemove", (e) => {
+  if ((e.buttons & 1) === 0) {
+    activePointerOp = null;
+    return;
+  }
+  if (!activePointerOp || activePointerOp.startedDrag) return;
+  if (Math.hypot(e.screenX - activePointerOp.x, e.screenY - activePointerOp.y) >= 4) {
+    activePointerOp.startedDrag = true;
+    const op = activePointerOp;
+    activePointerOp = null;
+    if (op.onDrag) op.onDrag();
+    else glass?.beginDrag();
+  }
+});
+window.addEventListener("blur", () => {
+  activePointerOp = null;
+  glass?.resetDragState();
+});
+window.addEventListener("mouseup", (e) => {
+  if (!activePointerOp) return;
+  const op = activePointerOp;
+  activePointerOp = null;
+  const dist = Math.hypot(e.screenX - op.x, e.screenY - op.y);
+  if (!op.startedDrag && dist < 4 && op.onClick) {
+    op.onClick(e);
+  }
+});
+
+function bindClickOrDrag(el, onSingleClick, opts = {}) {
+  if (!el) return;
+  el.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.detail > 1) return;
+    if (opts.stopProp) e.stopPropagation();
+    activePointerOp = {
+      x: e.screenX,
+      y: e.screenY,
+      startedDrag: false,
+      onClick: onSingleClick,
+    };
+  });
+}
+
+function createSourceItemEl(s) {
+  const item = document.createElement("div");
+  item.className = "src-item";
+  item.id = `src_${s.id}`;
+  item.dataset.srcId = s.id;
+  item.dataset.hasWeekly = String(Boolean(s.has_weekly));
+  item.innerHTML = `
+      <div class="src-head">
+        <div class="src-name-wrap">
+          <span class="src-dot" id="dot_${s.id}"></span>
+          <span class="src-name">${s.name}</span>
+        </div>
+        <span class="src-hint" id="hint_${s.id}"></span>
+      </div>
+      <div class="v-rows">
+        <div class="v-row">
+          <span class="v-lbl">${s.has_weekly ? "5h" : "Today"}</span>
+          <span class="v-rst" id="rst_${s.id}_c">${s.cur_reset || "—"}</span>
+          <div class="bar-track"><div class="bar-fill" id="bar_${s.id}_c"></div></div>
+          <span class="v-num" id="num_${s.id}_c"></span>
+        </div>
+        ${s.has_weekly ? `
+        <div class="v-row">
+          <span class="v-lbl">Weekly</span>
+          <span class="v-rst" id="rst_${s.id}_w">${s.wk_reset || "—"}</span>
+          <div class="bar-track"><div class="bar-fill" id="bar_${s.id}_w"></div></div>
+          <span class="v-num" id="num_${s.id}_w"></span>
+        </div>` : ""}
+      </div>
+    `;
+  // 220ms 单双击消抖：单击打开/关闭详情窗，双击聚焦顶部趋势线
+  let clickTimer = 0;
+  bindClickOrDrag(item, () => {
+    if (clickTimer) clearTimeout(clickTimer);
+    clickTimer = setTimeout(() => {
+      clickTimer = 0;
+      if (window.__TAURI__) {
+        invoke("toggle_source_detail", { sourceId: s.id }).catch(() => {});
+      }
+    }, 220);
+  });
+  item.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    if (clickTimer) {
+      clearTimeout(clickTimer);
+      clickTimer = 0;
+    }
+    pinnedSourceId = (pinnedSourceId === s.id) ? null : s.id;
+    updateUI();
+  });
+  return item;
+}
+
+function buildSources() {
+  const box = document.getElementById("sourcesBox");
+  const hadAnyBefore = box.querySelectorAll(".src-item:not(.src-leaving)").length > 0;
+  renderedSourceKey = SOURCES.map((s) => `${s.id}:${s.has_weekly}`).join("|");
+
+  const desiredIds = new Set(SOURCES.map((s) => s.id));
+  const existingMap = new Map();
+  let removedAny = false;
+
+  for (const child of Array.from(box.children)) {
+    const sid = child.dataset?.srcId;
+    if (!sid) {
+      child.remove();
+      continue;
+    }
+    if (child.classList.contains("src-leaving")) {
+      if (desiredIds.has(sid) && !existingMap.has(sid)) {
+        if (child._leaveTimer) {
+          clearTimeout(child._leaveTimer);
+          child._leaveTimer = 0;
+        }
+        child.remove();
+      }
+      continue;
+    }
+    if (!desiredIds.has(sid)) {
+      removedAny = true;
+      child.removeAttribute("id");
+      child.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+      child.classList.add("src-leaving");
+      child._leaveTimer = setTimeout(() => {
+        child.remove();
+        if (currentViewMode === "full") syncFullHeight();
+      }, 230);
+    } else {
+      existingMap.set(sid, child);
+    }
+  }
+
+  let addedAny = false;
+  let anchorNode = null;
+  for (let i = SOURCES.length - 1; i >= 0; i--) {
+    const s = SOURCES[i];
+    const existing = existingMap.get(s.id);
+    if (existing && existing.dataset.hasWeekly === String(Boolean(s.has_weekly))) {
+      if (existing.nextSibling !== anchorNode) {
+        box.insertBefore(existing, anchorNode);
+      }
+      anchorNode = existing;
+      continue;
+    }
+    if (existing) {
+      existing.remove();
+    }
+    const item = createSourceItemEl(s);
+    if (hadAnyBefore) {
+      addedAny = true;
+      item.classList.add("src-entering");
+      box.insertBefore(item, anchorNode);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        item.classList.remove("src-entering");
+        if (currentViewMode === "full") {
+          syncFullHeight();
+          setTimeout(() => {
+            if (currentViewMode === "full") syncFullHeight();
+          }, 250);
+        }
+      }));
+    } else {
+      box.insertBefore(item, anchorNode);
+    }
+    anchorNode = item;
+  }
+
+  if (removedAny && !addedAny && currentViewMode === "full") {
+    setTimeout(() => {
+      if (currentViewMode === "full") syncFullHeight();
+    }, 240);
+  }
+}
+
+function formatCompactPct(pct, exhausted = false) {
+  if (pct == null || Number.isNaN(pct)) return "0";
+  return exhausted ? "100" : String(Math.min(99, Math.round(pct)));
+}
+
+function syncNotchWidth() {
+  if (!window.__TAURI__ || currentViewMode !== "notch") return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (currentViewMode !== "notch") return;
+    const brand = document.querySelector(".notch-brand-group");
+    const pills = document.getElementById("notchPills");
+    const exp = document.getElementById("btnNotchExpand");
+    if (!brand || !pills || !exp) return;
+    const bw = Math.ceil(brand.getBoundingClientRect().width);
+    const pw = Math.ceil(pills.getBoundingClientRect().width);
+    const ew = Math.ceil(exp.getBoundingClientRect().width);
+    if (bw <= 0 || ew <= 0) return;
+    // 液态玻璃左右留白 28px + 24px（共 52px），原生圆角悬浮各 14px（共 28px），加上 2 个 10px flex gap（共 20px）
+    const padTotal = currentMaterial === "liquid_glass" ? 52 : 28;
+    const totalW = Math.ceil(bw + pw + ew + 20 + padTotal);
+    invoke("set_notch_width", { width: totalW })
+      .then(() => {
+        requestAnimationFrame(() => {
+          glass?.ensureCanvasSize();
+          glass?.render();
+        });
+      })
+      .catch(() => {});
+  }));
+}
+
+function renderDockAndNotch() {
+  // Edge Dock：专属 4 色细环 (34×34, R=14.5, stroke=2.0) + 环内 13×13 单色官方 Logo + 环下高亮百分比
+  const dockList = document.getElementById("dockList");
+  dockList.innerHTML = "";
+  const R = 14.5, C = 2 * Math.PI * R;
+  for (const s of SOURCES) {
+    const v = getSourcePeak(s);
+    const hasVal = v !== null;
+    const exh = Boolean(s.exhausted);
+    const pct = hasVal ? v : 0;
+    const col = barColor(hasVal ? v : 0, srcAccent(s), exh);
+    const pctCol = hasVal ? pctTextColor(v, exh) : "var(--text-3)";
+    const off = hasVal ? C * (1 - Math.min(100, pct) / 100) : C;
+    const el = document.createElement("div");
+    el.className = "dock-item";
+    el.style.cursor = "pointer";
+    el.innerHTML = `
+      <div style="position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
+        <svg width="34" height="34" viewBox="0 0 34 34" style="position:absolute;inset:0;">
+          <circle cx="17" cy="17" r="${R}" fill="var(--ring-inner)" stroke="var(--track)" stroke-width="2.0"/>
+          <circle cx="17" cy="17" r="${R}" fill="none" stroke="${col}" stroke-width="2.0"
+            stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${off}"
+            transform="rotate(-90 17 17)"/>
+        </svg>
+        <span class="dock-logo">${MONO_LOGOS[s.id] || ""}</span>
+      </div>
+      <span class="dock-pct" style="color:${pctCol}">${hasVal ? `${formatCompactPct(v, exh)}%` : "—"}</span>
+    `;
+    bindClickOrDrag(el, () => {
+      if (window.__TAURI__) {
+        invoke("toggle_source_detail", { sourceId: s.id }).catch(() => {});
+      }
+    }, { stopProp: true });
+    el.addEventListener("dblclick", (e) => e.stopPropagation());
+    dockList.appendChild(el);
+  }
+
+  // Notch Panel：紧凑灵动岛（完整展示全部启用来源 + 高额微光胶囊）
+  const pills = document.getElementById("notchPills");
+  pills.innerHTML = "";
+  for (const s of SOURCES) {
+    const v = getSourcePeak(s);
+    const hasVal = v !== null;
+    const exh = Boolean(s.exhausted);
+    const col = barColor(hasVal ? v : 0, srcAccent(s), exh);
+    const p = document.createElement("div");
+    p.className = "notch-pill";
+    p.style.cursor = "pointer";
+    if (isExhausted(v, exh)) p.classList.add("exhausted");
+    else if (hasVal && v >= 90) p.classList.add("crit");
+    else if (hasVal && v >= 80) p.classList.add("warn");
+    p.innerHTML = `<span class="notch-dot" style="background:${col}"></span><span class="notch-short">${s.short}</span><b>${hasVal ? `${formatCompactPct(v, exh)}%` : "—"}</b>`;
+    bindClickOrDrag(p, () => {
+      if (window.__TAURI__) {
+        invoke("toggle_source_detail", { sourceId: s.id }).catch(() => {});
+      }
+    }, { stopProp: true });
+    p.addEventListener("dblclick", (e) => e.stopPropagation());
+    pills.appendChild(p);
+  }
+  if (currentViewMode === "notch") {
+    syncNotchWidth();
+  }
+}
+
+function pctTextColor(v, exhausted = false) {
+  if (v === null || v === undefined) return "var(--text-3)";
+  if (isExhausted(v, exhausted)) return "var(--c-exh-txt)";
+  if (v >= 90) return "var(--c-crit-txt)";
+  if (v >= 80) return "var(--c-warn-txt)";
+  return "var(--text-1)";
+}
+
+function getSourceWinMetric(s, wk) {
+  if (!s || !s.has_data) return { val: null, exh: false };
+  if (wk === "weekly" && s.has_weekly) {
+    if (s.wk !== null && s.wk !== undefined) return { val: s.wk, exh: Boolean(s.wk_exhausted) };
+    return { val: s.cur ?? null, exh: Boolean(s.cur_exhausted) };
+  }
+  if (s.cur !== null && s.cur !== undefined) return { val: s.cur, exh: Boolean(s.cur_exhausted) };
+  return { val: s.wk ?? null, exh: Boolean(s.wk_exhausted) };
+}
+
+function updateUI(flashIds = [], syncingPulse = false) {
+  const wk = normalizeSparkWin(sparklineWindow);
+  const pinned = SOURCES.find((s) => s.id === pinnedSourceId) || null;
+  if (pinnedSourceId && !pinned) pinnedSourceId = null;
+
+  let primarySrc = pinned;
+  if (!primarySrc && overallPeakSourceId) {
+    primarySrc = SOURCES.find((s) => s.id === overallPeakSourceId) || null;
+  }
+  if (!primarySrc) {
+    const candidates = SOURCES.filter((s) => s.id !== "studio" && s.has_data);
+    const pool = candidates.length > 0 ? candidates : SOURCES.filter((s) => s.has_data);
+    let bestV = -1;
+    for (const s of pool) {
+      const m = getSourceWinMetric(s, wk);
+      if (m.val !== null && m.val > bestV) {
+        bestV = m.val;
+        primarySrc = s;
+      }
+    }
+  }
+
+  const primMetric = primarySrc ? getSourceWinMetric(primarySrc, wk) : { val: overallPeak, exh: Boolean(overallPeakExhausted) };
+  const heroVal = pinned ? primMetric.val : (primarySrc ? primMetric.val : getOverallPeak());
+  const heroExh = pinned ? primMetric.exh : (primarySrc ? primMetric.exh : Boolean(overallPeakExhausted));
+  const heroAccent = primarySrc ? srcAccent(primarySrc) : (cssColor("--c-gem") || "#5B9BFF");
+  const heroShort = primarySrc ? primarySrc.short : overallPeakSourceShort;
+  const periodLabel = wk === "weekly" ? "Weekly" : "5h";
+  let heroDelta = primarySrc ? (primarySrc.last_delta || `${periodLabel} —`) : (peakLastDelta || `${periodLabel} —`);
+  if (!heroDelta.startsWith("5h") && !heroDelta.startsWith("Weekly")) {
+    heroDelta = `${periodLabel} ${heroDelta}`;
+  }
+
+  document.getElementById("heroLabel").textContent = pinned ? pinned.name.toUpperCase() : "GEMINI QUOTA";
+  const badgeEl = document.getElementById("planBadge");
+  if (badgeEl) {
+    const showBadge = Boolean(planBadge && !pinned);
+    badgeEl.innerHTML = "";
+    if (showBadge) {
+      const sp = document.createElement("span");
+      sp.textContent = planBadge;
+      badgeEl.appendChild(sp);
+    }
+    badgeEl.classList.toggle("show", showBadge);
+  }
+  document.getElementById("btnUnpin").classList.toggle("show", Boolean(pinned));
+
+  const peakSrcEl = document.getElementById("peakSrc");
+  if (heroShort) {
+    peakSrcEl.style.display = "inline-flex";
+    document.getElementById("peakSrcDot").style.backgroundColor = heroAccent;
+    document.getElementById("peakSrcTxt").textContent = heroShort;
+  } else {
+    peakSrcEl.style.display = "none";
+  }
+  document.getElementById("peakSub").textContent = heroDelta;
+
+  const alertPill = document.getElementById("alertPill");
+  if (isExhausted(heroVal, heroExh)) {
+    alertPill.className = "alert-pill exhausted";
+    alertPill.innerHTML = '<span class="alert-dot exhausted-dot"></span><span>已耗尽</span>';
+  } else if (heroVal !== null && heroVal >= 90) {
+    alertPill.className = "alert-pill crit";
+    alertPill.innerHTML = '<span class="alert-dot"></span><span>告急</span>';
+  } else if (heroVal !== null && heroVal >= 80) {
+    alertPill.className = "alert-pill warn";
+    alertPill.innerHTML = '<span>注意</span>';
+  } else {
+    alertPill.className = "alert-pill";
+    alertPill.textContent = "";
+  }
+
+  const peakEl = document.getElementById("peakVal");
+  peakEl.style.color = heroVal !== null ? "var(--text-1)" : "var(--text-3)";
+  renderRollingText(peakEl, heroVal !== null ? `${heroVal.toFixed(1)}%` : "—");
+  updateSparkTabs(wk);
+
+  const nonStudio = SOURCES.filter((s) => s.id !== "studio");
+  const chartSources = nonStudio.length > 0 ? nonStudio : SOURCES;
+  const seriesList = chartSources.map((s) => ({
+    id: s.id,
+    color: srcAccent(s),
+    pts: Array.isArray(s.history) ? s.history : [],
+  }));
+  if (seriesList.length === 0 && peakHistory.length > 0) {
+    seriesList.push({ id: "__peak__", color: heroAccent, pts: peakHistory });
+  }
+  const primaryId = primarySrc ? primarySrc.id : (seriesList[0]?.id || "");
+  drawSparkline(seriesList, primaryId, heroAccent, syncingPulse, wk, serverNowTs);
+
+  for (const s of SOURCES) {
+    const acc = srcAccent(s);
+    const dotEl = document.getElementById(`dot_${s.id}`);
+    if (dotEl) dotEl.style.backgroundColor = acc;
+
+    const hintEl = document.getElementById(`hint_${s.id}`);
+    if (hintEl) hintEl.textContent = s.status_hint || "";
+
+    const rstC = document.getElementById(`rst_${s.id}_c`);
+    if (rstC) rstC.textContent = s.cur_reset || "—";
+
+    const nc = document.getElementById(`num_${s.id}_c`);
+    const bc = document.getElementById(`bar_${s.id}_c`);
+    if (nc && bc) {
+      const hasCur = s.has_data && s.cur !== null && s.cur !== undefined;
+      const curExh = Boolean(s.cur_exhausted);
+      nc.style.color = pctTextColor(hasCur ? s.cur : null, curExh);
+      renderRollingText(nc, hasCur ? `${s.cur.toFixed(1)}%` : "—");
+      bc.style.width = hasCur ? `${Math.max(s.cur > 0 ? 2 : 0, s.cur)}%` : "0%";
+      bc.style.backgroundColor = barColor(hasCur ? s.cur : 0, acc, curExh);
+      if (flashIds.includes(s.id) && hasCur) {
+        bc.classList.remove("flash"); void bc.offsetWidth; bc.classList.add("flash");
+      }
+    }
+
+    if (s.has_weekly) {
+      const rstW = document.getElementById(`rst_${s.id}_w`);
+      if (rstW) rstW.textContent = s.wk_reset || "—";
+
+      const nw = document.getElementById(`num_${s.id}_w`);
+      const bw = document.getElementById(`bar_${s.id}_w`);
+      if (nw && bw) {
+        const hasWk = s.has_data && s.wk !== null && s.wk !== undefined;
+        const wkExh = Boolean(s.wk_exhausted);
+        nw.style.color = pctTextColor(hasWk ? s.wk : null, wkExh);
+        renderRollingText(nw, hasWk ? `${s.wk.toFixed(1)}%` : "—");
+        bw.style.width = hasWk ? `${Math.max(s.wk > 0 ? 2 : 0, s.wk)}%` : "0%";
+        bw.style.backgroundColor = barColor(hasWk ? s.wk : 0, acc, wkExh);
+        if (flashIds.includes(s.id) && hasWk) {
+          bw.classList.remove("flash"); void bw.offsetWidth; bw.classList.add("flash");
+        }
+      }
+    }
+  }
+  renderDockAndNotch();
+}
+
+function syncFullHeight() {
+  if (!window.__TAURI__ || currentViewMode !== "full") return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (currentViewMode !== "full") return;
+    const el = document.querySelector(".full-view");
+    if (!el) return;
+    const h = Math.max(el.scrollHeight, Math.ceil(el.getBoundingClientRect().height));
+    if (h > 40 && Math.abs(h - window.innerHeight) > 1) {
+      invoke("set_full_height", { height: h })
+        .then(() => {
+          requestAnimationFrame(() => {
+            glass?.ensureCanvasSize();
+            glass?.render();
+          });
+        })
+        .catch(() => {});
+    }
+  }));
+}
+
+function measureOffscreenFullHeight() {
+  if (!window.__TAURI__ || currentViewMode === "full") return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (currentViewMode === "full") return;
+    const srcEl = document.querySelector(".full-view");
+    if (!srcEl) return;
+    const clone = srcEl.cloneNode(true);
+    clone.querySelectorAll("[id]").forEach((n) => n.removeAttribute("id"));
+    clone.querySelectorAll(".src-leaving").forEach((n) => n.remove());
+    clone.querySelectorAll(".src-entering").forEach((n) => n.classList.remove("src-entering"));
+    clone.style.position = "fixed";
+    clone.style.left = "-9999px";
+    clone.style.top = "0";
+    clone.style.width = "316px";
+    clone.style.height = "auto";
+    clone.style.display = "flex";
+    clone.style.flexDirection = "column";
+    clone.style.padding = "14px 17px 12px";
+    clone.style.boxSizing = "border-box";
+    clone.style.visibility = "hidden";
+    clone.style.pointerEvents = "none";
+    clone.style.opacity = "1";
+    document.body.appendChild(clone);
+    const h = Math.max(clone.scrollHeight, Math.ceil(clone.getBoundingClientRect().height));
+    clone.remove();
+    if (h > 40) {
+      invoke("set_full_height", { height: h }).catch(() => {});
+    }
+  }));
+}
+
+function renderStatusPill(status, label, _message) {
+  const dot = document.getElementById("liveDot");
+  const txt = document.getElementById("liveTxt");
+  dot.className = "live-dot";
+  if (status === "syncing") {
+    dot.classList.add("syncing");
+    txt.textContent = "SYNCING";
+  } else if (status === "login_waiting") {
+    dot.classList.add("login-waiting");
+    txt.textContent = label || "LOGIN...";
+  } else if (status === "need_login") {
+    dot.classList.add("need-login");
+    txt.textContent = label || "NEED LOGIN";
+  } else if (status === "cached") {
+    dot.classList.add("cached");
+    txt.textContent = label || "CACHED";
+  } else {
+    txt.textContent = label || "API LIVE";
+  }
+}
+
+function setSyncingUI(syncing) {
+  isSyncing = syncing;
+  if (syncing) {
+    renderStatusPill("syncing", "SYNCING", "");
+  } else if (loginPhase === "waiting") {
+    renderStatusPill("login_waiting", "LOGIN...", "请在打开的浏览器完成登录，关闭浏览器后将自动同步");
+  } else {
+    renderStatusPill(lastStatus, lastStatusLabel, lastStatusMsg);
+  }
+}
+
+function applySnapshot(snap, triggerPulse = false) {
+  if (!snap) return;
+  SOURCES = Array.isArray(snap.sources) ? snap.sources : [];
+  overallPeak = (snap.peak !== undefined) ? snap.peak : null;
+  overallPeakExhausted = Boolean(snap.peak_exhausted);
+  overallPeakSourceId = snap.peak_source_id || "";
+  overallPeakSourceShort = snap.peak_source_short || "";
+  peakHistory = Array.isArray(snap.peak_history) ? snap.peak_history : [];
+  peakLastDelta = snap.peak_last_delta || "5h —";
+  if (snap.sparkline_window) {
+    sparklineWindow = normalizeSparkWin(snap.sparkline_window);
+  }
+  if (snap.server_now) {
+    serverNowTs = snap.server_now;
+  }
+  planBadge = snap.plan_badge || "";
+  updateSparkTabs(sparklineWindow);
+  lastStatus = snap.status || "cached";
+  lastStatusLabel = snap.status_label || "CACHED";
+  lastStatusMsg = snap.message || "";
+
+  const nextKey = SOURCES.map((s) => `${s.id}:${s.has_weekly}`).join("|");
+  if (nextKey !== renderedSourceKey) {
+    buildSources();
+  }
+
+  if (!isSyncing && loginPhase !== "waiting") {
+    renderStatusPill(lastStatus, lastStatusLabel, lastStatusMsg);
+  }
+  const flashIds = Array.isArray(snap.flash_ids) ? snap.flash_ids : [];
+  updateUI(flashIds, triggerPulse || flashIds.length > 0);
+  if (currentViewMode === "full") {
+    syncFullHeight();
+  } else {
+    measureOffscreenFullHeight();
+  }
+}
+
+buildSources();
+updateUI();
+
+listen("quota-syncing", () => {
+  setSyncingUI(true);
+});
+
+listen("quota-updated", (e) => {
+  handledUpdateInEvent = true;
+  isSyncing = false;
+  if (loginPhase === "calibrating") {
+    loginPhase = "";
+  }
+  if (e.payload) {
+    applySnapshot(e.payload, manualRefreshPending);
+  }
+  manualRefreshPending = false;
+});
+
+listen("config-updated", (e) => {
+  const cfg = e.payload;
+  if (cfg?.screenshot_hotkey?.trim()) {
+    screenshotHotkey = cfg.screenshot_hotkey.trim();
+  }
+  if (cfg?.window_material && cfg.window_material !== currentMaterial) {
+    currentMaterial = cfg.window_material;
+    syncBackdropMaterial();
+  }
+  const nextScheme = cfg?.color_scheme || "system";
+  if (nextScheme !== currentColorScheme) {
+    currentColorScheme = nextScheme;
+    glass?.setColorScheme(currentColorScheme);
+  }
+  if (window.__TAURI__) {
+    invoke("get_quota_snapshot")
+      .then((snap) => { if (snap) applySnapshot(snap, false); })
+      .catch(() => {});
+  }
+});
+
+listen("material-changed", (e) => {
+  if (!e.payload) return;
+  const prevMat = currentMaterial;
+  const nextMat = e.payload;
+  if (nextMat === prevMat) return;
+  const crossPipeline = (prevMat === "liquid_glass") !== (nextMat === "liquid_glass");
+  currentMaterial = nextMat;
+  if (crossPipeline && currentViewMode !== "full") {
+    shellEl.classList.add("morphing");
+    syncBackdropMaterial();
+    setTimeout(() => {
+      shellEl.classList.remove("morphing");
+      if (currentViewMode === "notch") {
+        syncNotchWidth();
+      }
+    }, 140);
+  } else {
+    syncBackdropMaterial();
+  }
+});
+
+listen("login-status", (e) => {
+  const st = e.payload;
+  if (st === "waiting") {
+    loginPhase = "waiting";
+    renderStatusPill("login_waiting", "LOGIN...", "请在打开的浏览器完成登录，关闭浏览器后将自动同步");
+  } else if (st === "calibrating") {
+    loginPhase = "calibrating";
+    setSyncingUI(true);
+  } else if (st === "done") {
+    loginPhase = "";
+    if (!isSyncing) {
+      renderStatusPill(lastStatus, lastStatusLabel, lastStatusMsg);
+    }
+  }
+});
+
+if (window.__TAURI__) {
+  invoke("get_config")
+    .then((cfg) => {
+      if (cfg?.screenshot_hotkey?.trim()) {
+        screenshotHotkey = cfg.screenshot_hotkey.trim();
+      }
+      if (cfg?.window_material) {
+        currentMaterial = cfg.window_material;
+      }
+      currentColorScheme = cfg?.color_scheme || "system";
+      glass?.setColorScheme(currentColorScheme);
+      if (cfg?.sparkline_window) {
+        sparklineWindow = normalizeSparkWin(cfg.sparkline_window);
+        updateSparkTabs(sparklineWindow);
+      }
+      if (cfg?.last_mode && cfg.last_mode !== currentViewMode) {
+        applyViewMode(cfg.last_mode);
+      } else {
+        syncBackdropMaterial();
+      }
+    })
+    .catch(() => {});
+  invoke("get_quota_snapshot")
+    .then((snap) => { if (snap) applySnapshot(snap, false); })
+    .catch(() => {});
+  setInterval(() => {
+    if (!isSyncing) {
+      invoke("get_quota_snapshot")
+        .then((snap) => { if (snap) applySnapshot(snap, false); })
+        .catch(() => {});
+    }
+  }, 60000);
+}
+
+// 接收 Rust 磁吸变形事件
+function getViewModeInt() {
+  if (currentViewMode === "notch") return 1;
+  if (currentViewMode === "dock-right") return 2;
+  if (currentViewMode === "dock-left") return 3;
+  return 0;
+}
+
+function syncBackdropMaterial() {
+  const useNative = currentMaterial !== "liquid_glass";
+  glass?.setNativeBackdrop(useNative, currentMaterial);
+  if (currentViewMode === "notch") {
+    requestAnimationFrame(() => syncNotchWidth());
+  }
+}
+
+function applyViewMode(mode) {
+  currentViewMode = mode || "full";
+  glass?.setInViewTransition(350);
+  glass?.resetDragState();
+  document.body.classList.remove("mode-full", "mode-dock-right", "mode-dock-left", "mode-notch");
+  document.body.classList.add(`mode-${currentViewMode}`);
+  syncBackdropMaterial();
+  glass?.setEarTargetImmediate(currentViewMode === "full" ? 0.0 : 1.0);
+  requestAnimationFrame(() => {
+    glass?.ensureCanvasSize();
+    glass?.render();
+  });
+  if (currentViewMode === "full") {
+    syncFullHeight();
+    setTimeout(() => {
+      if (currentViewMode === "full") syncFullHeight();
+    }, 90);
+  } else if (currentViewMode === "notch") {
+    syncNotchWidth();
+  }
+}
+listenWin("window-resizing", () => {
+  glass?.setInViewTransition(280);
+});
+listenWin("view-mode-start", () => {
+  glass?.setInViewTransition(360);
+  glass?.commitDirectTexToCanvas();
+  shellEl.classList.add("morphing");
+  if (!glass?.hasPreSnap()) {
+    glass?.prepMonitorSnapshot(false);
+  }
+});
+listenWin("view-mode", (e) => {
+  applyViewMode(e.payload);
+  requestAnimationFrame(() => {
+    void shellEl.offsetWidth;
+    shellEl.classList.remove("morphing");
+    if (currentViewMode === "full") {
+      syncFullHeight();
+    } else if (currentViewMode === "notch") {
+      syncNotchWidth();
+    }
+  });
+  setTimeout(() => {
+    if (currentViewMode === "full") {
+      syncFullHeight();
+    } else if (currentViewMode === "notch") {
+      syncNotchWidth();
+    }
+  }, 150);
+  if (currentMaterial === "liquid_glass") {
+    setTimeout(() => glass?.refreshBackdrop(true), 30);
+  }
+});
+
+document.querySelectorAll("#sparkTabs .spark-tab").forEach((btn) => {
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const wk = btn.dataset.win;
+    if (!wk || wk === sparklineWindow) return;
+    sparklineWindow = wk;
+    updateSparkTabs(wk);
+    if (window.__TAURI__) {
+      invoke("set_sparkline_window", { windowKey: wk })
+        .then((snap) => { if (snap) applySnapshot(snap, false); })
+        .catch(() => {});
+    }
+  });
+});
+
+document.getElementById("btnUnpin").addEventListener("click", () => {
+  pinnedSourceId = null;
+  updateUI();
+});
+
+async function triggerRefresh() {
+  if (isSyncing || !window.__TAURI__) return;
+  handledUpdateInEvent = false;
+  manualRefreshPending = true;
+  setSyncingUI(true);
+  try {
+    const snap = await invoke("refresh_quota");
+    if (snap && !handledUpdateInEvent) {
+      isSyncing = false;
+      applySnapshot(snap, true);
+    }
+  } catch (err) {
+    console.error("refresh_quota failed:", err);
+  } finally {
+    manualRefreshPending = false;
+    setSyncingUI(false);
+  }
+}
+
+// ================= 统一独立右键菜单 =================
+shellEl.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  if (window.__TAURI__) {
+    invoke("open_compact_menu", { x: e.screenX, y: e.screenY }).catch(() => {});
+  }
+});
+
+// ================= 截图快捷键全局触发 =================
+function eventMatchesHotkey(e, hotkeyStr) {
+  if (!hotkeyStr) return false;
+  const parts = hotkeyStr.split("+").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (parts.length === 0) return false;
+  const wantCtrl = parts.includes("ctrl") || parts.includes("control");
+  const wantAlt = parts.includes("alt");
+  const wantShift = parts.includes("shift");
+  const wantMeta = parts.includes("meta");
+  if (e.ctrlKey !== wantCtrl || e.altKey !== wantAlt || e.shiftKey !== wantShift || e.metaKey !== wantMeta) {
+    return false;
+  }
+  const targetKey = parts.find((p) => !["ctrl", "control", "alt", "shift", "meta"].includes(p));
+  if (!targetKey) return false;
+  const evKey = e.key === " " ? "space" : (e.key || "").toLowerCase();
+  if (evKey === targetKey) return true;
+  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `key${targetKey}`) return true;
+  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `digit${targetKey}`) return true;
+  return false;
+}
+
+async function triggerHotkeyScreenshot() {
+  if (!window.__TAURI__ || isTakingShot) return;
+  isTakingShot = true;
+  glass?.setTakingShot(true);
+  const txtEl = document.getElementById("liveTxt");
+  if (copiedTimer) {
+    clearTimeout(copiedTimer);
+    copiedTimer = 0;
+  }
+  try {
+    await invoke("take_screenshot");
+    txtEl.textContent = "COPIED";
+    copiedTimer = setTimeout(() => {
+      copiedTimer = 0;
+      if (isSyncing) {
+        renderStatusPill("syncing", "SYNCING", "");
+      } else if (loginPhase === "waiting") {
+        renderStatusPill("login_waiting", "LOGIN...", "请在打开的浏览器完成登录，关闭浏览器后将自动同步");
+      } else {
+        renderStatusPill(lastStatus, lastStatusLabel, lastStatusMsg);
+      }
+    }, 1500);
+  } catch (err) {
+    console.error("take_screenshot failed:", err);
+  } finally {
+    isTakingShot = false;
+    glass?.setTakingShot(false);
+  }
+}
+
+window.addEventListener("keydown", (e) => {
+  if (eventMatchesHotkey(e, screenshotHotkey || "Ctrl+Shift+S")) {
+    e.preventDefault();
+    e.stopPropagation();
+    triggerHotkeyScreenshot();
+  }
+});
+
+const expandFull = () => invoke("set_view_mode", { mode: "full" });
+document.getElementById("btnDockExpand").addEventListener("click", expandFull);
+document.getElementById("btnNotchExpand").addEventListener("click", expandFull);
+document.getElementById("dockView").addEventListener("dblclick", expandFull);
+document.getElementById("notchView").addEventListener("dblclick", expandFull);
+
+// 主卡片双击顶部大百分比 -> 手动召唤猫耳梦话
+document.getElementById("peakVal").addEventListener("dblclick", (e) => {
+  e.stopPropagation();
+  if (window.__TAURI__) {
+    invoke("trigger_poke_bubble").catch(() => {});
+  }
+});
+
+// 侧边栏 / 灵动岛四色星标：单击（未拖动）召唤猫耳梦话，拖动走窗口拖曳，双击不触发展开
+function bindStarPoke(el) {
+  if (!el) return;
+  bindClickOrDrag(el, () => {
+    if (window.__TAURI__) {
+      invoke("trigger_poke_bubble").catch(() => {});
+    }
+  }, { stopProp: true });
+  el.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+  });
+}
+bindStarPoke(document.getElementById("dockStar"));
+bindStarPoke(document.getElementById("notchStar"));
+</script>
+</body>
+</html>

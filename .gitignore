@@ -1,23 +1,20 @@
-# === 严禁上传的敏感会话与浏览器配置 ===
+# === 严禁上传的敏感会话、浏览器配置与本地运行期数据 ===
 browser_profile/
+data/
 *_session.json
-
-# === 本地运行期配置、缓存与日志 ===
 config.json
 quota_cache.json
+quota_history.json
+cdp_last.log
 debug.log
 *.log
 
-# === Python / IDE 临时文件 ===
-__pycache__/
-*.py[cod]
-*.pyo
-.venv/
-venv/
+# === Rust / Tauri 构建产物 ===
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# === 发布打包与临时文件 ===
+release_notes.md
+*.zip
 .vscode/
 .idea/
-
-# === PyInstaller 打包产物 ===
-build/
-dist/
-*.spec

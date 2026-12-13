@@ -22,108 +22,35 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
         with:
-          python-version: '3.12'
+          workspaces: src-tauri
 
-      - name: Install dependencies
+      - name: Build Release binary
+        working-directory: src-tauri
         run: |
-          python -m pip install --upgrade pip
-          pip install PySide6 requests psutil pyinstaller
-
-      - name: Build portable package with PyInstaller
-        run: |
-          pyinstaller --onedir --noconsole --clean --name GeminiQuota `
-            --icon assets/app_icon.ico `
-            --exclude-module tkinter `
-            --exclude-module matplotlib `
-            --exclude-module numpy `
-            --exclude-module scipy `
-            --exclude-module PIL `
-            --exclude-module unittest `
-            --exclude-module pydoc `
-            --exclude-module doctest `
-            --exclude-module PySide6.QtWebEngineCore `
-            --exclude-module PySide6.QtWebEngineWidgets `
-            --exclude-module PySide6.QtQuick `
-            --exclude-module PySide6.QtQml `
-            --exclude-module PySide6.Qt3DCore `
-            --exclude-module PySide6.QtMultimedia `
-            --exclude-module PySide6.QtSql `
-            --exclude-module PySide6.QtNetwork `
-            --exclude-module PySide6.QtOpenGL `
-            --exclude-module PySide6.QtOpenGLWidgets `
-            --exclude-module PySide6.QtSvg `
-            --exclude-module PySide6.QtSvgWidgets `
-            --exclude-module PySide6.QtPdf `
-            --exclude-module PySide6.QtPdfWidgets `
-            --exclude-module PySide6.QtDBus `
-            --exclude-module PySide6.QtPrintSupport `
-            --exclude-module PySide6.QtTest `
-            --exclude-module PySide6.QtXml `
-            --exclude-module PySide6.QtShaderTools `
-            --exclude-module PySide6.QtConcurrent `
-            gemini_quota.pyw
-
-      - name: Trim unused PySide6 binaries and assets
-        run: |
-          $distDir = "dist\GeminiQuota"
-          $beforeBytes = (Get-ChildItem $distDir -Recurse -File | Measure-Object -Property Length -Sum).Sum
-          $pysideDir = Join-Path $distDir "_internal\PySide6"
-          if (Test-Path $pysideDir) {
-            $dllPatterns = @(
-              "opengl32sw.dll",
-              "d3dcompiler_*.dll",
-              "Qt6Pdf*.dll",
-              "Qt6Network*.dll",
-              "Qt6OpenGL*.dll",
-              "Qt6Qml*.dll",
-              "Qt6Quick*.dll",
-              "Qt6Svg*.dll",
-              "Qt6VirtualKeyboard*.dll",
-              "Qt6DBus*.dll",
-              "Qt6ShaderTools*.dll",
-              "Qt6PrintSupport*.dll",
-              "Qt6Sql*.dll",
-              "Qt6Multimedia*.dll",
-              "Qt6Web*.dll",
-              "Qt6Test*.dll",
-              "Qt6Xml*.dll",
-              "Qt6Concurrent*.dll"
-            )
-            foreach ($pat in $dllPatterns) {
-              Get-ChildItem -Path $pysideDir -Filter $pat -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-            }
-
-            $unusedDirs = @(
-              "translations",
-              "qml",
-              "plugins\imageformats",
-              "plugins\iconengines",
-              "plugins\networkinformation",
-              "plugins\tls",
-              "plugins\generic",
-              "plugins\platforminputcontexts",
-              "plugins\multimedia",
-              "plugins\sqldrivers",
-              "plugins\printsupport",
-              "plugins\qmltooling"
-            )
-            foreach ($rel in $unusedDirs) {
-              $target = Join-Path $pysideDir $rel
-              if (Test-Path $target) {
-                Remove-Item -Path $target -Recurse -Force -ErrorAction SilentlyContinue
-              }
-            }
+          cargo build --release
+          $exePath = "target\release\gemini_quota_r.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Release binary not found at $exePath"
           }
-          $afterBytes = (Get-ChildItem $distDir -Recurse -File | Measure-Object -Property Length -Sum).Sum
-          Write-Host ("Directory size before trim: {0:N2} MB -> after trim: {1:N2} MB (saved {2:N2} MB)" -f ($beforeBytes / 1MB), ($afterBytes / 1MB), (($beforeBytes - $afterBytes) / 1MB))
+          $exeMb = (Get-Item $exePath).Length / 1MB
+          Write-Host ("Built release binary: {0} ({1:N2} MB)" -f $exePath, $exeMb)
 
       - name: Assemble portable directory and zip
         id: pkg
         run: |
-          Copy-Item -Path "bubbles.json", "README.md" -Destination "dist\GeminiQuota\" -Force
+          $distDir = "dist\GeminiQuota"
+          Remove-Item -Path "dist" -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+
+          Copy-Item -Path "src-tauri\target\release\gemini_quota_r.exe" -Destination (Join-Path $distDir "GeminiQuota.exe") -Force
+          Copy-Item -Path "bubbles.json", "README.md", "LICENSE" -Destination $distDir -Force
+
           if ("${{ github.ref }}".StartsWith("refs/tags/")) {
             $ver = "${{ github.ref_name }}"
           } else {
@@ -160,54 +87,60 @@ jobs:
 
           $prevEAP = $ErrorActionPreference
           $ErrorActionPreference = "SilentlyContinue"
+          $tagType = (git cat-file -t "$tag" 2>$null | Out-String).Trim()
+          $tagBody = (git tag -l --format='%(contents)' "$tag" 2>$null | Out-String).Trim()
           $prevTag = (git describe --tags --abbrev=0 --match "v*" "$tag^" 2>$null | Out-String).Trim()
           $hasPrev = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($prevTag))
           $global:LASTEXITCODE = 0
           $ErrorActionPreference = $prevEAP
 
-          $fmt = '- %s (`%h`)'
-          if ($hasPrev) {
-            $logLines = @(git log "$prevTag..$tag" --no-merges --pretty=format:$fmt)
-            $compareLine = "- 完整改动对比：https://github.com/${{ github.repository }}/compare/$prevTag...$tag"
-          } else {
-            $logLines = @(git log "$tag" -n 15 --no-merges --pretty=format:$fmt)
-            $compareLine = ""
-          }
-          $rawLines = @($logLines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-          $filteredLines = @($rawLines | Where-Object { $_ -notmatch '^-\s*(ci|chore|style|refactor)(\([^)]*\))?:' })
-          $logLines = if ($filteredLines.Count -gt 0) { $filteredLines } else { $rawLines }
-          if ($logLines.Count -eq 0) {
-            $logLines = @('- 基于提交 `' + $shortSha + '` 重新打包发布。')
-          }
-          if ($compareLine) {
-            $logLines += $compareLine
-          }
-
-          $notesLines = @(
-            "## Google AI 多源额度监控挂件 $tag（Windows 绿色便携版）"
-            ""
-            "### 本次更新"
-          ) + $logLines + @(
-            ""
+          $downloadLines = @(
             "### 下载与使用"
-            ('- **解压即用**：下载下方的 `{0}` 并解压，双击里面的 **`GeminiQuota.exe`** 即可启动，无需提前安装 Python。' -f $zip)
+            ('- **解压即用**：下载下方的 `{0}` 并解压，双击里面的 **`GeminiQuota.exe`** 即可启动，基于 Rust + Tauri v2 构建、无需安装 Python，系统内置 WebView2 即可运行。' -f $zip)
             '- **覆盖升级保留配置**：从旧版升级时，直接把新版解压覆盖到原目录即可；原有的 `config.json`、语录库 `bubbles.json` 与登录状态都会保留，不需要重新登录。'
             '- **SmartScreen 拦截提示**：首次运行未签名软件时，Windows 可能会弹出安全提示，点击 **「更多信息」→「仍要运行」** 即可。'
-            '- **不写 C 盘**：所有配置、缓存与运行日志都保存在 `GeminiQuota.exe` 同级目录中，删除该文件夹即可彻底清理。'
+            '- **不写 C 盘**：所有配置、缓存、历史趋势与运行日志都保存在 `GeminiQuota.exe` 同级目录中，删除该文件夹即可彻底清理。'
           )
-          $notes = $notesLines -join "`n"
+
+          $tagLines = @($tagBody -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($tagType -eq "tag" -and $tagLines.Count -gt 1) {
+            if ($tagBody -match '下载与使用') {
+              $notes = $tagBody
+            } else {
+              $notes = $tagBody + "`n`n" + ($downloadLines -join "`n")
+            }
+          } else {
+            $fmt = '- %s (`%h`)'
+            if ($hasPrev) {
+              $logLines = @(git log "$prevTag..$tag" --no-merges --pretty=format:$fmt)
+              $compareLine = "- 完整改动对比：https://github.com/${{ github.repository }}/compare/$prevTag...$tag"
+            } else {
+              $logLines = @(git log "$tag" -n 15 --no-merges --pretty=format:$fmt)
+              $compareLine = ""
+            }
+            $rawLines = @($logLines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $filteredLines = @($rawLines | Where-Object { $_ -notmatch '^-\s*(ci|chore|style|refactor)(\([^)]*\))?:' })
+            $logLines = if ($filteredLines.Count -gt 0) { $filteredLines } else { $rawLines }
+            if ($logLines.Count -eq 0) {
+              $logLines = @('- 基于提交 `' + $shortSha + '` 重新打包发布。')
+            }
+            if ($compareLine) {
+              $logLines += $compareLine
+            }
+
+            $notesLines = @(
+              "## Google AI 多源用量监控 $tag（Windows 绿色便携版）"
+              ""
+              "### 本次更新"
+            ) + $logLines + @("") + $downloadLines
+            $notes = $notesLines -join "`n"
+          }
           Set-Content -Path "release_notes.md" -Value $notes -Encoding utf8
 
-          $prevEAP = $ErrorActionPreference
-          $ErrorActionPreference = "SilentlyContinue"
-          gh release view "$tag" *> $null
-          $exists = ($LASTEXITCODE -eq 0)
-          $global:LASTEXITCODE = 0
-          $ErrorActionPreference = $prevEAP
-
-          if ($exists) {
+          gh release view "$tag" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
             gh release upload "$tag" "$zip" --clobber
-            gh release edit "$tag" --title "Google AI 多源额度监控挂件 $tag" --notes-file release_notes.md
+            gh release edit "$tag" --title "Google AI 多源用量监控 $tag（Windows 绿色便携版）" --notes-file "release_notes.md"
           } else {
-            gh release create "$tag" "$zip" --title "Google AI 多源额度监控挂件 $tag" --notes-file release_notes.md
+            gh release create "$tag" "$zip" --title "Google AI 多源用量监控 $tag（Windows 绿色便携版）" --notes-file "release_notes.md"
           }

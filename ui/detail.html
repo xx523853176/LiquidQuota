@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>来源详情</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --pill-opt-y: 0px;
+    --card-bg: rgba(255, 255, 255, 0.048);
+    --card-bd: rgba(255, 255, 255, 0.095);
+    --pill-bg: rgba(255, 255, 255, 0.065);
+    --pill-bd: rgba(255, 255, 255, 0.11);
+    --text-1: #FFFFFF;
+    --text-2: rgba(255, 255, 255, 0.88);
+    --text-3: rgba(255, 255, 255, 0.66);
+    --text-muted: rgba(255, 255, 255, 0.44);
+    --tshadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 8px rgba(0, 0, 0, 0.28);
+    --div: rgba(255, 255, 255, 0.10);
+    --c-warn-txt: #FBBF24;
+    --c-crit-txt: #FF6B7A;
+    --c-exh-txt: #FDA4AF;
+    --c-ok-green: #34C78A;
+  }
+  body.native-backdrop {
+    --card-bg: rgba(255, 255, 255, 0.045);
+    --card-bd: rgba(255, 255, 255, 0.08);
+  }
+  body.native-backdrop.native-light {
+    color-scheme: light;
+    --card-bg: rgba(255, 255, 255, 0.24);
+    --card-bd: rgba(15, 23, 42, 0.09);
+    --pill-bg: rgba(15, 23, 42, 0.06);
+    --pill-bd: rgba(15, 23, 42, 0.12);
+    --text-1: #141821;
+    --text-2: rgba(20, 24, 33, 0.84);
+    --text-3: rgba(20, 24, 33, 0.72);
+    --text-muted: rgba(20, 24, 33, 0.48);
+    --tshadow: none;
+    --div: rgba(15, 23, 42, 0.12);
+    --c-warn-txt: #B45309;
+    --c-crit-txt: #BE123C;
+    --c-exh-txt: #9F1239;
+    --c-ok-green: #047857;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    color: var(--text-1);
+    text-shadow: var(--tshadow);
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease;
+  }
+
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: transparent;
+  }
+  body.native-backdrop .shell {
+    border-radius: 8px;
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+  body.native-backdrop.native-light .shell {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+  }
+  body.native-backdrop.native-light .close-btn {
+    border-color: rgba(15, 23, 42, 0.14);
+    background: rgba(15, 23, 42, 0.06);
+    color: var(--text-2);
+  }
+  body.native-backdrop.native-light .close-btn:hover {
+    background: rgba(225, 29, 72, 0.14);
+    border-color: rgba(225, 29, 72, 0.38);
+    color: #BE123C;
+  }
+  body.native-backdrop.native-light .model-pill.locked {
+    background: rgba(15, 23, 42, 0.03);
+    border-color: rgba(15, 23, 42, 0.08);
+  }
+  body:not(.native-backdrop) {
+    --card-bg: rgba(0, 0, 0, 0.20);
+    --card-bd: rgba(255, 255, 255, 0.12);
+    --pill-bg: rgba(0, 0, 0, 0.22);
+    --pill-bd: rgba(255, 255, 255, 0.14);
+  }
+  body:not(.native-backdrop) .model-pill.locked {
+    background: rgba(0, 0, 0, 0.16);
+    border-color: rgba(255, 255, 255, 0.09);
+  }
+
+  .bg-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .app-body {
+    position: relative;
+    z-index: 2;
+    flex: 0 0 auto;
+    padding: 13px 15px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* 顶栏 */
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .head-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .src-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #5B9BFF;
+  }
+
+  .head-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .sub-plan {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+
+  .close-btn {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .close-btn:hover {
+    background: rgba(239, 68, 68, 0.28);
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #FECACA;
+  }
+
+  /* 中部双 KPI 微卡 */
+  .cards {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .kpi-card {
+    background: var(--card-bg);
+    border: 1px solid var(--card-bd);
+    border-radius: 10px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease;
+  }
+
+  .kpi-title {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .kpi-pct {
+    font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+    font-size: 21px;
+    font-weight: 600;
+    line-height: 25px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .kpi-qty {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 10.2px;
+    font-weight: 500;
+    color: var(--text-1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .kpi-reset {
+    font-size: 10.2px;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 分割线 */
+  .divider {
+    height: 1px;
+    width: 100%;
+    background: var(--div);
+    transition: background-color 0.32s ease;
+  }
+
+  /* AI Studio 调用明细 */
+  .sec-title {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-3);
+    margin-bottom: 5px;
+  }
+
+  .usage-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .usage-row {
+    background: var(--card-bg);
+    border: 1px solid var(--card-bd);
+    border-radius: 8px;
+    padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease;
+  }
+
+  .usage-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .usage-name {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .usage-pct {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .usage-detail {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 10px;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 分组模型胶囊 */
+  .groups-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .group-block {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .group-title {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-2);
+  }
+  .group-title.locked {
+    color: var(--text-muted);
+  }
+
+  .pill-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .model-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 20px;
+    line-height: 18px;
+    padding: 0 8px;
+    box-sizing: border-box;
+    border-radius: 999px;
+    background: var(--pill-bg);
+    border: 1px solid var(--pill-bd);
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    color: var(--text-1);
+    max-width: 100%;
+    transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease;
+  }
+  .model-pill.locked {
+    background: rgba(255, 255, 255, 0.025);
+    border-color: rgba(255, 255, 255, 0.06);
+    color: var(--text-muted);
+  }
+
+  .pill-name {
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 18px;
+    min-width: 0;
+    transform: translateY(var(--pill-opt-y));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pill-depth {
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    font-weight: 400;
+    line-height: 18px;
+    transform: translateY(var(--pill-opt-y));
+    color: var(--text-3);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .model-pill.locked .pill-depth {
+    color: var(--text-muted);
+  }
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <canvas id="bgCanvas" class="bg-canvas"></canvas>
+  <div class="app-body" id="appBody">
+    <header class="head">
+      <div class="head-left">
+        <span class="src-dot" id="srcDot"></span>
+        <span class="head-title" id="headTitle">加载中...</span>
+      </div>
+      <div class="head-right">
+        <span class="sub-plan" id="subPlan"></span>
+        <button type="button" class="close-btn" id="btnClose"><svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
+      </div>
+    </header>
+
+    <section class="cards" id="cardsGrid"></section>
+
+    <section id="usageSection" style="display:none;flex-direction:column;gap:8px;">
+      <div class="divider"></div>
+      <div>
+        <div class="sec-title">按模型调用明细</div>
+        <div class="usage-list" id="usageList"></div>
+      </div>
+    </section>
+
+    <section id="groupsSection" style="display:none;flex-direction:column;gap:8px;">
+      <div class="divider"></div>
+      <div class="groups-sec" id="groupsList"></div>
+    </section>
+  </div>
+</div>
+
+<script src="glass.js"></script>
+<script>
+const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
+const getWin = () => window.__TAURI__?.window?.getCurrentWindow();
+const listen = (ev, cb) => window.__TAURI__?.event?.listen(ev, cb);
+const listenWin = (ev, cb) => {
+  const w = getWin();
+  if (w && typeof w.listen === "function") return w.listen(ev, cb);
+  return listen(ev, cb);
+};
+
+const LOCK_SVG = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`;
+
+const shellEl = document.getElementById("shell");
+const appBodyEl = document.getElementById("appBody");
+const glass = window.LiquidGlass.create({
+  canvas: document.getElementById("bgCanvas"),
+  dragTarget: shellEl,
+  enableSpringEar: false,
+  autoStart: false,
+  staticBackdrop: false,
+  tintColor: [0.06, 0.062, 0.068],
+  blurRange: [3.0, 6.2],
+  tintRange: [0.06, 0.30],
+  getModeInt: () => 0,
+  shouldStartDrag: (e) => !e.target.closest("button"),
+});
+
+let revealed = false;
+let screenshotHotkey = "Ctrl+Shift+S";
+let currentMaterial = "liquid_glass";
+let isTakingShot = false;
+
+function applyWindowMaterial(mat) {
+  currentMaterial = mat || "liquid_glass";
+  glass?.setNativeBackdrop(currentMaterial !== "liquid_glass", currentMaterial);
+}
+
+function resolveDetailColor(hex) {
+  const c = (hex || "").toUpperCase();
+  if (c === "#FFFFFF" || !c) return "var(--text-1)";
+  if (c === "#FDA4AF") return "var(--c-exh-txt)";
+  if (c === "#FF6B7A") return "var(--c-crit-txt)";
+  if (c === "#FBBF24") return "var(--c-warn-txt)";
+  if (c === "#34C78A") return "var(--c-ok-green)";
+  if (c === "#9CA3AF") return "var(--text-muted)";
+  return hex;
+}
+
+function renderDetail(d) {
+  if (!d) return;
+  const dotEl = document.getElementById("srcDot");
+  dotEl.style.background = d.dot_color || "#5B9BFF";
+  dotEl.style.boxShadow = `0 0 8px ${d.dot_color || "#5B9BFF"}88`;
+  document.getElementById("headTitle").textContent = d.head || "来源详情";
+  document.getElementById("subPlan").textContent = d.sub || "";
+
+  const cardsGrid = document.getElementById("cardsGrid");
+  cardsGrid.innerHTML = "";
+  const cards = Array.isArray(d.cards) ? d.cards : [];
+  for (const c of cards) {
+    const card = document.createElement("div");
+    card.className = "kpi-card";
+
+    const t = document.createElement("div");
+    t.className = "kpi-title";
+    t.textContent = c.title || "";
+    card.appendChild(t);
+
+    const p = document.createElement("div");
+    p.className = "kpi-pct";
+    p.style.color = resolveDetailColor(c.color);
+    p.textContent = c.pct || "—";
+    card.appendChild(p);
+
+    if (c.qty && c.qty.trim()) {
+      const q = document.createElement("div");
+      q.className = "kpi-qty";
+      q.textContent = c.qty.trim();
+      card.appendChild(q);
+    }
+
+    const r = document.createElement("div");
+    r.className = "kpi-reset";
+    r.textContent = c.reset || "";
+    card.appendChild(r);
+
+    cardsGrid.appendChild(card);
+  }
+
+  const usageSec = document.getElementById("usageSection");
+  const usageList = document.getElementById("usageList");
+  const usageRows = Array.isArray(d.usage_details) ? d.usage_details : [];
+  usageList.innerHTML = "";
+  if (usageRows.length > 0) {
+    usageSec.style.display = "flex";
+    for (const u of usageRows) {
+      const row = document.createElement("div");
+      row.className = "usage-row";
+      const top = document.createElement("div");
+      top.className = "usage-top";
+
+      const nm = document.createElement("span");
+      nm.className = "usage-name";
+      nm.textContent = u.name || "模型";
+
+      const pc = document.createElement("span");
+      pc.className = "usage-pct";
+      pc.style.color = resolveDetailColor(u.color || "#34C78A");
+      pc.textContent = `${Number(u.pct || 0).toFixed(1)}%`;
+
+      top.appendChild(nm);
+      top.appendChild(pc);
+      row.appendChild(top);
+
+      const det = document.createElement("div");
+      det.className = "usage-detail";
+      det.textContent = u.detail || "";
+      row.appendChild(det);
+
+      usageList.appendChild(row);
+    }
+  } else {
+    usageSec.style.display = "none";
+  }
+
+  const groupsSec = document.getElementById("groupsSection");
+  const groupsList = document.getElementById("groupsList");
+  const groups = Array.isArray(d.model_groups) ? d.model_groups : [];
+  groupsList.innerHTML = "";
+  if (groups.length > 0) {
+    groupsSec.style.display = "flex";
+    for (const g of groups) {
+      const blk = document.createElement("div");
+      blk.className = "group-block";
+
+      const gt = document.createElement("div");
+      gt.className = g.locked ? "group-title locked" : "group-title";
+      if (g.locked) gt.innerHTML = LOCK_SVG;
+      const gTxt = document.createElement("span");
+      gTxt.textContent = g.group || "";
+      gt.appendChild(gTxt);
+      blk.appendChild(gt);
+
+      const plist = document.createElement("div");
+      plist.className = "pill-list";
+      const items = Array.isArray(g.items) ? g.items : [];
+      for (const it of items) {
+        const pill = document.createElement("span");
+        pill.className = g.locked ? "model-pill locked" : "model-pill";
+
+        const pn = document.createElement("span");
+        pn.className = "pill-name";
+        pn.textContent = it.name || "";
+        pill.appendChild(pn);
+
+        if (it.depth && it.depth.trim()) {
+          const pd = document.createElement("span");
+          pd.className = "pill-depth";
+          pd.textContent = it.depth.trim();
+          pill.appendChild(pd);
+        }
+        plist.appendChild(pill);
+      }
+      blk.appendChild(plist);
+      groupsList.appendChild(blk);
+    }
+  } else {
+    groupsSec.style.display = "none";
+  }
+}
+
+async function measureAndReveal(focus = true) {
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const h = Math.ceil(appBodyEl.scrollHeight + 14);
+  if (!revealed) {
+    revealed = true;
+    try {
+      await glass?.resume();
+    } catch (_) {}
+  }
+  invoke("reveal_detail_window", { height: h, focus }).catch(() => {});
+}
+
+document.getElementById("btnClose").addEventListener("click", (e) => {
+  e.stopPropagation();
+  invoke("close_detail_window").catch(() => {
+    getWin()?.close().catch(() => {});
+  });
+});
+
+function eventMatchesHotkey(e, hotkeyStr) {
+  if (!hotkeyStr) return false;
+  const parts = hotkeyStr.split("+").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (parts.length === 0) return false;
+  const wantCtrl = parts.includes("ctrl") || parts.includes("control");
+  const wantAlt = parts.includes("alt");
+  const wantShift = parts.includes("shift");
+  const wantMeta = parts.includes("meta");
+  if (e.ctrlKey !== wantCtrl || e.altKey !== wantAlt || e.shiftKey !== wantShift || e.metaKey !== wantMeta) {
+    return false;
+  }
+  const targetKey = parts.find((p) => !["ctrl", "control", "alt", "shift", "meta"].includes(p));
+  if (!targetKey) return false;
+  const evKey = e.key === " " ? "space" : (e.key || "").toLowerCase();
+  if (evKey === targetKey) return true;
+  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `key${targetKey}`) return true;
+  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `digit${targetKey}`) return true;
+  return false;
+}
+
+window.addEventListener("keydown", async (e) => {
+  if (e.key === "Escape") {
+    invoke("close_detail_window").catch(() => {});
+    return;
+  }
+  if (eventMatchesHotkey(e, screenshotHotkey || "Ctrl+Shift+S") && !isTakingShot && window.__TAURI__) {
+    e.preventDefault();
+    e.stopPropagation();
+    isTakingShot = true;
+    glass?.setTakingShot(true);
+    try {
+      await invoke("take_screenshot");
+    } catch (_) {
+    } finally {
+      isTakingShot = false;
+      glass?.setTakingShot(false);
+    }
+  }
+});
+
+if (window.__TAURI__) {
+  listenWin("detail-switch", (e) => {
+    if (e.payload) {
+      revealed = false;
+      renderDetail(e.payload);
+      measureAndReveal(true);
+    }
+  });
+  listenWin("detail-update", (e) => {
+    if (e.payload) {
+      renderDetail(e.payload);
+      measureAndReveal(false);
+    }
+  });
+  listen("config-updated", (e) => {
+    if (e.payload?.screenshot_hotkey?.trim()) {
+      screenshotHotkey = e.payload.screenshot_hotkey.trim();
+    }
+    if (e.payload?.window_material) {
+      applyWindowMaterial(e.payload.window_material);
+    }
+    if (e.payload) {
+      glass?.setColorScheme(e.payload.color_scheme || "system");
+    }
+  });
+  listen("material-changed", (e) => {
+    if (e.payload) applyWindowMaterial(e.payload);
+  });
+
+  (async () => {
+    const [cfgRes, detRes] = await Promise.allSettled([
+      invoke("get_config"),
+      invoke("get_source_detail"),
+    ]);
+    if (cfgRes.status === "fulfilled" && cfgRes.value) {
+      if (cfgRes.value.screenshot_hotkey?.trim()) {
+        screenshotHotkey = cfgRes.value.screenshot_hotkey.trim();
+      }
+      if (cfgRes.value.window_material) {
+        applyWindowMaterial(cfgRes.value.window_material);
+      }
+      glass?.setColorScheme(cfgRes.value.color_scheme || "system");
+    }
+    if (detRes.status === "fulfilled" && detRes.value) {
+      renderDetail(detRes.value);
+    }
+    await measureAndReveal(true);
+  })();
+}
+</script>
+</body>
+</html>

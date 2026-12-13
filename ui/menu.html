@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>快捷菜单</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --text-1: #FFFFFF;
+    --tshadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 8px rgba(0, 0, 0, 0.28);
+    --item-hv: rgba(255, 255, 255, 0.14);
+    --item-hv-bd: rgba(255, 255, 255, 0.20);
+    --danger-fg: #FCA5A5;
+    --danger-hv: rgba(239, 68, 68, 0.24);
+    --danger-hv-bd: rgba(248, 113, 113, 0.38);
+    --sep: rgba(255, 255, 255, 0.12);
+  }
+  body.native-backdrop.native-light {
+    color-scheme: light;
+    --text-1: #141821;
+    --tshadow: none;
+    --item-hv: rgba(15, 23, 42, 0.08);
+    --item-hv-bd: rgba(15, 23, 42, 0.12);
+    --danger-fg: #BE123C;
+    --danger-hv: rgba(225, 29, 72, 0.14);
+    --danger-hv-bd: rgba(225, 29, 72, 0.32);
+    --sep: rgba(15, 23, 42, 0.11);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    color: var(--text-1);
+    text-shadow: var(--tshadow);
+    font-family: var(--pill-font);
+    -webkit-font-smoothing: antialiased;
+    transition: color 0.24s ease;
+  }
+
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+  }
+  body.native-backdrop .shell {
+    border-radius: 8px;
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+  body.native-backdrop.native-light .shell {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+  }
+
+  .bg-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .ctx-menu {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    padding: 5px;
+    background: transparent;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  .ctx-item {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-1);
+    text-shadow: var(--tshadow);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s, color 0.18s;
+  }
+  .ctx-item svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    opacity: 0.90;
+  }
+  .ctx-item:hover {
+    background: var(--item-hv);
+    border-color: var(--item-hv-bd);
+  }
+  .ctx-item.danger {
+    color: var(--danger-fg);
+  }
+  .ctx-item.danger:hover {
+    background: var(--danger-hv);
+    border-color: var(--danger-hv-bd);
+  }
+  .ctx-sep {
+    height: 1px;
+    background: var(--sep);
+    margin: 3px 4px;
+  }
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <canvas id="bgCanvas" class="bg-canvas"></canvas>
+  <div class="ctx-menu" id="ctxMenu">
+    <button class="ctx-item" id="btnExpand" data-action="expand">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9.5 2.5h4v4"/>
+        <path d="M13.5 2.5 8.8 7.2"/>
+        <path d="M6.5 13.5h-4v-4"/>
+        <path d="M2.5 13.5l4.7-4.7"/>
+      </svg>
+      <span>展开主界面</span>
+    </button>
+    <button class="ctx-item" data-action="refresh">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67"/>
+        <path d="M13.5 2.5v3h-3"/>
+      </svg>
+      <span>立即刷新</span>
+    </button>
+    <button class="ctx-item" data-action="settings">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="8" cy="8" r="2.2"/>
+        <path d="M8 1.8v1.4M8 12.8v1.4M2.8 4.9l1.2.7M12 10.4l1.2.7M2.8 11.1l1.2-.7M12 5.6l1.2-.7"/>
+      </svg>
+      <span>偏好设置...</span>
+    </button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item danger" data-action="exit">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
+        <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
+        <path d="M13.5 8H6"/>
+      </svg>
+      <span>退出挂件</span>
+    </button>
+  </div>
+</div>
+
+<script src="glass.js"></script>
+<script>
+const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
+const getWin = () => window.__TAURI__?.window?.getCurrentWindow();
+const listen = (ev, cb) => window.__TAURI__?.event?.listen(ev, cb);
+const listenWin = (ev, cb) => {
+  const w = getWin();
+  if (w && typeof w.listen === "function") return w.listen(ev, cb);
+  return listen(ev, cb);
+};
+
+const btnExpandEl = document.getElementById("btnExpand");
+const glass = window.LiquidGlass.create({
+  canvas: document.getElementById("bgCanvas"),
+  enableDrag: false,
+  autoStart: false,
+  staticBackdrop: false,
+  tintColor: [0.06, 0.062, 0.068],
+  tintRange: [0.06, 0.30],
+  blurRange: [3.0, 6.2],
+  getModeInt: () => 0,
+});
+
+let curMaterial = "liquid_glass";
+let curScheme = "system";
+
+function applyMenuState(opts = {}) {
+  if (typeof opts.show_expand === "boolean") {
+    btnExpandEl.style.display = opts.show_expand ? "" : "none";
+  }
+  if (typeof opts.material === "string" && opts.material) {
+    curMaterial = opts.material;
+  }
+  if (typeof opts.color_scheme === "string" && opts.color_scheme) {
+    curScheme = opts.color_scheme;
+  }
+  const useNative = curMaterial !== "liquid_glass";
+  glass?.setNativeBackdrop(useNative, curMaterial);
+  glass?.setColorScheme(curScheme);
+  if (!useNative && !document.hidden) {
+    glass?.ensureCanvasSize();
+    glass?.resume();
+  } else {
+    glass?.pause();
+  }
+}
+
+document.querySelectorAll("#ctxMenu .ctx-item").forEach((btn) => {
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const action = btn.dataset.action;
+    if (!action || !window.__TAURI__) return;
+    glass?.pause();
+    invoke("compact_menu_action", { action }).catch(() => {});
+  });
+});
+
+window.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && window.__TAURI__) {
+    glass?.pause();
+    invoke("hide_compact_menu").catch(() => {});
+  }
+});
+
+window.addEventListener("blur", () => {
+  glass?.pause();
+  if (window.__TAURI__) {
+    invoke("hide_compact_menu").catch(() => {});
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    glass?.pause();
+  }
+});
+
+if (window.__TAURI__) {
+  listenWin("menu-open", (e) => {
+    applyMenuState(e.payload || {});
+  });
+  listen("config-updated", (e) => {
+    if (e.payload) {
+      applyMenuState({
+        material: e.payload.window_material || "liquid_glass",
+        color_scheme: e.payload.color_scheme || "system",
+      });
+    }
+  });
+  listen("material-changed", (e) => {
+    if (e.payload) {
+      applyMenuState({ material: e.payload });
+    }
+  });
+  invoke("get_compact_menu_state")
+    .then((st) => {
+      if (st) applyMenuState(st);
+    })
+    .catch(() => {});
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,1503 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>偏好设置 - Google AI 多源用量监控</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --pill-opt-y: 0px;
+    --card-bg: rgba(255, 255, 255, 0.045);
+    --card-bd: rgba(255, 255, 255, 0.095);
+    --tile-bg: rgba(255, 255, 255, 0.04);
+    --tile-bd: rgba(255, 255, 255, 0.095);
+    --tile-hv: rgba(255, 255, 255, 0.08);
+    --text-1: #FFFFFF;
+    --text-2: rgba(255, 255, 255, 0.90);
+    --text-3: rgba(255, 255, 255, 0.72);
+    --tshadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 8px rgba(0, 0, 0, 0.28);
+    --div: rgba(255, 255, 255, 0.09);
+    --c-gem: #5B9BFF;
+    --c-aggem: #9D7BFF;
+    --c-agcg: #D97757;
+    --c-studio: #34C78A;
+  }
+  body.native-backdrop {
+    --card-bg: rgba(255, 255, 255, 0.045);
+    --card-bd: rgba(255, 255, 255, 0.08);
+    --tile-bg: rgba(255, 255, 255, 0.045);
+    --tile-bd: rgba(255, 255, 255, 0.08);
+  }
+  body.native-backdrop.native-light {
+    color-scheme: light;
+    --card-bg: rgba(255, 255, 255, 0.24);
+    --card-bd: rgba(15, 23, 42, 0.09);
+    --tile-bg: rgba(255, 255, 255, 0.24);
+    --tile-bd: rgba(15, 23, 42, 0.09);
+    --tile-hv: rgba(255, 255, 255, 0.48);
+    --text-1: #141821;
+    --text-2: rgba(20, 24, 33, 0.84);
+    --text-3: rgba(20, 24, 33, 0.72);
+    --tshadow: none;
+    --div: rgba(15, 23, 42, 0.12);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    color: var(--text-1);
+    text-shadow: var(--tshadow);
+    font-family: var(--pill-font);
+    -webkit-font-smoothing: antialiased;
+    transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease;
+  }
+
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: transparent;
+  }
+  body.native-backdrop .shell {
+    border-radius: 8px;
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+  body.native-backdrop.native-light .shell {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+  }
+  body.native-backdrop.native-light .close-btn {
+    border-color: rgba(15, 23, 42, 0.14);
+    background: rgba(15, 23, 42, 0.06);
+    color: var(--text-2);
+  }
+  body.native-backdrop.native-light .close-btn:hover {
+    background: rgba(225, 29, 72, 0.14);
+    border-color: rgba(225, 29, 72, 0.38);
+    color: #BE123C;
+  }
+  body.native-backdrop.native-light .tab-bar,
+  body.native-backdrop.native-light .mat-seg {
+    background: rgba(15, 23, 42, 0.055);
+    border-color: rgba(15, 23, 42, 0.10);
+  }
+  body.native-backdrop.native-light .tab-btn,
+  body.native-backdrop.native-light .mat-btn {
+    color: rgba(20, 24, 33, 0.68);
+  }
+  body.native-backdrop.native-light .tab-btn:hover,
+  body.native-backdrop.native-light .mat-btn:hover {
+    color: #141821;
+    background: rgba(15, 23, 42, 0.06);
+  }
+  body.native-backdrop.native-light .tab-btn.active {
+    color: #141821;
+    background: rgba(255, 255, 255, 0.85);
+    border-color: rgba(15, 23, 42, 0.12);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+  }
+  body.native-backdrop.native-light .mat-btn.active {
+    color: #1D4ED8;
+    background: rgba(59, 130, 246, 0.16);
+    border-color: rgba(37, 99, 235, 0.36);
+  }
+  body.native-backdrop.native-light .src-tile:hover {
+    border-color: rgba(15, 23, 42, 0.18);
+  }
+  body.native-backdrop.native-light .slider {
+    background: rgba(15, 23, 42, 0.18);
+    border-color: rgba(15, 23, 42, 0.18);
+  }
+  body.native-backdrop.native-light .btn {
+    background: rgba(255, 255, 255, 0.34);
+    border-color: rgba(15, 23, 42, 0.14);
+    color: #141821;
+  }
+  body.native-backdrop.native-light .btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.56);
+    border-color: rgba(15, 23, 42, 0.22);
+  }
+  body.native-backdrop.native-light .btn.primary {
+    color: #FFFFFF;
+    border-color: #2563EB;
+    background: #2563EB;
+    text-shadow: none;
+  }
+  body.native-backdrop.native-light .btn.primary:hover:not(:disabled) {
+    background: #1D4ED8;
+    border-color: #1D4ED8;
+  }
+  body.native-backdrop.native-light .select {
+    background: rgba(255, 255, 255, 0.34);
+    border-color: rgba(15, 23, 42, 0.16);
+    color: #141821;
+  }
+  body.native-backdrop.native-light .select:hover,
+  body.native-backdrop.native-light .select:focus {
+    background: rgba(255, 255, 255, 0.56);
+  }
+  body.native-backdrop.native-light .select option {
+    background: #F8FAFC;
+    color: #141821;
+  }
+  body.native-backdrop.native-light .ch-badge.live {
+    color: #047857;
+    border-color: rgba(5, 150, 105, 0.35);
+    background: rgba(16, 185, 129, 0.14);
+  }
+  body.native-backdrop.native-light .ch-badge.cached {
+    color: #1D4ED8;
+    border-color: rgba(37, 99, 235, 0.32);
+    background: rgba(59, 130, 246, 0.14);
+  }
+  body.native-backdrop.native-light .ch-badge.warn {
+    color: #B45309;
+    border-color: rgba(217, 119, 6, 0.36);
+    background: rgba(245, 158, 11, 0.16);
+  }
+  body.native-backdrop.native-light .ch-badge.active {
+    color: #0369A1;
+    border-color: rgba(2, 132, 199, 0.42);
+    background: rgba(14, 165, 233, 0.18);
+  }
+  body.native-backdrop.native-light .pill-cap {
+    background: rgba(15, 23, 42, 0.05);
+    border-color: rgba(15, 23, 42, 0.12);
+    color: var(--text-3);
+  }
+  body.native-backdrop.native-light .pill-toggle input:checked + .pill-cap {
+    background: rgba(59, 130, 246, 0.16);
+    border-color: rgba(37, 99, 235, 0.42);
+    color: #1D4ED8;
+  }
+  body.native-backdrop.native-light .hk-btn.recording {
+    background: rgba(14, 165, 233, 0.16);
+    border-color: rgba(2, 132, 199, 0.55);
+    color: #0369A1;
+  }
+  body.native-backdrop.native-light .shot-note {
+    color: rgba(20, 24, 33, 0.68);
+  }
+  body.native-backdrop.native-light .status-msg.info { color: #1D4ED8; }
+  body.native-backdrop.native-light .status-msg.ok { color: #047857; }
+  body.native-backdrop.native-light .status-msg.err { color: #BE123C; }
+  body.native-backdrop.native-light .tab-body::-webkit-scrollbar-thumb {
+    background: rgba(15, 23, 42, 0.18);
+  }
+  body:not(.native-backdrop) {
+    --card-bg: rgba(0, 0, 0, 0.18);
+    --card-bd: rgba(255, 255, 255, 0.12);
+    --tile-bg: rgba(0, 0, 0, 0.16);
+    --tile-bd: rgba(255, 255, 255, 0.11);
+  }
+  body:not(.native-backdrop) .tab-bar,
+  body:not(.native-backdrop) .mat-seg {
+    background: rgba(0, 0, 0, 0.20);
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+  body:not(.native-backdrop) .slider {
+    background: rgba(0, 0, 0, 0.28);
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+  body:not(.native-backdrop) .pill-cap {
+    background: rgba(0, 0, 0, 0.20);
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  body:not(.native-backdrop) .ch-badge {
+    box-shadow: inset 0 0 0 999px rgba(0, 0, 0, 0.14);
+  }
+
+  .bg-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* 极简顶栏 */
+  .titlebar {
+    position: relative;
+    z-index: 2;
+    height: 40px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px 0 16px;
+    border-bottom: 1px solid var(--div);
+    cursor: default;
+  }
+
+  .title-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .title-text {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--text-1);
+  }
+
+  .close-btn {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .close-btn:hover {
+    background: rgba(239, 68, 68, 0.28);
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #FECACA;
+  }
+
+  /* 3-Tab 分段切换栏 */
+  .tab-bar-wrap {
+    position: relative;
+    z-index: 2;
+    padding: 10px 14px 4px;
+    flex-shrink: 0;
+  }
+  .tab-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    padding: 3px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  .tab-btn {
+    height: 27px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.64);
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.2px;
+    font-weight: 500;
+    box-sizing: border-box;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .tab-btn:hover {
+    color: var(--text-1);
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .tab-btn.active {
+    color: #FFFFFF;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+  }
+
+  /* 独立可滚动 Tab 内容区 */
+  .tab-body {
+    position: relative;
+    z-index: 2;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 14px 14px;
+  }
+  .tab-body::-webkit-scrollbar {
+    width: 4px;
+  }
+  .tab-body::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .tab-body::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.18);
+    border-radius: 999px;
+  }
+  .tab-body::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.30);
+  }
+
+  .tab-panel {
+    display: none;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .tab-panel.active {
+    display: flex;
+  }
+
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--card-bd);
+    border-radius: 11px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease;
+  }
+
+  .card-title {
+    font-size: 10.2px;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--text-3);
+  }
+
+  /* 2×2 网格开关 */
+  .src-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+  }
+
+  .src-tile {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: var(--tile-bg);
+    border: 1px solid var(--tile-bd);
+    transition: background 0.15s, border-color 0.15s;
+    cursor: pointer;
+  }
+  .src-tile:hover {
+    background: var(--tile-hv);
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+
+  .src-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .src-dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .src-name {
+    font-size: 11.4px;
+    font-weight: 500;
+    color: var(--text-1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .switch {
+    position: relative;
+    display: inline-block;
+    width: 28px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+  .switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+  .slider {
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    transition: 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .slider::before {
+    content: "";
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    left: 2px;
+    top: 2px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    transition: 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .switch input:checked + .slider {
+    background: #3B82F6;
+    border-color: #3B82F6;
+  }
+  .switch input:checked + .slider::before {
+    transform: translateX(12px);
+  }
+
+  /* 账号与同步 */
+  .ch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .ch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 21px;
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+  .ch-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 18px;
+    line-height: 16px;
+    padding: 0 8px;
+    box-sizing: border-box;
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    font-weight: 600;
+    border-radius: 999px;
+    border: 1px solid rgba(147, 197, 253, 0.36);
+    background: rgba(147, 197, 253, 0.14);
+    color: #DBEAFE;
+    transition: all 0.2s;
+  }
+  .ch-badge span {
+    display: inline-block;
+    line-height: 16px;
+    transform: translateY(var(--pill-opt-y));
+  }
+  .ch-badge.live {
+    color: #6EE7B7;
+    border-color: rgba(52, 211, 153, 0.45);
+    background: rgba(52, 211, 153, 0.16);
+  }
+  .ch-badge.cached {
+    color: #93C5FD;
+    border-color: rgba(147, 197, 253, 0.38);
+    background: rgba(59, 130, 246, 0.16);
+  }
+  .ch-badge.warn {
+    color: #FDE68A;
+    border-color: rgba(251, 191, 36, 0.48);
+    background: rgba(251, 191, 36, 0.16);
+  }
+  .ch-badge.active {
+    color: #E0F2FE;
+    border-color: rgba(56, 189, 248, 0.68);
+    background: rgba(14, 165, 233, 0.30);
+  }
+
+  .btn-row {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 8px;
+  }
+  .btn-row.even {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    height: 30px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.07);
+    color: var(--text-1);
+    text-shadow: var(--tshadow);
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.2px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, transform 0.1s, opacity 0.15s;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+  .btn:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+  .btn.primary {
+    border-color: rgba(255, 255, 255, 0.85);
+    background: #F3F5F8;
+    color: #141821;
+    text-shadow: none;
+    font-weight: 600;
+  }
+  .btn.primary:hover:not(:disabled) {
+    background: #FFFFFF;
+    border-color: #FFFFFF;
+  }
+  .btn:disabled {
+    opacity: 0.52;
+    cursor: default;
+  }
+
+  .status-msg {
+    font-size: 10.5px;
+    line-height: 1.35;
+    line-break: strict;
+    min-height: 14px;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .status-msg.info { color: #93C5FD; }
+  .status-msg.ok { color: #6EE7B7; }
+  .status-msg.err { color: #FCA5A5; }
+
+  .select-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding-top: 7px;
+    border-top: 1px solid var(--div);
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .field-label {
+    font-size: 10px;
+    color: var(--text-3);
+  }
+  .select {
+    width: 100%;
+    height: 27px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(10, 14, 24, 0.65);
+    color: var(--text-1);
+    font-family: inherit;
+    font-size: 11px;
+    outline: none;
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+  .select:hover, .select:focus {
+    border-color: rgba(91, 155, 255, 0.58);
+  }
+  .select option {
+    background: #141B2D;
+    color: #F3F6FC;
+  }
+
+  /* 提醒与语录 */
+  .bubble-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .bubble-master {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+  }
+  .bubble-master-txt {
+    font-size: 11.8px;
+    font-weight: 500;
+    color: var(--text-1);
+  }
+  .bubble-hint {
+    font-size: 10px;
+    line-break: strict;
+    color: var(--text-3);
+  }
+  .pill-row {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+    padding-top: 2px;
+    transition: opacity 0.18s;
+  }
+  .pill-row.disabled {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+  .pill-toggle {
+    position: relative;
+    cursor: pointer;
+  }
+  .pill-toggle input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+  .pill-cap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 20px;
+    line-height: 18px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    background: rgba(255, 255, 255, 0.04);
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--text-3);
+    transition: all 0.15s ease;
+  }
+  .pill-cap span {
+    display: inline-block;
+    line-height: 18px;
+    transform: translateY(var(--pill-opt-y));
+  }
+  .pill-toggle:hover .pill-cap {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--text-2);
+  }
+  .pill-toggle input:checked + .pill-cap {
+    background: rgba(91, 155, 255, 0.24);
+    border-color: rgba(147, 197, 253, 0.60);
+    color: #FFFFFF;
+    font-weight: 600;
+  }
+
+  /* 快捷键与截图边界 */
+  .hk-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .hk-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .hk-name {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-1);
+  }
+  .hk-sub {
+    font-size: 10px;
+    line-break: strict;
+    color: var(--text-3);
+  }
+  .hk-btn {
+    min-width: 122px;
+    height: 28px;
+    padding: 0 10px;
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.8px;
+    text-align: center;
+  }
+  .mat-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 7px;
+    border-top: 1px solid var(--div);
+  }
+  .mat-seg {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    padding: 3px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+  }
+  .scheme-seg {
+    grid-template-columns: repeat(3, 1fr);
+    transition: opacity 0.18s;
+  }
+  .scheme-seg.disabled {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+  .scheme-hint {
+    display: none;
+    font-size: 10px;
+    line-height: 1.4;
+    line-break: strict;
+    color: var(--text-3);
+  }
+  .scheme-hint.show {
+    display: block;
+  }
+  .mat-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 25px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.66);
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 500;
+    box-sizing: border-box;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .mat-btn:hover {
+    color: var(--text-1);
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .mat-btn.active {
+    color: #FFFFFF;
+    font-weight: 600;
+    background: rgba(91, 155, 255, 0.24);
+    border-color: rgba(147, 197, 253, 0.52);
+  }
+  .hk-btn.recording {
+    border-color: rgba(56, 189, 248, 0.85);
+    background: rgba(14, 165, 233, 0.26);
+    color: #E0F2FE;
+  }
+  .shot-note {
+    padding-top: 7px;
+    border-top: 1px solid var(--div);
+    font-size: 10.4px;
+    line-height: 1.5;
+    line-break: strict;
+    color: rgba(255, 255, 255, 0.64);
+  }
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <canvas id="bgCanvas" class="bg-canvas"></canvas>
+
+  <header class="titlebar" id="titlebar">
+    <div class="title-left">
+      <svg width="15" height="15" viewBox="0 0 28 28">
+        <defs>
+          <clipPath id="starClip">
+            <path d="M13.2 1.6 Q14 0.3 14.8 1.6 Q17.6 10.4 26.4 13.2 Q27.7 14 26.4 14.8 Q17.6 17.6 14.8 26.4 Q14 27.7 13.2 26.4 Q10.4 17.6 1.6 14.8 Q0.3 14 1.6 13.2 Q10.4 10.4 13.2 1.6 Z"/>
+          </clipPath>
+          <linearGradient id="gVert" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#FF3B35"/>
+            <stop offset="24%" stop-color="#FF3B35"/>
+            <stop offset="39%" stop-color="#FF7E22"/>
+            <stop offset="53%" stop-color="#FFC800"/>
+            <stop offset="75%" stop-color="#5ED43B"/>
+            <stop offset="100%" stop-color="#0EC95F"/>
+          </linearGradient>
+          <radialGradient id="gBlue" cx="80%" cy="54%" r="53%">
+            <stop offset="0%" stop-color="#2F8BFF" stop-opacity="1"/>
+            <stop offset="46%" stop-color="#2F8BFF" stop-opacity="0.98"/>
+            <stop offset="72%" stop-color="#2F8BFF" stop-opacity="0.62"/>
+            <stop offset="100%" stop-color="#2F8BFF" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <g clip-path="url(#starClip)">
+          <rect width="28" height="28" fill="url(#gVert)"/>
+          <rect width="28" height="28" fill="url(#gBlue)"/>
+        </g>
+      </svg>
+      <span class="title-text">偏好设置</span>
+    </div>
+    <button class="close-btn" id="btnClose"><svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
+  </header>
+
+  <div class="tab-bar-wrap">
+    <div class="tab-bar" id="tabBar">
+      <button type="button" class="tab-btn active" data-tab="general">外观与通用</button>
+      <button type="button" class="tab-btn" data-tab="sources">数据源与账号</button>
+      <button type="button" class="tab-btn" data-tab="bubbles">提醒与语录</button>
+    </div>
+  </div>
+
+  <main class="tab-body">
+    <!-- Tab 1：外观与通用 -->
+    <div class="tab-panel active" id="tab-general">
+      <section class="card">
+        <div class="card-title">窗口与系统</div>
+        <div class="src-grid">
+          <label class="src-tile">
+            <span class="src-meta">
+              <span class="src-name">始终置顶</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="swAlwaysOnTop"><span class="slider"></span></span>
+          </label>
+          <label class="src-tile">
+            <span class="src-meta">
+              <span class="src-name">开机自启</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="swAutoStart"><span class="slider"></span></span>
+          </label>
+        </div>
+        <div class="mat-section">
+          <span class="field-label">窗口材质</span>
+          <div class="mat-seg" id="matSeg">
+            <button type="button" class="mat-btn active" data-mat="liquid_glass">液态玻璃</button>
+            <button type="button" class="mat-btn" data-mat="acrylic">亚克力</button>
+            <button type="button" class="mat-btn" data-mat="mica">云母</button>
+            <button type="button" class="mat-btn" data-mat="blur">磨砂玻璃</button>
+          </div>
+        </div>
+        <div class="mat-section">
+          <span class="field-label">配色方案</span>
+          <div class="mat-seg scheme-seg disabled" id="schemeSeg">
+            <button type="button" class="mat-btn active" data-scheme="system">跟随系统</button>
+            <button type="button" class="mat-btn" data-scheme="dark">深色</button>
+            <button type="button" class="mat-btn" data-scheme="light">浅色</button>
+          </div>
+          <div class="scheme-hint show" id="schemeHint">液态玻璃采用统一光学配色</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">截图与边界</div>
+        <div class="hk-row">
+          <div class="hk-info">
+            <span class="hk-name">内置截图快捷键</span>
+            <span class="hk-sub">一键将挂件画面复制到剪贴板</span>
+          </div>
+          <button class="btn hk-btn" id="btnHotkey">Ctrl+Shift+S</button>
+        </div>
+        <div class="shot-note" id="shotNote">
+          液态折射模式下请按下方快捷键截屏（主窗自动连带气泡/详情窗，详情与设置窗也可单独按键截取）
+        </div>
+      </section>
+    </div>
+
+    <!-- Tab 2：数据源与账号 -->
+    <div class="tab-panel" id="tab-sources">
+      <section class="card">
+        <div class="card-title">显示来源</div>
+        <div class="src-grid">
+          <label class="src-tile">
+            <span class="src-meta">
+              <span class="src-dot" style="background:var(--c-gem)"></span>
+              <span class="src-name">Gemini</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="swGem"><span class="slider"></span></span>
+          </label>
+          <label class="src-tile">
+            <span class="src-meta">
+              <span class="src-dot" style="background:var(--c-aggem)"></span>
+              <span class="src-name">Antigravity · Gemini</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="swAgGem"><span class="slider"></span></span>
+          </label>
+          <label class="src-tile">
+            <span class="src-meta">
+              <span class="src-dot" style="background:var(--c-agcg)"></span>
+              <span class="src-name">Antigravity · Claude &amp; GPT</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="swAgCg"><span class="slider"></span></span>
+          </label>
+          <label class="src-tile">
+            <span class="src-meta">
+              <span class="src-dot" style="background:var(--c-studio)"></span>
+              <span class="src-name">AI Studio</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="swStudio"><span class="slider"></span></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">账号与同步</div>
+        <div class="ch-list">
+          <div class="ch-row">
+            <span>Gemini Web</span>
+            <span class="ch-badge" id="chGem"><span>—</span></span>
+          </div>
+          <div class="ch-row">
+            <span>Antigravity</span>
+            <span class="ch-badge" id="chAgy"><span>—</span></span>
+          </div>
+          <div class="ch-row">
+            <span>AI Studio</span>
+            <span class="ch-badge" id="chStudio"><span>—</span></span>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn primary" id="btnOpenLogin">登录 / 切换账号</button>
+          <button class="btn" id="btnCalibrateAll">强制校准</button>
+        </div>
+        <div class="status-msg" id="statusMsg">就绪</div>
+
+        <div class="select-grid">
+          <div class="field">
+            <span class="field-label">自动刷新间隔</span>
+            <select class="select" id="selRefreshSec">
+              <option value="15">15 秒</option>
+              <option value="30">30 秒</option>
+              <option value="60">1 分钟</option>
+              <option value="300">5 分钟</option>
+              <option value="600">10 分钟</option>
+              <option value="1200">20 分钟</option>
+              <option value="0">关闭</option>
+            </select>
+          </div>
+          <div class="field">
+            <span class="field-label">AI Studio 用量周期</span>
+            <select class="select" id="selStudioIv">
+              <option value="1">1 分钟</option>
+              <option value="5">5 分钟</option>
+              <option value="15">15 分钟</option>
+              <option value="30">30 分钟</option>
+              <option value="0">仅手动</option>
+            </select>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Tab 3：提醒与语录 -->
+    <div class="tab-panel" id="tab-bubbles">
+      <section class="card">
+        <div class="card-title">梦话提醒</div>
+        <div class="bubble-bar">
+          <label class="bubble-master">
+            <span class="switch"><input type="checkbox" id="swBubbleEnabled"><span class="slider"></span></span>
+            <span class="bubble-master-txt">开启桌面梦话气泡</span>
+          </label>
+          <span class="bubble-hint">悬停气泡可暂停倒计时</span>
+        </div>
+
+        <div class="pill-row" id="bubblePills">
+          <label class="pill-toggle">
+            <input type="checkbox" id="swBubbleChange">
+            <span class="pill-cap"><span>变动</span></span>
+          </label>
+          <label class="pill-toggle">
+            <input type="checkbox" id="swBubbleWarn">
+            <span class="pill-cap"><span>预警</span></span>
+          </label>
+          <label class="pill-toggle">
+            <input type="checkbox" id="swBubbleCountdown">
+            <span class="pill-cap"><span>倒计时</span></span>
+          </label>
+          <label class="pill-toggle">
+            <input type="checkbox" id="swBubbleReset">
+            <span class="pill-cap"><span>重置</span></span>
+          </label>
+          <label class="pill-toggle">
+            <input type="checkbox" id="swBubbleIdle">
+            <span class="pill-cap"><span>陪伴</span></span>
+          </label>
+        </div>
+
+        <div class="btn-row even" style="padding-top:4px;border-top:1px solid var(--div);">
+          <button class="btn primary" id="btnTestBubble">测试气泡</button>
+          <button class="btn" id="btnEditBubbles">编辑语录</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script src="glass.js"></script>
+<script>
+const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
+const getWin = () => window.__TAURI__?.window?.getCurrentWindow();
+const listen = (ev, cb) => window.__TAURI__?.event?.listen(ev, cb);
+
+let currentConfig = {
+  refresh_seconds: 300,
+  studio_usage_interval_min: 5,
+  always_on_top: true,
+  auto_start: false,
+  window_material: "liquid_glass",
+  color_scheme: "system",
+  show_gemini: true,
+  show_ag_gemini: true,
+  show_ag_cg: true,
+  show_studio: false,
+  bubble_enabled: true,
+  bubble_on_change: true,
+  bubble_on_warn: true,
+  bubble_on_countdown: true,
+  bubble_on_reset: true,
+  bubble_on_idle: true,
+  screenshot_hotkey: "Ctrl+Shift+S",
+};
+let lastChannels = { gemini: "需登录", agy: "需登录", studio: "需登录" };
+let lastSnap = null;
+let loginState = ""; // "", "waiting", "calibrating"
+let isSyncing = false;
+let recordingHotkey = false;
+let isTakingShot = false;
+
+const shellEl = document.getElementById("shell");
+const btnCloseEl = document.getElementById("btnClose");
+const btnLoginEl = document.getElementById("btnOpenLogin");
+const btnCalEl = document.getElementById("btnCalibrateAll");
+const statusMsgEl = document.getElementById("statusMsg");
+const btnHotkeyEl = document.getElementById("btnHotkey");
+const bubblePillsEl = document.getElementById("bubblePills");
+
+const glass = window.LiquidGlass.create({
+  canvas: document.getElementById("bgCanvas"),
+  dragTarget: shellEl,
+  enableSpringEar: false,
+  autoStart: false,
+  tintColor: [0.06, 0.062, 0.068],
+  blurRange: [3.0, 6.2],
+  tintRange: [0.06, 0.30],
+  getModeInt: () => 0,
+  shouldStartDrag: (e) => !e.target.closest(".tab-btn, .mat-btn, button, input, select, label, .switch, .slider, .pill-toggle"),
+});
+
+document.querySelectorAll("#tabBar .tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll("#tabBar .tab-btn").forEach((b) => {
+      b.classList.toggle("active", b === btn);
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `tab-${target}`);
+    });
+  });
+});
+
+btnCloseEl.addEventListener("click", (e) => {
+  e.stopPropagation();
+  getWin()?.close().catch(() => {});
+});
+
+function setStatusMsg(msg, kind = "") {
+  const txt = msg || "就绪";
+  statusMsgEl.textContent = txt;
+  statusMsgEl.className = kind ? `status-msg ${kind}` : "status-msg";
+}
+
+function applySnapshotMessage(snap, fallbackOk = "") {
+  if (!snap) {
+    if (fallbackOk) setStatusMsg(fallbackOk, "ok");
+    return;
+  }
+  const msg = (snap.message || "").trim();
+  if (msg) {
+    const isErr = snap.status === "need_login"
+      || /失败|错误|超时|未登录|NEED_LOGIN|HTTP\s*[45]/i.test(msg);
+    setStatusMsg(msg, isErr ? "err" : "info");
+  } else if (fallbackOk) {
+    setStatusMsg(fallbackOk, "ok");
+  } else if (snap.status === "live") {
+    setStatusMsg("已直连同步", "ok");
+  } else if (snap.status === "cached") {
+    setStatusMsg("使用本地缓存", "info");
+  } else {
+    setStatusMsg("就绪");
+  }
+}
+
+function applyBadge(el, state) {
+  const s = state || "需登录";
+  el.innerHTML = "";
+  const sp = document.createElement("span");
+  sp.textContent = s;
+  el.appendChild(sp);
+  el.className = "ch-badge";
+  if (s === "已直连") el.classList.add("live");
+  else if (s === "缓存") el.classList.add("cached");
+  else if (s === "登录中..." || s === "校准中...") el.classList.add("active");
+  else el.classList.add("warn");
+}
+
+function renderChannels() {
+  const override = loginState === "waiting"
+    ? "登录中..."
+    : (loginState === "calibrating" ? "校准中..." : null);
+  applyBadge(document.getElementById("chGem"), override || lastChannels.gemini);
+  applyBadge(document.getElementById("chAgy"), override || lastChannels.agy);
+  applyBadge(document.getElementById("chStudio"), override || lastChannels.studio);
+}
+
+function refreshActionButtons() {
+  const busy = isSyncing || loginState === "waiting" || loginState === "calibrating";
+  btnLoginEl.disabled = busy;
+  btnCalEl.disabled = busy;
+}
+
+function applyColorSchemeUI(scheme, mat) {
+  const sc = ["system", "dark", "light"].includes(scheme) ? scheme : "system";
+  const m = mat || currentConfig.window_material || "liquid_glass";
+  const isGlass = m === "liquid_glass";
+  document.querySelectorAll("#schemeSeg .mat-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.scheme === sc);
+  });
+  document.getElementById("schemeSeg")?.classList.toggle("disabled", isGlass);
+  document.getElementById("schemeHint")?.classList.toggle("show", isGlass);
+  glass?.setColorScheme(sc);
+}
+
+function applyMaterialUI(mat) {
+  const m = ["liquid_glass", "acrylic", "mica", "blur"].includes(mat) ? mat : "liquid_glass";
+  document.querySelectorAll("#matSeg .mat-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mat === m);
+  });
+  const noteEl = document.getElementById("shotNote");
+  if (noteEl) {
+    noteEl.textContent = m === "liquid_glass"
+      ? "液态折射模式下请按下方快捷键截屏（主窗自动连带气泡/详情窗，详情与设置窗也可单独按键截取）"
+      : "原生材质下，全部窗口均支持 Win+Shift+S / 微信 / QQ 等外部截图工具直接截取";
+  }
+  glass?.setNativeBackdrop(m !== "liquid_glass", m);
+  applyColorSchemeUI(currentConfig.color_scheme, m);
+}
+
+function syncConfigControls(cfg) {
+  if (!cfg) return;
+  currentConfig = { ...currentConfig, ...cfg };
+  document.getElementById("swGem").checked = Boolean(currentConfig.show_gemini);
+  document.getElementById("swAgGem").checked = Boolean(currentConfig.show_ag_gemini);
+  document.getElementById("swAgCg").checked = Boolean(currentConfig.show_ag_cg);
+  document.getElementById("swStudio").checked = Boolean(currentConfig.show_studio);
+  document.getElementById("selRefreshSec").value = String(currentConfig.refresh_seconds ?? 300);
+  document.getElementById("selStudioIv").value = String(currentConfig.studio_usage_interval_min ?? 5);
+
+  document.getElementById("swAlwaysOnTop").checked = Boolean(currentConfig.always_on_top);
+  document.getElementById("swAutoStart").checked = Boolean(currentConfig.auto_start);
+  applyMaterialUI(currentConfig.window_material);
+  applyColorSchemeUI(currentConfig.color_scheme, currentConfig.window_material);
+  const bEnabled = Boolean(currentConfig.bubble_enabled);
+  document.getElementById("swBubbleEnabled").checked = bEnabled;
+  bubblePillsEl.classList.toggle("disabled", !bEnabled);
+  document.getElementById("swBubbleChange").checked = Boolean(currentConfig.bubble_on_change);
+  document.getElementById("swBubbleWarn").checked = Boolean(currentConfig.bubble_on_warn);
+  document.getElementById("swBubbleCountdown").checked = Boolean(currentConfig.bubble_on_countdown);
+  document.getElementById("swBubbleReset").checked = Boolean(currentConfig.bubble_on_reset);
+  document.getElementById("swBubbleIdle").checked = Boolean(currentConfig.bubble_on_idle);
+
+  const hk = (currentConfig.screenshot_hotkey || "Ctrl+Shift+S").trim() || "Ctrl+Shift+S";
+  if (!recordingHotkey) {
+    btnHotkeyEl.textContent = hk;
+  }
+}
+
+async function persistConfigPatch(patch) {
+  currentConfig = { ...currentConfig, ...patch };
+  try {
+    const saved = await invoke("save_config", { newConfig: currentConfig });
+    if (saved) syncConfigControls(saved);
+  } catch (err) {
+    setStatusMsg(typeof err === "string" ? err : (err?.message || "保存配置失败"), "err");
+  }
+}
+
+// 绑定来源开关
+document.getElementById("swGem").addEventListener("change", (e) => persistConfigPatch({ show_gemini: e.target.checked }));
+document.getElementById("swAgGem").addEventListener("change", (e) => persistConfigPatch({ show_ag_gemini: e.target.checked }));
+document.getElementById("swAgCg").addEventListener("change", (e) => persistConfigPatch({ show_ag_cg: e.target.checked }));
+document.getElementById("swStudio").addEventListener("change", (e) => persistConfigPatch({ show_studio: e.target.checked }));
+
+// 绑定周期下拉框
+document.getElementById("selRefreshSec").addEventListener("change", (e) => {
+  persistConfigPatch({ refresh_seconds: Number(e.target.value) });
+});
+document.getElementById("selStudioIv").addEventListener("change", (e) => {
+  persistConfigPatch({ studio_usage_interval_min: Number(e.target.value) });
+});
+
+// 绑定桌面与提醒开关
+document.getElementById("swAlwaysOnTop").addEventListener("change", (e) => {
+  persistConfigPatch({ always_on_top: e.target.checked });
+});
+document.getElementById("swAutoStart").addEventListener("change", (e) => {
+  persistConfigPatch({ auto_start: e.target.checked });
+});
+document.querySelectorAll("#matSeg .mat-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const mat = btn.dataset.mat || "liquid_glass";
+    if (mat === currentConfig.window_material) return;
+    applyMaterialUI(mat);
+    persistConfigPatch({ window_material: mat });
+  });
+});
+document.querySelectorAll("#schemeSeg .mat-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const sc = btn.dataset.scheme || "system";
+    if (sc === (currentConfig.color_scheme || "system")) return;
+    applyColorSchemeUI(sc, currentConfig.window_material);
+    persistConfigPatch({ color_scheme: sc });
+  });
+});
+document.getElementById("swBubbleEnabled").addEventListener("change", (e) => {
+  bubblePillsEl.classList.toggle("disabled", !e.target.checked);
+  persistConfigPatch({ bubble_enabled: e.target.checked });
+});
+document.getElementById("swBubbleChange").addEventListener("change", (e) => persistConfigPatch({ bubble_on_change: e.target.checked }));
+document.getElementById("swBubbleWarn").addEventListener("change", (e) => persistConfigPatch({ bubble_on_warn: e.target.checked }));
+document.getElementById("swBubbleCountdown").addEventListener("change", (e) => persistConfigPatch({ bubble_on_countdown: e.target.checked }));
+document.getElementById("swBubbleReset").addEventListener("change", (e) => persistConfigPatch({ bubble_on_reset: e.target.checked }));
+document.getElementById("swBubbleIdle").addEventListener("change", (e) => persistConfigPatch({ bubble_on_idle: e.target.checked }));
+
+document.getElementById("btnTestBubble").addEventListener("click", async () => {
+  if (!window.__TAURI__) return;
+  try {
+    await invoke("test_bubble_cycle");
+  } catch (err) {
+    setStatusMsg(typeof err === "string" ? err : (err?.message || "测试气泡触发失败"), "err");
+  }
+});
+
+document.getElementById("btnEditBubbles").addEventListener("click", async () => {
+  if (!window.__TAURI__) return;
+  try {
+    await invoke("open_bubbles_file");
+    setStatusMsg("已打开语录文件 bubbles.json，保存即自动热重载", "info");
+  } catch (err) {
+    setStatusMsg(typeof err === "string" ? err : (err?.message || "打开语录文件失败"), "err");
+  }
+});
+
+// 登录与校准按钮
+btnLoginEl.addEventListener("click", async () => {
+  if (!window.__TAURI__) return;
+  try {
+    const msg = await invoke("open_login_browser");
+    loginState = "waiting";
+    renderChannels();
+    refreshActionButtons();
+    setStatusMsg(msg || "请在打开的浏览器完成登录，登完后将自动原地同步并收窗", "info");
+  } catch (err) {
+    setStatusMsg(typeof err === "string" ? err : (err?.message || "打开登录浏览器失败"), "err");
+  }
+});
+
+btnCalEl.addEventListener("click", async () => {
+  if (!window.__TAURI__ || isSyncing) return;
+  isSyncing = true;
+  refreshActionButtons();
+  setStatusMsg("正在通过无头内核校准全部来源...", "info");
+  try {
+    const snap = await invoke("calibrate_all");
+    lastSnap = snap || lastSnap;
+    if (snap?.channels) {
+      lastChannels = snap.channels;
+      renderChannels();
+    }
+    applySnapshotMessage(snap, "强制校准完成");
+  } catch (err) {
+    setStatusMsg(typeof err === "string" ? err : (err?.message || "校准失败"), "err");
+  } finally {
+    isSyncing = false;
+    refreshActionButtons();
+  }
+});
+
+// 快捷键录制与设置窗内截图触发
+function formatKeyEventCombo(e) {
+  const rawKey = e.key;
+  if (!rawKey || ["Control", "Shift", "Alt", "Meta"].includes(rawKey)) return null;
+  let keyName = rawKey.length === 1 ? rawKey.toUpperCase() : rawKey;
+  if (rawKey === " ") keyName = "Space";
+  else if (/^f\d{1,2}$/i.test(rawKey)) keyName = rawKey.toUpperCase();
+  const isFnKey = /^F\d{1,2}$/.test(keyName);
+  const mods = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Meta");
+  if (!isFnKey && mods.length === 0) return null;
+  return [...mods, keyName].join("+");
+}
+
+function eventMatchesHotkey(e, hotkeyStr) {
+  if (!hotkeyStr) return false;
+  const parts = hotkeyStr.split("+").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (parts.length === 0) return false;
+  const wantCtrl = parts.includes("ctrl") || parts.includes("control");
+  const wantAlt = parts.includes("alt");
+  const wantShift = parts.includes("shift");
+  const wantMeta = parts.includes("meta");
+  if (e.ctrlKey !== wantCtrl || e.altKey !== wantAlt || e.shiftKey !== wantShift || e.metaKey !== wantMeta) {
+    return false;
+  }
+  const targetKey = parts.find((p) => !["ctrl", "control", "alt", "shift", "meta"].includes(p));
+  if (!targetKey) return false;
+  const evKey = e.key === " " ? "space" : (e.key || "").toLowerCase();
+  if (evKey === targetKey) return true;
+  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `key${targetKey}`) return true;
+  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `digit${targetKey}`) return true;
+  return false;
+}
+
+btnHotkeyEl.addEventListener("click", () => {
+  recordingHotkey = !recordingHotkey;
+  if (recordingHotkey) {
+    btnHotkeyEl.classList.add("recording");
+    btnHotkeyEl.textContent = "按下组合键...";
+  } else {
+    btnHotkeyEl.classList.remove("recording");
+    btnHotkeyEl.textContent = currentConfig.screenshot_hotkey || "Ctrl+Shift+S";
+  }
+});
+
+window.addEventListener("keydown", async (e) => {
+  if (recordingHotkey) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      recordingHotkey = false;
+      btnHotkeyEl.classList.remove("recording");
+      btnHotkeyEl.textContent = currentConfig.screenshot_hotkey || "Ctrl+Shift+S";
+      return;
+    }
+    const combo = formatKeyEventCombo(e);
+    if (combo) {
+      recordingHotkey = false;
+      btnHotkeyEl.classList.remove("recording");
+      btnHotkeyEl.textContent = combo;
+      persistConfigPatch({ screenshot_hotkey: combo });
+      setStatusMsg(`截图快捷键已更新为 ${combo}`, "ok");
+    }
+    return;
+  }
+
+  if (eventMatchesHotkey(e, currentConfig.screenshot_hotkey || "Ctrl+Shift+S") && !isTakingShot && window.__TAURI__) {
+    e.preventDefault();
+    e.stopPropagation();
+    isTakingShot = true;
+    glass?.setTakingShot(true);
+    try {
+      await invoke("take_screenshot");
+      setStatusMsg("设置窗口画面已复制到剪贴板", "ok");
+    } catch (err) {
+      setStatusMsg(typeof err === "string" ? err : "截图失败", "err");
+    } finally {
+      isTakingShot = false;
+      glass?.setTakingShot(false);
+    }
+  }
+});
+
+// 事件订阅
+if (window.__TAURI__) {
+  listen("config-updated", (e) => {
+    if (e.payload) syncConfigControls(e.payload);
+  });
+  listen("material-changed", (e) => {
+    if (e.payload) {
+      currentConfig.window_material = e.payload;
+      applyMaterialUI(e.payload);
+    }
+  });
+
+  listen("quota-syncing", () => {
+    isSyncing = true;
+    refreshActionButtons();
+    if (loginState === "calibrating") {
+      setStatusMsg("正在自动定标并同步所有已启用来源...", "info");
+    } else if (!loginState) {
+      setStatusMsg("正在后台同步用量数据...", "info");
+    }
+  });
+
+  listen("quota-updated", (e) => {
+    isSyncing = false;
+    const snap = e.payload;
+    lastSnap = snap || lastSnap;
+    if (snap?.channels) {
+      lastChannels = snap.channels;
+      renderChannels();
+    }
+    refreshActionButtons();
+    if (loginState === "calibrating") {
+      applySnapshotMessage(snap, "自动定标与同步完成");
+    } else if (!loginState) {
+      applySnapshotMessage(snap);
+    }
+  });
+
+  listen("login-status", (e) => {
+    const st = e.payload;
+    if (st === "waiting") {
+      loginState = "waiting";
+      setStatusMsg("请在打开的浏览器完成登录，登完后将自动原地同步并收窗", "info");
+    } else if (st === "calibrating") {
+      loginState = "calibrating";
+      isSyncing = true;
+      setStatusMsg("检测到登录完成，正在自动定标与刷新...", "info");
+    } else if (st === "done") {
+      loginState = "";
+      isSyncing = false;
+      applySnapshotMessage(lastSnap, "登录同步已完成");
+    }
+    renderChannels();
+    refreshActionButtons();
+  });
+
+  const initCfg = invoke("get_config").then(syncConfigControls).catch(() => {});
+  const initSnap = invoke("get_quota_snapshot")
+    .then((snap) => {
+      lastSnap = snap || lastSnap;
+      if (snap?.channels) {
+        lastChannels = snap.channels;
+        renderChannels();
+      }
+      if (snap?.status === "syncing") {
+        isSyncing = true;
+        refreshActionButtons();
+        setStatusMsg("正在同步用量数据...", "info");
+      } else {
+        applySnapshotMessage(snap);
+      }
+    })
+    .catch(() => {});
+
+  (async () => {
+    await Promise.race([
+      Promise.allSettled([initCfg, initSnap]),
+      new Promise((r) => setTimeout(r, 1200)),
+    ]);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    try {
+      await glass?.resume();
+    } catch (_) {}
+    invoke("reveal_settings_window", { height: 468 }).catch(() => {});
+  })();
+}
+</script>
+</body>
+</html>
