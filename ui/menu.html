@@ -9,10 +9,10 @@
     color-scheme: dark;
     --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
     --text-1: #FFFFFF;
-    --tshadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 8px rgba(0, 0, 0, 0.28);
+    --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
     --item-hv: rgba(255, 255, 255, 0.14);
     --item-hv-bd: rgba(255, 255, 255, 0.20);
-    --danger-fg: #FCA5A5;
+    --danger-fg: #F87171;
     --danger-hv: rgba(239, 68, 68, 0.24);
     --danger-hv-bd: rgba(248, 113, 113, 0.38);
     --sep: rgba(255, 255, 255, 0.12);
@@ -117,11 +117,28 @@
     border-color: var(--item-hv-bd);
   }
   .ctx-item.danger {
+    color: var(--text-1);
+    font-weight: 500;
+    text-shadow: var(--tshadow);
+  }
+  .ctx-item.danger svg {
     color: var(--danger-fg);
   }
   .ctx-item.danger:hover {
     background: var(--danger-hv);
     border-color: var(--danger-hv-bd);
+    color: #FFF1F2;
+  }
+  .ctx-item.danger:hover svg {
+    color: #FFF1F2;
+  }
+  body.native-backdrop.native-light .ctx-item.danger {
+    color: var(--danger-fg);
+    text-shadow: none;
+  }
+  body.native-backdrop.native-light .ctx-item.danger:hover,
+  body.native-backdrop.native-light .ctx-item.danger:hover svg {
+    color: #9F1239;
   }
   .ctx-sep {
     height: 1px;
@@ -186,9 +203,6 @@ const glass = window.LiquidGlass.create({
   enableDrag: false,
   autoStart: false,
   staticBackdrop: false,
-  tintColor: [0.06, 0.062, 0.068],
-  tintRange: [0.06, 0.30],
-  blurRange: [3.0, 6.2],
   getModeInt: () => 0,
 });
 

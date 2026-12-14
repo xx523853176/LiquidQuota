@@ -10,9 +10,9 @@
     --pill-opt-y: 0px;
     /* 2B：清透薄玻璃 + 上亮下暗立体玻璃受光边 */
     --text-1: #FFFFFF;
-    --text-2: rgba(255, 255, 255, 0.90);
-    --text-3: rgba(255, 255, 255, 0.78);
-    --tshadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 8px rgba(0, 0, 0, 0.28);
+    --text-2: rgba(255, 255, 255, 0.94);
+    --text-3: rgba(255, 255, 255, 0.84);
+    --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
     --div: rgba(255, 255, 255, 0.09);
     --track: rgba(255, 255, 255, 0.14);
     --btn-bg: rgba(255, 255, 255, 0.07);
@@ -31,7 +31,7 @@
     --c-bar-crit: #FF6B7A;
     --c-bar-exh: #F43F5E;
     --spark-grid: rgba(255, 255, 255, 0.10);
-    --spark-txt: rgba(255, 255, 255, 0.72);
+    --spark-txt: rgba(255, 255, 255, 0.82);
     --spark-shadow: rgba(0, 0, 0, 0.30);
   }
   body.native-backdrop.native-light {
@@ -69,6 +69,7 @@
     overflow: hidden;
     background: transparent !important;
     font-family: var(--pill-font);
+    -webkit-font-smoothing: antialiased;
     color: var(--text-1);
     text-shadow: var(--tshadow);
   }
@@ -166,8 +167,9 @@
     border-color: rgba(255, 255, 255, 0.16);
   }
   body:not(.native-backdrop) .spark-box {
-    background: rgba(0, 0, 0, 0.24);
+    background: rgba(255, 255, 255, 0.035);
     border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 7px;
   }
   body:not(.native-backdrop) .notch-pill {
     background: rgba(0, 0, 0, 0.22);
@@ -327,7 +329,8 @@
     display: flex;
     align-items: stretch;
     justify-content: space-between;
-    margin-top: 7px;
+    gap: 10px;
+    margin-top: 11px;
     padding-bottom: 11px;
     flex-shrink: 0;
   }
@@ -349,19 +352,31 @@
   .hero-left {
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    padding: 1px 0 2px;
+    justify-content: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    padding: 2px 0;
+  }
+  .peak-val-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+    min-width: 0;
   }
   .peak-val {
     font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-    font-size: 28px;
+    font-size: 26px;
     font-weight: 600;
-    line-height: 32px;
-    height: 32px;
-    letter-spacing: -0.02em;
+    line-height: 30px;
+    height: 30px;
+    letter-spacing: -0.025em;
     font-variant-numeric: tabular-nums;
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
   }
   .peak-sub-row {
     display: flex;
@@ -369,6 +384,8 @@
     gap: 5px;
     height: 18px;
     min-height: 18px;
+    min-width: 0;
+    overflow: hidden;
   }
   .peak-src {
     display: inline-flex;
@@ -396,21 +413,39 @@
     font-weight: 500;
     color: var(--text-3);
     white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .peak-sub.eta-warn {
+    color: var(--c-warn-txt);
+    font-weight: 600;
+  }
+  .peak-sub.eta-crit {
+    color: var(--c-crit-txt);
+    font-weight: 600;
+  }
+  .peak-sub.jump-flash {
+    color: #93C5FD;
+    font-weight: 600;
+  }
+  body.native-backdrop.native-light .peak-sub.jump-flash {
+    color: #1D4ED8;
   }
   .alert-pill {
     display: none;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    height: 18px;
-    line-height: 16px;
-    padding: 0 7px;
+    gap: 3px;
+    height: 17px;
+    line-height: 15px;
+    padding: 0 5.5px;
     box-sizing: border-box;
     border: 1px solid transparent;
     border-radius: 999px;
     font-family: var(--pill-font);
     font-variant-numeric: tabular-nums;
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 600;
     letter-spacing: 0.02em;
     white-space: nowrap;
@@ -497,8 +532,16 @@
     width: 158px;
     height: 46px;
     display: block;
-    background: rgba(8, 12, 22, 0.28);
-    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 7px;
+  }
+  #sparkPulseRing.pulsing {
+    animation: sparkRingPulse 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  @keyframes sparkRingPulse {
+    0% { r: 2; stroke-opacity: 0.9; stroke-width: 1.4; }
+    100% { r: 9.5; stroke-opacity: 0; stroke-width: 0.4; }
   }
 
   .roll-digit {
@@ -838,7 +881,10 @@
 
     <div class="hero">
       <div class="hero-left">
-        <div class="peak-val" id="peakVal"></div>
+        <div class="peak-val-row">
+          <div class="peak-val" id="peakVal"></div>
+          <span class="alert-pill" id="alertPill"></span>
+        </div>
         <div class="peak-sub-row">
           <span class="peak-src" id="peakSrc" style="display:none;">
             <span class="peak-src-dot" id="peakSrcDot"></span>
@@ -846,7 +892,6 @@
             <span class="peak-src-sep">·</span>
           </span>
           <div class="peak-sub" id="peakSub">5h —</div>
-          <span class="alert-pill" id="alertPill"></span>
         </div>
       </div>
       <div class="spark-wrap" id="sparkWrap">
@@ -889,6 +934,7 @@
         <path id="sparkLine" fill="none" stroke="#5B9BFF" stroke-opacity="0.96" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/>
         <path id="fiberGlow" fill="none" stroke="url(#fiberGlowGrad)" stroke-width="4.4" stroke-linecap="round" filter="url(#fiberBlur)" opacity="0"/>
         <path id="fiberCore" fill="none" stroke="url(#fiberCoreGrad)" stroke-width="1.35" stroke-linecap="round" opacity="0"/>
+        <circle id="sparkPulseRing" r="2" fill="none" stroke="#5B9BFF" stroke-width="1.2" opacity="0"/>
         <circle id="sparkHalo" r="4.2" fill="#5B9BFF" opacity="0.24"/>
         <circle id="sparkDot" r="1.8" fill="#5B9BFF"/>
         </svg>
@@ -1006,6 +1052,13 @@ let copiedTimer = 0;
 let handledUpdateInEvent = false;
 let isTakingShot = false;
 let activePointerOp = null;
+let peakAnimCur = null;
+let peakAnimRaf = 0;
+let peakSubJumpTimer = 0;
+let peakSubJumpUntil = 0;
+let peakSubNormalState = { text: "5h —", cls: "peak-sub", title: "" };
+let lastPrimaryKey = "";
+const lastSourceValMap = new Map();
 
 const shellEl = document.getElementById("shell");
 const glass = window.LiquidGlass.create({
@@ -1059,6 +1112,145 @@ function getOverallPeak() {
     if (sp !== null) mx = mx === null ? sp : Math.max(mx, sp);
   }
   return mx;
+}
+
+function animatePeakNumber(targetVal, exhausted, col) {
+  const peakEl = document.getElementById("peakVal");
+  if (!peakEl) return;
+  if (peakAnimRaf) {
+    cancelAnimationFrame(peakAnimRaf);
+    peakAnimRaf = 0;
+  }
+  if (targetVal === null || targetVal === undefined || Number.isNaN(targetVal)) {
+    peakAnimCur = null;
+    peakEl.style.color = "var(--text-3)";
+    peakEl.textContent = "—";
+    return;
+  }
+  const dest = Number(targetVal);
+  peakEl.style.color = col || (exhausted ? "var(--c-exh-txt)" : "var(--text-1)");
+  if (peakAnimCur === null || Math.abs(dest - peakAnimCur) < 0.05) {
+    peakAnimCur = dest;
+    peakEl.textContent = `${dest.toFixed(1)}%`;
+    return;
+  }
+  const from = peakAnimCur;
+  const startTs = performance.now();
+  const dur = 360;
+  function step(now) {
+    const p = Math.min(1, (now - startTs) / dur);
+    const ease = 1 - Math.pow(1 - p, 3);
+    const cur = from + (dest - from) * ease;
+    peakAnimCur = cur;
+    peakEl.textContent = `${cur.toFixed(1)}%`;
+    if (p < 1) {
+      peakAnimRaf = requestAnimationFrame(step);
+    } else {
+      peakAnimCur = dest;
+      peakEl.textContent = `${dest.toFixed(1)}%`;
+      peakAnimRaf = 0;
+    }
+  }
+  peakAnimRaf = requestAnimationFrame(step);
+}
+
+function applyPeakSubDisplay() {
+  const el = document.getElementById("peakSub");
+  if (!el) return;
+  if (Date.now() < peakSubJumpUntil) return;
+  el.className = peakSubNormalState.cls;
+  el.textContent = peakSubNormalState.text;
+  el.title = peakSubNormalState.title;
+}
+
+function flashPeakSubDelta(diff) {
+  const el = document.getElementById("peakSub");
+  if (!el) return;
+  if (peakSubJumpTimer) {
+    clearTimeout(peakSubJumpTimer);
+    peakSubJumpTimer = 0;
+  }
+  peakSubJumpUntil = Date.now() + 3200;
+  el.className = "peak-sub jump-flash";
+  el.textContent = `+${diff.toFixed(1)}%`;
+  peakSubJumpTimer = setTimeout(() => {
+    peakSubJumpTimer = 0;
+    peakSubJumpUntil = 0;
+    applyPeakSubDisplay();
+  }, 3200);
+}
+
+function clearPeakSubFlash() {
+  if (peakSubJumpTimer) {
+    clearTimeout(peakSubJumpTimer);
+    peakSubJumpTimer = 0;
+  }
+  peakSubJumpUntil = 0;
+}
+
+function triggerSparkPulse() {
+  const ring = document.getElementById("sparkPulseRing");
+  if (!ring) return;
+  ring.classList.remove("pulsing");
+  ring.setAttribute("opacity", "1");
+  void ring.getBoundingClientRect();
+  ring.classList.add("pulsing");
+}
+
+function formatDurationShort(secs) {
+  if (!Number.isFinite(secs) || secs <= 0) return "<1m";
+  if (secs < 60) return "<1m";
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h < 24) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  const d = Math.floor(h / 24);
+  const rh = h % 24;
+  return rh > 0 ? `${d}d ${rh}h` : `${d}d`;
+}
+
+function formatWinSpanLabel(effWinSec) {
+  if (effWinSec < 3600) return `-${Math.max(1, Math.round(effWinSec / 60))}m`;
+  if (effWinSec < 86400) return `-${Math.max(1, Math.round(effWinSec / 3600))}h`;
+  return `-${Math.max(1, Math.round(effWinSec / 86400))}d`;
+}
+
+function computeBurnMetrics(primarySrc, wk, curPct, exhausted, nowTs) {
+  const ptsRaw = primarySrc && Array.isArray(primarySrc.history) ? primarySrc.history : peakHistory;
+  const pts = (Array.isArray(ptsRaw) ? ptsRaw : [])
+    .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+    .slice()
+    .sort((a, b) => a[0] - b[0]);
+  if (pts.length < 2) return null;
+
+  const gapThr = wk === "weekly" ? 43200 : 2700;
+  let segStart = pts.length - 1;
+  for (let i = pts.length - 1; i >= 1; i--) {
+    if (pts[i][1] < pts[i - 1][1] - 2.0) break;
+    if ((pts[i][0] - pts[i - 1][0]) > gapThr) break;
+    segStart = i - 1;
+  }
+  const first = pts[segStart];
+  const last = pts[pts.length - 1];
+  const dt = last[0] - first[0];
+  const dv = last[1] - first[1];
+  if (dt < 60 || dv < 0.2) return null;
+
+  const ratePerSec = dv / dt;
+  const ratePerHour = ratePerSec * 3600;
+  if (ratePerHour < 0.5) return null;
+
+  const pct = curPct !== null && curPct !== undefined ? Number(curPct) : last[1];
+  const etaSecs = (!exhausted && pct < 100) ? ((100 - pct) / ratePerSec) : null;
+  const resetTs = primarySrc
+    ? ((wk === "weekly" && primarySrc.has_weekly) ? primarySrc.wk_reset_ts : primarySrc.cur_reset_ts)
+    : null;
+  const resetLeft = (resetTs && resetTs > nowTs) ? (resetTs - nowTs) : null;
+  const earlyExhaust = Boolean(
+    etaSecs !== null && resetLeft !== null && etaSecs < resetLeft && pct < 100 && !exhausted
+  );
+  return { ratePerHour, etaSecs, earlyExhaust };
 }
 
 function renderRollingText(el, str) {
@@ -1151,9 +1343,9 @@ function buildSparkPaths(rawPts, lo, denom, startTs, winSec, gapThr, xLeft, xRig
 function drawSparkline(seriesList, primaryId, colHex, syncing = false, windowKey = "5h", nowTs = 0) {
   const wk = normalizeSparkWin(windowKey);
   const winSec = wk === "weekly" ? 604800 : 18000;
+  const minWin = wk === "weekly" ? 7200 : 900;
   const gapThr = wk === "weekly" ? 43200 : 2700;
   const endTs = (nowTs && nowTs > 0) ? nowTs : (Date.now() / 1000);
-  const startTs = endTs - winSec;
 
   const xLeft = 24;
   const xRight = 155;
@@ -1172,8 +1364,12 @@ function drawSparkline(seriesList, primaryId, colHex, syncing = false, windowKey
   }));
 
   const allVals = [];
+  const allTs = [];
   for (const s of cleaned) {
-    for (const pt of s.pts) allVals.push(pt[1]);
+    for (const pt of s.pts) {
+      allTs.push(pt[0]);
+      allVals.push(pt[1]);
+    }
   }
   const hasAnyData = allVals.length > 0;
 
@@ -1195,46 +1391,79 @@ function drawSparkline(seriesList, primaryId, colHex, syncing = false, windowKey
   let primarySeries = cleaned.find((s) => s.id === primaryId) || null;
   if (!primarySeries && cleaned.length > 0) primarySeries = cleaned[0];
 
+  const primPts = primarySeries ? primarySeries.pts : [];
+  const maxPtsInSeries = cleaned.reduce((m, s) => Math.max(m, s.pts.length), 0);
+  const isColdStart = primPts.length <= 1 && maxPtsInSeries <= 1;
+
+  let effWin = winSec;
+  if (!isColdStart && allTs.length >= 2) {
+    const minTs = Math.min(...allTs);
+    const actualSpan = Math.max(0, endTs - minTs);
+    effWin = Math.min(winSec, Math.max(minWin, actualSpan * 1.12));
+  }
+  const startTs = endTs - effWin;
+
   const isNativeMode = document.body.classList.contains("native-backdrop");
   const isLightMode = isNativeMode && document.body.classList.contains("native-light");
-  const secOpacity = "0.78";
 
-  for (const s of cleaned) {
-    if (primarySeries && s.id === primarySeries.id) continue;
-    const built = buildSparkPaths(s.pts, lo, denom, startTs, winSec, gapThr, xLeft, xRight, yTop, yBot);
-    if (!built.hasData || !built.lineD) continue;
-    const pathEl = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    pathEl.setAttribute("fill", "none");
-    pathEl.setAttribute("stroke", s.color);
-    pathEl.setAttribute("stroke-opacity", secOpacity);
-    pathEl.setAttribute("stroke-width", "1.5");
-    pathEl.setAttribute("stroke-linecap", "round");
-    pathEl.setAttribute("stroke-linejoin", "round");
-    pathEl.setAttribute("d", built.lineD);
-    secGroup.appendChild(pathEl);
+  if (!isColdStart) {
+    for (const s of cleaned) {
+      if (primarySeries && s.id === primarySeries.id) continue;
+      const built = buildSparkPaths(s.pts, lo, denom, startTs, effWin, gapThr, xLeft, xRight, yTop, yBot);
+      if (!built.hasData || !built.lineD) continue;
+      const pathEl = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      pathEl.setAttribute("fill", "none");
+      pathEl.setAttribute("stroke", s.color);
+      pathEl.setAttribute("stroke-opacity", "0.34");
+      pathEl.setAttribute("stroke-width", "1.2");
+      pathEl.setAttribute("stroke-linecap", "round");
+      pathEl.setAttribute("stroke-linejoin", "round");
+      pathEl.setAttribute("d", built.lineD);
+      secGroup.appendChild(pathEl);
+    }
   }
 
   const primColor = (primarySeries && primarySeries.color) || colHex;
-  const primBuilt = primarySeries
-    ? buildSparkPaths(primarySeries.pts, lo, denom, startTs, winSec, gapThr, xLeft, xRight, yTop, yBot)
-    : { hasData: false, lineD: "", areaD: "", dotPt: [xRight, yBot] };
-  const hasPrimData = primBuilt.hasData;
-  const lineD = primBuilt.lineD;
-  const areaD = primBuilt.areaD;
-  const dotPt = primBuilt.dotPt;
+  let hasPrimData = false;
+  let lineD = "";
+  let areaD = "";
+  let dotPt = [xRight, yBot];
+  let isSingleBaseline = false;
+
+  if (primPts.length <= 1) {
+    if (primPts.length === 1) {
+      const py = yBot - (yBot - yTop) * ((primPts[0][1] - lo) / denom);
+      hasPrimData = true;
+      isSingleBaseline = true;
+      lineD = `M ${xLeft} ${py.toFixed(1)} L ${xRight} ${py.toFixed(1)}`;
+      areaD = "";
+      dotPt = [xRight, py];
+    }
+  } else {
+    const primBuilt = buildSparkPaths(primPts, lo, denom, startTs, effWin, gapThr, xLeft, xRight, yTop, yBot);
+    hasPrimData = primBuilt.hasData;
+    lineD = primBuilt.lineD;
+    areaD = primBuilt.areaD;
+    dotPt = primBuilt.dotPt;
+  }
 
   document.getElementById("sparkYMax").textContent = `${Math.round(hi)}%`;
   document.getElementById("sparkYMin").textContent = `${Math.round(lo)}%`;
-  document.getElementById("sparkXStart").textContent = wk === "weekly" ? "-7d" : "-5h";
+  document.getElementById("sparkXStart").textContent = isColdStart ? "采样中" : formatWinSpanLabel(effWin);
 
   const shadow = document.getElementById("sparkShadow");
   const line = document.getElementById("sparkLine");
   shadow.setAttribute("d", lineD);
-  shadow.setAttribute("opacity", hasPrimData ? "1" : "0");
+  shadow.setAttribute("opacity", (hasPrimData && !isSingleBaseline) ? "1" : "0");
   line.setAttribute("d", lineD);
   line.setAttribute("stroke", primColor);
-  line.setAttribute("stroke-width", isLightMode ? "2.2" : "2.0");
-  line.setAttribute("stroke-opacity", hasPrimData ? "0.96" : "0");
+  line.setAttribute("stroke-width", isSingleBaseline ? "1.2" : (isLightMode ? "2.2" : "2.0"));
+  line.setAttribute("stroke-opacity", hasPrimData ? (isSingleBaseline ? "0.45" : "0.96") : "0");
+  if (isSingleBaseline) {
+    line.setAttribute("stroke-dasharray", "3 3");
+  } else {
+    line.removeAttribute("stroke-dasharray");
+  }
   document.getElementById("sparkArea").setAttribute("d", areaD);
   document.querySelector("#areaGrad stop:first-child").setAttribute("stop-color", primColor);
   document.querySelector("#areaGrad stop:last-child").setAttribute("stop-color", primColor);
@@ -1252,8 +1481,14 @@ function drawSparkline(seriesList, primaryId, colHex, syncing = false, windowKey
   document.getElementById("sparkDot").setAttribute("cy", dotPt[1]);
   document.getElementById("sparkHalo").setAttribute("cx", dotPt[0]);
   document.getElementById("sparkHalo").setAttribute("cy", dotPt[1]);
+  const pulseRing = document.getElementById("sparkPulseRing");
+  if (pulseRing) {
+    pulseRing.setAttribute("stroke", primColor);
+    pulseRing.setAttribute("cx", dotPt[0]);
+    pulseRing.setAttribute("cy", dotPt[1]);
+  }
 
-  if (syncing && hasPrimData && lineD) {
+  if (syncing && hasPrimData && lineD && !isSingleBaseline) {
     // 图 1 同款双层光纤脉冲：沿完整贝塞尔曲线平移渐变光窗，0 锯齿、0 圆球
     const fg = document.getElementById("fiberGlow");
     const fc = document.getElementById("fiberCore");
@@ -1631,7 +1866,37 @@ function updateUI(flashIds = [], syncingPulse = false) {
   } else {
     peakSrcEl.style.display = "none";
   }
-  document.getElementById("peakSub").textContent = heroDelta;
+
+  const nowTs = (serverNowTs && serverNowTs > 0) ? serverNowTs : (Date.now() / 1000);
+  const resetStr = primarySrc
+    ? ((wk === "weekly" && primarySrc.has_weekly) ? (primarySrc.wk_reset || "") : (primarySrc.cur_reset || ""))
+    : "";
+  const burn = computeBurnMetrics(primarySrc, wk, heroVal, heroExh, nowTs);
+  let nextSubCls = "peak-sub";
+  let nextSubTxt = "";
+  let nextSubTitle = "";
+  if (burn) {
+    const rateTxt = burn.ratePerHour >= 10
+      ? `+${Math.round(burn.ratePerHour)}%/h`
+      : `+${burn.ratePerHour.toFixed(1)}%/h`;
+    const etaStr = burn.etaSecs !== null ? formatDurationShort(burn.etaSecs) : "";
+    const parts = [`燃烧速率 ${rateTxt}`];
+    if (etaStr) parts.push(`预计续航 ~${etaStr}`);
+    if (resetStr && resetStr !== "—") parts.push(`重置倒计时 ${resetStr}`);
+    nextSubTitle = parts.join(" · ");
+    if (burn.earlyExhaust) {
+      nextSubTxt = `~${etaStr} 见底`;
+      nextSubCls = burn.etaSecs < 1800 ? "peak-sub eta-crit" : "peak-sub eta-warn";
+    } else {
+      nextSubTxt = rateTxt;
+    }
+  } else {
+    nextSubTitle = heroDelta;
+    nextSubTxt = (resetStr && resetStr !== "—")
+      ? `${periodLabel} · ${resetStr}`
+      : heroDelta;
+  }
+  peakSubNormalState = { text: nextSubTxt, cls: nextSubCls, title: nextSubTitle };
 
   const alertPill = document.getElementById("alertPill");
   if (isExhausted(heroVal, heroExh)) {
@@ -1648,9 +1913,8 @@ function updateUI(flashIds = [], syncingPulse = false) {
     alertPill.textContent = "";
   }
 
-  const peakEl = document.getElementById("peakVal");
-  peakEl.style.color = heroVal !== null ? "var(--text-1)" : "var(--text-3)";
-  renderRollingText(peakEl, heroVal !== null ? `${heroVal.toFixed(1)}%` : "—");
+  const peakCol = pctTextColor(heroVal, heroExh);
+  animatePeakNumber(heroVal, heroExh, peakCol);
   updateSparkTabs(wk);
 
   const nonStudio = SOURCES.filter((s) => s.id !== "studio");
@@ -1665,6 +1929,30 @@ function updateUI(flashIds = [], syncingPulse = false) {
   }
   const primaryId = primarySrc ? primarySrc.id : (seriesList[0]?.id || "");
   drawSparkline(seriesList, primaryId, heroAccent, syncingPulse, wk, serverNowTs);
+
+  const curPrimKey = primarySrc ? `${primarySrc.id}_${wk}` : "";
+  let triggeredJump = false;
+  if (curPrimKey && heroVal !== null && lastPrimaryKey === curPrimKey && lastSourceValMap.has(curPrimKey)) {
+    const diff = heroVal - lastSourceValMap.get(curPrimKey);
+    if (diff >= 0.5) {
+      triggeredJump = true;
+      flashPeakSubDelta(diff);
+      triggerSparkPulse();
+    }
+  }
+  if (!triggeredJump && curPrimKey !== lastPrimaryKey) {
+    clearPeakSubFlash();
+  }
+  if (!triggeredJump) {
+    applyPeakSubDisplay();
+  }
+  lastPrimaryKey = curPrimKey;
+  for (const s of SOURCES) {
+    const m = getSourceWinMetric(s, wk);
+    if (m.val !== null && m.val !== undefined) {
+      lastSourceValMap.set(`${s.id}_${wk}`, m.val);
+    }
+  }
 
   for (const s of SOURCES) {
     const acc = srcAccent(s);
@@ -2023,6 +2311,7 @@ document.querySelectorAll("#sparkTabs .spark-tab").forEach((btn) => {
     if (!wk || wk === sparklineWindow) return;
     sparklineWindow = wk;
     updateSparkTabs(wk);
+    updateUI();
     if (window.__TAURI__) {
       invoke("set_sparkline_window", { windowKey: wk })
         .then((snap) => { if (snap) applySnapshot(snap, false); })

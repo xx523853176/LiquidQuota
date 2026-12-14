@@ -26,14 +26,14 @@
         ? [Number(arr[0]), Number(arr[1])]
         : def
     );
-    const blurRange = parseRange(opts.blurRange, [2.4, 5.4]);
-    const tintRange = parseRange(opts.tintRange, [0.03, 0.28]);
+    const blurRange = parseRange(opts.blurRange, [2.8, 5.8]);
+    const tintRange = parseRange(opts.tintRange, [0.06, 0.34]);
     const parseColor3 = (arr, def) => (
       Array.isArray(arr) && arr.length >= 3 && arr.slice(0, 3).every((v) => Number.isFinite(Number(v)))
         ? [Number(arr[0]), Number(arr[1]), Number(arr[2])]
         : def
     );
-    const tintColor = parseColor3(opts.tintColor, [0.06, 0.062, 0.068]);
+    const tintColor = parseColor3(opts.tintColor, [0.045, 0.060, 0.095]);
     const fallbackBgCss = `rgb(${Math.round(Math.max(0, Math.min(1, tintColor[0])) * 255)}, ${Math.round(Math.max(0, Math.min(1, tintColor[1])) * 255)}, ${Math.round(Math.max(0, Math.min(1, tintColor[2])) * 255)})`;
 
     const srcCanvas = document.createElement("canvas");
@@ -447,7 +447,7 @@
             col = sampleBlur21(sampleP, n, dispPx, blurR);
           }
           float rawLuma = dot(col, vec3(0.299, 0.587, 0.114));
-          col = mix(vec3(rawLuma), col, 1.12);
+          col = mix(vec3(rawLuma), col, 1.14);
           col = clamp((col - 0.5) * 1.04 + 0.5, 0.0, 1.0);
           float adaptiveTint = mix(uTintRange.x, uTintRange.y, smoothstep(0.24, 0.94, rawLuma));
           col = mix(col, uTintColor, adaptiveTint);

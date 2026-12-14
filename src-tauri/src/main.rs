@@ -77,6 +77,17 @@ struct ToastLayoutResponse {
     win_h: f64,
 }
 
+#[derive(Default)]
+struct RefreshSchedulerState {
+    last_quota_fingerprint: Option<String>,
+    unchanged_rounds: u32,
+    last_refresh_ts: f64,
+    was_away: bool,
+    triggered_reset_ts: HashSet<i64>,
+    backoff_failures: u32,
+    backoff_until_ts: f64,
+}
+
 struct AppState {
     mode: Mutex<String>,
     full_height: Mutex<f64>,
@@ -94,6 +105,9 @@ struct AppState {
     refreshing: AtomicBool,
     taking_screenshot: AtomicBool,
     login_watching: AtomicBool,
+    debug_mock_active: AtomicBool,
+    debug_mock_snapshot: Mutex<Option<QuotaSnapshot>>,
+    refresh_sched: Mutex<RefreshSchedulerState>,
     http_client: Arc<AsyncMutex<reqwest::Client>>,
     cdp_lock: Arc<AsyncMutex<()>>,
     last_status: Mutex<(String, String, String)>,
@@ -186,6 +200,36 @@ fn is_left_mouse_down() -> bool {
 #[cfg(not(target_os = "windows"))]
 fn is_left_mouse_down() -> bool {
     false
+}
+
+#[cfg(target_os = "windows")]
+fn get_user_idle_secs() -> u64 {
+    #[repr(C)]
+    struct LASTINPUTINFO {
+        cb_size: u32,
+        dw_time: u32,
+    }
+    extern "system" {
+        fn GetLastInputInfo(plii: *mut LASTINPUTINFO) -> i32;
+        fn GetTickCount() -> u32;
+    }
+    unsafe {
+        let mut lii = LASTINPUTINFO {
+            cb_size: core::mem::size_of::<LASTINPUTINFO>() as u32,
+            dw_time: 0,
+        };
+        if GetLastInputInfo(&mut lii) == 0 {
+            return 0;
+        }
+        let now_tick = GetTickCount();
+        let idle_ms = now_tick.wrapping_sub(lii.dw_time);
+        (idle_ms / 1000) as u64
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn get_user_idle_secs() -> u64 {
+    0
 }
 
 fn now_ms() -> u64 {
@@ -1953,6 +1997,7 @@ fn open_settings_window_inner(app: &AppHandle) -> Result<(), String> {
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
+    .skip_taskbar(true)
     .shadow(false)
     .visible(false);
 
@@ -3262,6 +3307,7 @@ async fn compact_menu_action(
             });
         }
         "refresh" => {
+            reset_refresh_backoff(&state);
             let app_r = app.clone();
             let st_r = Arc::clone(&*state);
             tauri::async_runtime::spawn(async move {
@@ -3285,6 +3331,13 @@ fn close_app(app: AppHandle) {
 }
 
 fn current_snapshot(state: &Arc<AppState>, flash_ids: Vec<String>) -> QuotaSnapshot {
+    if state.debug_mock_active.load(Ordering::SeqCst) {
+        if let Ok(g) = state.debug_mock_snapshot.lock() {
+            if let Some(ref mock) = *g {
+                return mock.clone();
+            }
+        }
+    }
     let cfg = state
         .config
         .lock()
@@ -3383,7 +3436,124 @@ fn commit_snapshot(
     snapshot
 }
 
+fn quota_fingerprint(cfg: &AppConfig, cache: &QuotaCache) -> String {
+    format!(
+        "g:{:?}/{:?}|ag:{:?}/{:?}|ac:{:?}/{:?}|st:{:?}",
+        if cfg.show_gemini { cache.current_pct } else { None },
+        if cfg.show_gemini { cache.weekly_pct } else { None },
+        if cfg.show_ag_gemini { cache.agy.gem_cur_pct } else { None },
+        if cfg.show_ag_gemini { cache.agy.gem_wk_pct } else { None },
+        if cfg.show_ag_cg { cache.agy.cg_cur_pct } else { None },
+        if cfg.show_ag_cg { cache.agy.cg_wk_pct } else { None },
+        if cfg.show_studio && cache.studio.ok { cache.studio.peak_pct } else { None },
+    )
+}
+
+fn reset_refresh_backoff(state: &Arc<AppState>) {
+    if let Ok(mut sched) = state.refresh_sched.lock() {
+        sched.backoff_failures = 0;
+        sched.backoff_until_ts = 0.0;
+    }
+}
+
+fn record_refresh_outcome(
+    state: &Arc<AppState>,
+    cfg: &AppConfig,
+    cache: &QuotaCache,
+    snapshot: &QuotaSnapshot,
+) {
+    let now = api_client::now_unix_secs();
+    let has_429 = snapshot.message.contains("429");
+    let is_fail = has_429 || (snapshot.status != "live" && !snapshot.message.is_empty());
+    let fp = quota_fingerprint(cfg, cache);
+
+    if let Ok(mut sched) = state.refresh_sched.lock() {
+        sched.last_refresh_ts = now;
+        if let Some(prev_fp) = &sched.last_quota_fingerprint {
+            if prev_fp == &fp {
+                sched.unchanged_rounds = sched.unchanged_rounds.saturating_add(1);
+            } else {
+                sched.unchanged_rounds = 0;
+            }
+        } else {
+            sched.unchanged_rounds = 0;
+        }
+        sched.last_quota_fingerprint = Some(fp);
+
+        if is_fail {
+            sched.backoff_failures = sched.backoff_failures.saturating_add(1);
+            let backoff_secs = match sched.backoff_failures {
+                1 => 300.0,
+                2 => 900.0,
+                _ => 1800.0,
+            };
+            sched.backoff_until_ts = now + backoff_secs;
+        } else {
+            sched.backoff_failures = 0;
+            sched.backoff_until_ts = 0.0;
+        }
+
+        let cutoff = (now as i64) - 3600;
+        sched.triggered_reset_ts.retain(|&ts| ts >= cutoff);
+    }
+}
+
+fn collect_enabled_reset_ts(cfg: &AppConfig, cache: &QuotaCache) -> Vec<f64> {
+    let mut out = Vec::with_capacity(6);
+    if cfg.show_gemini {
+        if let Some(t) = cache.current_reset_ts {
+            out.push(t);
+        }
+        if let Some(t) = cache.weekly_reset_ts {
+            out.push(t);
+        }
+    }
+    if cfg.show_ag_gemini {
+        if let Some(t) = cache.agy.gem_cur_reset_ts {
+            out.push(t);
+        }
+        if let Some(t) = cache.agy.gem_wk_reset_ts {
+            out.push(t);
+        }
+    }
+    if cfg.show_ag_cg {
+        if let Some(t) = cache.agy.cg_cur_reset_ts {
+            out.push(t);
+        }
+        if let Some(t) = cache.agy.cg_wk_reset_ts {
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn adaptive_interval_secs(unchanged_rounds: u32, idle_secs: u64, seed: u64) -> f64 {
+    let mut x = seed.wrapping_add(0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x ^= x >> 31;
+
+    if idle_secs >= 300 {
+        (280 + (x % 41)) as f64
+    } else if unchanged_rounds < 2 {
+        (26 + (x % 9)) as f64
+    } else {
+        (80 + (x % 21)) as f64
+    }
+}
+
+fn clear_debug_mock_state(app: &AppHandle, state: &Arc<AppState>) {
+    let was_mock = state.debug_mock_active.swap(false, Ordering::SeqCst);
+    if let Ok(mut g) = state.debug_mock_snapshot.lock() {
+        *g = None;
+    }
+    if was_mock {
+        let _ = app.emit("debug-mock-cleared", ());
+    }
+}
+
 async fn run_refresh_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSnapshot {
+    clear_debug_mock_state(app, state);
     if state
         .refreshing
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -3420,6 +3590,7 @@ async fn run_refresh_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSnaps
     )
     .await;
 
+    record_refresh_outcome(state, &cfg, &cache, &snapshot);
     commit_snapshot(app, state, cache, history, snapshot)
 }
 
@@ -3433,7 +3604,33 @@ async fn refresh_quota(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<QuotaSnapshot, String> {
+    reset_refresh_backoff(&state);
     Ok(run_refresh_inner(&app, &state).await)
+}
+
+#[tauri::command]
+fn apply_debug_mock_snapshot(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    snapshot: QuotaSnapshot,
+) -> Result<(), String> {
+    state.debug_mock_active.store(true, Ordering::SeqCst);
+    if let Ok(mut g) = state.debug_mock_snapshot.lock() {
+        *g = Some(snapshot.clone());
+    }
+    let _ = app.emit("quota-updated", &snapshot);
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_debug_mock(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<QuotaSnapshot, String> {
+    clear_debug_mock_state(&app, &state);
+    let real_snap = current_snapshot(&state, Vec::new());
+    let _ = app.emit("quota-updated", &real_snap);
+    Ok(real_snap)
 }
 
 async fn calibrate_all_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSnapshot {
@@ -3472,6 +3669,7 @@ async fn calibrate_all_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSna
     )
     .await;
 
+    record_refresh_outcome(state, &cfg, &cache, &snapshot);
     commit_snapshot(app, state, cache, history, snapshot)
 }
 
@@ -3480,6 +3678,7 @@ async fn calibrate_all(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<QuotaSnapshot, String> {
+    clear_debug_mock_state(&app, &state);
     Ok(calibrate_all_inner(&app, &state).await)
 }
 
@@ -3670,6 +3869,11 @@ fn save_config(
     mut new_config: AppConfig,
 ) -> Result<AppConfig, String> {
     new_config.alpha_pct = new_config.alpha_pct.clamp(30, 100);
+    if new_config.refresh_seconds < 0 {
+        new_config.refresh_seconds = -1;
+    } else if new_config.refresh_seconds > 0 {
+        new_config.refresh_seconds = new_config.refresh_seconds.clamp(15, 3600);
+    }
     if new_config.theme.is_empty() {
         new_config.theme = "charcoal".to_string();
     }
@@ -3935,6 +4139,20 @@ fn set_sparkline_window(
         return Err(format!("invalid sparkline window: {window_key}"));
     }
     let valid_key = config::normalize_sparkline_window(&window_key).to_string();
+    if state.debug_mock_active.load(Ordering::SeqCst) {
+        let mock_opt = state.debug_mock_snapshot.lock().ok().and_then(|mut g| {
+            if let Some(ref mut mock) = *g {
+                mock.sparkline_window = valid_key.clone();
+                Some(mock.clone())
+            } else {
+                None
+            }
+        });
+        if let Some(mock_snap) = mock_opt {
+            let _ = app.emit("quota-updated", &mock_snap);
+            return Ok(mock_snap);
+        }
+    }
     let next_cfg = {
         let mut cfg = state
             .config
@@ -4095,6 +4313,9 @@ fn main() {
         refreshing: AtomicBool::new(false),
         taking_screenshot: AtomicBool::new(false),
         login_watching: AtomicBool::new(false),
+        debug_mock_active: AtomicBool::new(false),
+        debug_mock_snapshot: Mutex::new(None),
+        refresh_sched: Mutex::new(RefreshSchedulerState::default()),
         http_client: Arc::new(AsyncMutex::new(http_client)),
         cdp_lock: Arc::new(AsyncMutex::new(())),
         last_status: Mutex::new(init_status),
@@ -4199,6 +4420,7 @@ fn main() {
                         }
                     }
                     "tray_refresh" => {
+                        reset_refresh_backoff(&state_for_tray);
                         let app_r = app.clone();
                         let st_r = Arc::clone(&state_for_tray);
                         tauri::async_runtime::spawn(async move {
@@ -4251,26 +4473,88 @@ fn main() {
                 })
                 .await;
                 tokio::time::sleep(Duration::from_millis(800)).await;
-                let _ = run_refresh_inner(&app_bg, &state_bg).await;
+                if !state_bg.debug_mock_active.load(Ordering::SeqCst)
+                    && !state_bg.login_watching.load(Ordering::SeqCst)
+                {
+                    let _ = run_refresh_inner(&app_bg, &state_bg).await;
+                }
 
-                let mut elapsed_sec = 0u64;
                 loop {
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    let interval = state_bg
-                        .config
-                        .lock()
-                        .map(|g| g.refresh_seconds)
-                        .unwrap_or(300);
-                    if interval == 0 {
-                        elapsed_sec = 0;
+                    if state_bg.debug_mock_active.load(Ordering::SeqCst)
+                        || state_bg.login_watching.load(Ordering::SeqCst)
+                        || state_bg.refreshing.load(Ordering::SeqCst)
+                    {
                         continue;
                     }
-                    elapsed_sec += 5;
-                    if elapsed_sec >= interval {
-                        elapsed_sec = 0;
-                        if !state_bg.login_watching.load(Ordering::SeqCst) {
-                            let _ = run_refresh_inner(&app_bg, &state_bg).await;
+
+                    let now = api_client::now_unix_secs();
+                    let (refresh_seconds, reset_candidates) = {
+                        let cfg_g = state_bg
+                            .config
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        let cache_g = state_bg
+                            .cache
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        (cfg_g.refresh_seconds, collect_enabled_reset_ts(&cfg_g, &cache_g))
+                    };
+
+                    let should_refresh = {
+                        let mut sched = match state_bg.refresh_sched.lock() {
+                            Ok(g) => g,
+                            Err(_) => continue,
+                        };
+                        if now < sched.backoff_until_ts {
+                            false
+                        } else {
+                            let mut reset_due = false;
+                            for rts in reset_candidates {
+                                if rts > 0.0 {
+                                    let past = now - rts;
+                                    if (3.0..=60.0).contains(&past) {
+                                        let key = rts.round() as i64;
+                                        if sched.triggered_reset_ts.insert(key) {
+                                            reset_due = true;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if reset_due {
+                                true
+                            } else if refresh_seconds == 0 {
+                                false
+                            } else if refresh_seconds > 0 {
+                                (now - sched.last_refresh_ts) >= (refresh_seconds as f64)
+                            } else {
+                                let idle_secs = get_user_idle_secs();
+                                if sched.was_away
+                                    && idle_secs < 60
+                                    && (now - sched.last_refresh_ts) >= 30.0
+                                {
+                                    sched.was_away = false;
+                                    true
+                                } else {
+                                    sched.was_away = idle_secs >= 300;
+                                    let seed = (sched.last_refresh_ts as u64)
+                                        ^ ((sched.unchanged_rounds as u64) << 16);
+                                    let target = adaptive_interval_secs(
+                                        sched.unchanged_rounds,
+                                        idle_secs,
+                                        seed,
+                                    );
+                                    (now - sched.last_refresh_ts) >= target
+                                }
+                            }
                         }
+                    };
+
+                    if should_refresh {
+                        let _ = run_refresh_inner(&app_bg, &state_bg).await;
                     }
                 }
             });
@@ -4526,6 +4810,8 @@ fn main() {
             close_app,
             get_quota_snapshot,
             refresh_quota,
+            apply_debug_mock_snapshot,
+            clear_debug_mock,
             calibrate_all,
             open_login_browser,
             get_config,

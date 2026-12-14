@@ -1,6 +1,6 @@
 [package]
 name = "gemini_quota_r"
-version = "2.0.0"
+version = "2.0.1"
 description = "Google AI 多源用量监控 (Tauri v2 + Rust)"
 edition = "2021"
 

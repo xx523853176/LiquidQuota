@@ -52,6 +52,7 @@ enum AttemptOutcome<T> {
     Ok(T),
     NoSession,
     AuthFailed(String),
+    RateLimited(String),
     Failed(String),
 }
 
@@ -701,6 +702,9 @@ async fn try_direct_gemini(
     if status == 401 || status == 403 {
         return AttemptOutcome::AuthFailed(format!("Gemini HTTP {status}"));
     }
+    if status == 429 {
+        return AttemptOutcome::RateLimited("Gemini HTTP 429 (限流)".to_string());
+    }
     if status != 200 {
         return AttemptOutcome::Failed(format!("Gemini HTTP {status}"));
     }
@@ -1003,6 +1007,9 @@ async fn try_direct_agy(
         };
     if status == 401 || status == 403 {
         return AttemptOutcome::AuthFailed(format!("Antigravity HTTP {status}"));
+    }
+    if status == 429 {
+        return AttemptOutcome::RateLimited("Antigravity HTTP 429 (限流)".to_string());
     }
     if status != 200 {
         return AttemptOutcome::Failed(format!("Antigravity HTTP {status}"));
@@ -1385,6 +1392,9 @@ async fn try_direct_studio(
     if status == 401 || status == 403 {
         return AttemptOutcome::AuthFailed(format!("AI Studio HTTP {status}"));
     }
+    if status == 429 {
+        return AttemptOutcome::RateLimited("AI Studio HTTP 429 (限流)".to_string());
+    }
     if status != 200 {
         return AttemptOutcome::Failed(format!("AI Studio HTTP {status}"));
     }
@@ -1703,6 +1713,7 @@ pub fn build_snapshot(
             } else {
                 "—".to_string()
             },
+            cur_reset_ts: if has_data { cache.current_reset_ts } else { None },
             wk,
             wk_exhausted: wk_exh,
             wk_reset: if has_data {
@@ -1710,6 +1721,7 @@ pub fn build_snapshot(
             } else {
                 "—".to_string()
             },
+            wk_reset_ts: if has_data { cache.weekly_reset_ts } else { None },
             exhausted: cur_exh || wk_exh,
             has_weekly: true,
             has_data,
@@ -1750,6 +1762,7 @@ pub fn build_snapshot(
             } else {
                 "—".to_string()
             },
+            cur_reset_ts: if has_data { cache.agy.gem_cur_reset_ts } else { None },
             wk,
             wk_exhausted: wk_exh,
             wk_reset: if has_data {
@@ -1757,6 +1770,7 @@ pub fn build_snapshot(
             } else {
                 "—".to_string()
             },
+            wk_reset_ts: if has_data { cache.agy.gem_wk_reset_ts } else { None },
             exhausted: cur_exh || wk_exh,
             has_weekly: true,
             has_data,
@@ -1797,6 +1811,7 @@ pub fn build_snapshot(
             } else {
                 "—".to_string()
             },
+            cur_reset_ts: if has_data { cache.agy.cg_cur_reset_ts } else { None },
             wk,
             wk_exhausted: wk_exh,
             wk_reset: if has_data {
@@ -1804,6 +1819,7 @@ pub fn build_snapshot(
             } else {
                 "—".to_string()
             },
+            wk_reset_ts: if has_data { cache.agy.cg_wk_reset_ts } else { None },
             exhausted: cur_exh || wk_exh,
             has_weekly: true,
             has_data,
@@ -1855,9 +1871,11 @@ pub fn build_snapshot(
             } else {
                 "—".to_string()
             },
+            cur_reset_ts: None,
             wk: None,
             wk_exhausted: false,
             wk_reset: String::new(),
+            wk_reset_ts: None,
             exhausted: cur_exh,
             has_weekly: false,
             has_data,
@@ -2317,6 +2335,11 @@ pub async fn refresh_all_direct(
             gem_direct_err = Some(msg);
             true
         }
+        AttemptOutcome::RateLimited(msg) => {
+            any_session = true;
+            errors.push(msg);
+            false
+        }
         AttemptOutcome::Failed(msg) => {
             any_session = true;
             gem_direct_err = Some(msg);
@@ -2334,6 +2357,11 @@ pub async fn refresh_all_direct(
             apply_agy_cache(cfg, cache, history, &mut flash_ids, a);
             false
         }
+        AttemptOutcome::RateLimited(msg) => {
+            any_session = true;
+            errors.push(msg);
+            false
+        }
         AttemptOutcome::AuthFailed(msg) | AttemptOutcome::Failed(msg) => {
             any_session = true;
             agy_direct_err = Some(msg);
@@ -2349,6 +2377,11 @@ pub async fn refresh_all_direct(
             any_session = true;
             channels.studio = "已直连".to_string();
             apply_studio_cache(cache, history, &mut flash_ids, s);
+            false
+        }
+        AttemptOutcome::RateLimited(msg) => {
+            any_session = true;
+            errors.push(msg);
             false
         }
         AttemptOutcome::AuthFailed(msg) | AttemptOutcome::Failed(msg) => {

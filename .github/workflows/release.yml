@@ -87,6 +87,7 @@ jobs:
 
           $prevEAP = $ErrorActionPreference
           $ErrorActionPreference = "SilentlyContinue"
+          git fetch origin "refs/tags/$tag:refs/tags/$tag" --force 2>$null | Out-Null
           $tagType = (git cat-file -t "$tag" 2>$null | Out-String).Trim()
           $tagBody = (git tag -l --format='%(contents)' "$tag" 2>$null | Out-String).Trim()
           $prevTag = (git describe --tags --abbrev=0 --match "v*" "$tag^" 2>$null | Out-String).Trim()

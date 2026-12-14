@@ -109,7 +109,7 @@ pub struct AppConfig {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub full_height: Option<f64>,
-    pub refresh_seconds: u64,
+    pub refresh_seconds: i64,
     pub studio_usage_interval_min: u64,
     pub alpha_pct: u32,
     pub theme: String,
@@ -144,7 +144,7 @@ impl Default for AppConfig {
             x: None,
             y: None,
             full_height: None,
-            refresh_seconds: 300,
+            refresh_seconds: -1,
             studio_usage_interval_min: 5,
             alpha_pct: 92,
             theme: "charcoal".to_string(),
@@ -190,9 +190,14 @@ pub fn load_config(data_dir: &Path) -> AppConfig {
             } else if old_m > 20 {
                 1200
             } else {
-                (old_m as u64) * 60
+                old_m * 60
             };
         }
+    }
+    if cfg.refresh_seconds < 0 {
+        cfg.refresh_seconds = -1;
+    } else if cfg.refresh_seconds > 0 {
+        cfg.refresh_seconds = cfg.refresh_seconds.clamp(15, 3600);
     }
     cfg.alpha_pct = cfg.alpha_pct.clamp(30, 100);
     if let Some(fh) = cfg.full_height {
@@ -541,9 +546,11 @@ pub struct SourceView {
     pub cur: Option<f64>,
     pub cur_exhausted: bool,
     pub cur_reset: String,
+    pub cur_reset_ts: Option<f64>,
     pub wk: Option<f64>,
     pub wk_exhausted: bool,
     pub wk_reset: String,
+    pub wk_reset_ts: Option<f64>,
     pub exhausted: bool,
     pub has_weekly: bool,
     pub has_data: bool,

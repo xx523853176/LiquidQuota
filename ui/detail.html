@@ -14,10 +14,10 @@
     --pill-bg: rgba(255, 255, 255, 0.065);
     --pill-bd: rgba(255, 255, 255, 0.11);
     --text-1: #FFFFFF;
-    --text-2: rgba(255, 255, 255, 0.88);
-    --text-3: rgba(255, 255, 255, 0.66);
-    --text-muted: rgba(255, 255, 255, 0.44);
-    --tshadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 8px rgba(0, 0, 0, 0.28);
+    --text-2: rgba(255, 255, 255, 0.94);
+    --text-3: rgba(255, 255, 255, 0.84);
+    --text-muted: rgba(255, 255, 255, 0.78);
+    --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
     --div: rgba(255, 255, 255, 0.10);
     --c-warn-txt: #FBBF24;
     --c-crit-txt: #FF6B7A;
@@ -37,7 +37,7 @@
     --text-1: #141821;
     --text-2: rgba(20, 24, 33, 0.84);
     --text-3: rgba(20, 24, 33, 0.72);
-    --text-muted: rgba(20, 24, 33, 0.48);
+    --text-muted: rgba(20, 24, 33, 0.62);
     --tshadow: none;
     --div: rgba(15, 23, 42, 0.12);
     --c-warn-txt: #B45309;
@@ -98,14 +98,14 @@
     border-color: rgba(15, 23, 42, 0.08);
   }
   body:not(.native-backdrop) {
-    --card-bg: rgba(0, 0, 0, 0.20);
-    --card-bd: rgba(255, 255, 255, 0.12);
-    --pill-bg: rgba(0, 0, 0, 0.22);
-    --pill-bd: rgba(255, 255, 255, 0.14);
+    --card-bg: rgba(10, 16, 28, 0.28);
+    --card-bd: rgba(255, 255, 255, 0.14);
+    --pill-bg: rgba(10, 16, 28, 0.30);
+    --pill-bd: rgba(255, 255, 255, 0.16);
   }
   body:not(.native-backdrop) .model-pill.locked {
-    background: rgba(0, 0, 0, 0.16);
-    border-color: rgba(255, 255, 255, 0.09);
+    background: rgba(10, 16, 28, 0.20);
+    border: 1px dashed rgba(255, 255, 255, 0.28);
   }
 
   .bg-canvas {
@@ -452,9 +452,6 @@ const glass = window.LiquidGlass.create({
   enableSpringEar: false,
   autoStart: false,
   staticBackdrop: false,
-  tintColor: [0.06, 0.062, 0.068],
-  blurRange: [3.0, 6.2],
-  tintRange: [0.06, 0.30],
   getModeInt: () => 0,
   shouldStartDrag: (e) => !e.target.closest("button"),
 });
