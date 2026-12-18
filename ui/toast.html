@@ -20,7 +20,8 @@
     --div: rgba(255, 255, 255, 0.08);
     --tshadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 8px rgba(0, 0, 0, 0.28);
   }
-  body.native-backdrop.native-light {
+  body.native-backdrop.native-light,
+  body:not(.native-backdrop).lg-light {
     color-scheme: light;
     --text-1: #141821;
     --text-2: rgba(20, 24, 33, 0.86);
@@ -28,6 +29,14 @@
     --text-muted: rgba(20, 24, 33, 0.52);
     --div: rgba(15, 23, 42, 0.12);
     --tshadow: none;
+  }
+  body:not(.native-backdrop).lg-light {
+    --text-1: rgba(15, 23, 42, 0.95);
+    --text-2: rgba(15, 23, 42, 0.74);
+    --text-3: rgba(15, 23, 42, 0.62);
+    --text-muted: rgba(15, 23, 42, 0.62);
+    font-weight: 500;
+    -webkit-font-smoothing: antialiased;
   }
 
   * {
@@ -46,7 +55,7 @@
     text-shadow: var(--tshadow);
     font-family: var(--pill-font);
     -webkit-font-smoothing: antialiased;
-    transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease;
+    transition: color 0.22s ease, background-color 0.22s ease, border-color 0.22s ease;
   }
 
   .toast-shell {
@@ -93,10 +102,12 @@
   body.native-backdrop .toast-shell.anchor-bottom {
     padding: 0;
   }
-  body.native-backdrop.native-light .toast-badge {
+  body.native-backdrop.native-light .toast-badge,
+  body:not(.native-backdrop).lg-light .toast-badge {
     color: var(--accent-fg-light);
+    box-shadow: none;
   }
-  body:not(.native-backdrop) .toast-badge {
+  body:not(.native-backdrop):not(.lg-light) .toast-badge {
     box-shadow: inset 0 0 0 999px rgba(0, 0, 0, 0.18);
   }
 
@@ -188,7 +199,7 @@
     padding: 4px 0 3px;
     border-top: 1px solid var(--div);
     border-bottom: 1px solid var(--div);
-    transition: border-color 0.32s ease;
+    transition: border-color 0.22s ease;
   }
   .toast-items.show {
     display: flex;
@@ -220,7 +231,7 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    transition: color 0.32s ease;
+    transition: color 0.22s ease;
   }
   .toast-item-val {
     font-variant-numeric: tabular-nums;
@@ -233,12 +244,12 @@
   .toast-item-delta {
     color: var(--text-3);
     font-weight: 500;
-    transition: color 0.32s ease;
+    transition: color 0.22s ease;
   }
   .toast-item-pct {
     color: var(--text-1);
     font-weight: 600;
-    transition: color 0.32s ease;
+    transition: color 0.22s ease;
   }
   .toast-item-more {
     font-size: 10.2px;
@@ -252,7 +263,7 @@
     line-height: 1.42;
     line-break: strict;
     color: var(--text-2);
-    transition: color 0.32s ease;
+    transition: color 0.22s ease;
     word-break: break-word;
     white-space: pre-wrap;
     display: -webkit-box;

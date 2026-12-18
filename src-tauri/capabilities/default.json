@@ -2,7 +2,17 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for main HUD and settings windows",
-  "windows": ["main", "settings", "toast", "detail", "menu"],
+  "windows": [
+    "main",
+    "settings",
+    "toast",
+    "detail",
+    "menu",
+    "insights",
+    "debug_preview_full",
+    "debug_preview_dock",
+    "debug_preview_notch"
+  ],
   "permissions": [
     "core:default",
     "core:event:default",

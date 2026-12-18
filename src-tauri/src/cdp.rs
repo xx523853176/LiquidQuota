@@ -318,6 +318,12 @@ const SCRAPE_JS: &str = r#"
       return direct;
     }
 
+    const dismissBtn = findBtn([/^(知道了|暂不|跳过|以后再说|忽略|Got it|Not now|Skip|Dismiss)$/i]);
+    if (dismissBtn) {
+      dismissBtn.click();
+      await sleep(160);
+    }
+
     const settingsBtn = findBtn([/设置和帮助/, /^设置$/, /Settings\s*(&|and)\s*help/i, /^Settings$/i]);
     if (settingsBtn) break;
 
@@ -328,17 +334,26 @@ const SCRAPE_JS: &str = r#"
     await sleep(140);
   }
 
-  let usageItem = findBtn([/^用量限额$/, /^Usage limits?$/i]);
+  let usageItem = findBtn([/用量限额|使用限额|Usage\s*limits?/i]);
   if (!usageItem) {
+    const dismissBtn = findBtn([/^(知道了|暂不|跳过|以后再说|忽略|Got it|Not now|Skip|Dismiss)$/i]);
+    if (dismissBtn) {
+      dismissBtn.click();
+      await sleep(160);
+    }
     const settingsBtn = findBtn([/设置和帮助/, /^设置$/, /Settings\s*(&|and)\s*help/i, /^Settings$/i]);
     if (!settingsBtn) {
       return { ok: false, error: '未找到设置菜单（请确认已登录）' };
     }
     settingsBtn.click();
-    for (let i = 0; i < 12; i++) {
-      await sleep(110);
-      usageItem = findBtn([/用量限额/, /Usage limits?/i]);
+    for (let i = 0; i < 30; i++) {
+      await sleep(150);
+      usageItem = findBtn([/用量限额|使用限额|Usage\s*limits?/i]);
       if (usageItem) break;
+      if (i === 10) {
+        const retrySettings = findBtn([/设置和帮助/, /^设置$/, /Settings\s*(&|and)\s*help/i, /^Settings$/i]);
+        if (retrySettings) retrySettings.click();
+      }
     }
   }
 
@@ -370,20 +385,37 @@ const AGY_NAV_MODELS_JS: &str = r#"
     if (allowDiv) {
       const els2 = [...document.querySelectorAll('div, span')];
       const hit2 = els2.find(e => re.test((e.innerText || '').trim()) && e.children.length === 0);
-      if (hit2) { hit2.click(); return 'el:' + hit2.tagName; }
+      if (hit2) {
+        const clickable = hit2.closest(sel1);
+        if (clickable) {
+          clickable.click();
+          return 'parent:' + clickable.tagName;
+        }
+        hit2.click();
+        return 'el:' + hit2.tagName;
+      }
     }
     return '';
   };
   let sHit = '';
+  let ssoClicked = false;
   for (let i = 0; i < 24; i++) {
-    sHit = clickBtn(/^Settings$/i, true);
+    sHit = clickBtn(/^Settings$|^设置$/i, true);
     if (sHit) break;
+    if (!ssoClicked && (i === 0 || i === 4)) {
+      const ssoHit = clickBtn(/^(Sign in|Sign in with Google|Continue|Continue with Google|登录|使用\s*Google\s*账号登录|继续)$/i, false);
+      if (ssoHit) {
+        ssoClicked = true;
+        await sleep(1200);
+        continue;
+      }
+    }
     await sleep(300);
   }
   await sleep(900);
   let mHit = '';
   for (let i = 0; i < 20; i++) {
-    mHit = clickBtn(/^Models$/i, false);
+    mHit = clickBtn(/^(Models(\s*&\s*Usage)?|Models\s*and\s*Usage|Usage|模型与用量|模型)$/i, true);
     if (mHit) break;
     await sleep(300);
   }
@@ -1660,6 +1692,21 @@ fn extract_cdp_body(br: &Value) -> String {
     }
 }
 
+const EXPIRED_LOGIN_MSG: &str = "NEED_LOGIN: 浏览器登录态已过期，请点击「登录 / 切换账号」重新登录";
+
+pub fn is_google_login_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    if !lower.contains("accounts.google.com/") {
+        return false;
+    }
+    lower.contains("/v3/signin")
+        || lower.contains("/signin")
+        || lower.contains("/servicelogin")
+        || lower.contains("/interactivelogin")
+        || lower.contains("/accountchooser")
+        || lower.contains("/addsession")
+}
+
 fn update_auth_timer(
     auth_seen_since: &mut Option<Instant>,
     url: &str,
@@ -1667,6 +1714,13 @@ fn update_auth_timer(
     channel: &str,
     logs: &mut Vec<String>,
 ) -> Result<(), String> {
+    if is_google_login_url(url) {
+        logs.push(format!(
+            "[{channel}] NEED_LOGIN immediate url={}",
+            sanitize_url_for_log(url)
+        ));
+        return Err(EXPIRED_LOGIN_MSG.to_string());
+    }
     if url.contains("accounts.google.com") {
         let since = auth_seen_since.get_or_insert_with(Instant::now);
         if since.elapsed() >= Duration::from_secs(5) {
@@ -2058,7 +2112,7 @@ async fn calibrate_agy_on_cdp(
         }
     }
 
-    let _ = cdp
+    let nav_res = cdp
         .call(
             "Runtime.evaluate",
             json!({
@@ -2069,8 +2123,25 @@ async fn calibrate_agy_on_cdp(
             Duration::from_secs(16),
         )
         .await;
+    let (s_hit, m_hit) = nav_res
+        .ok()
+        .and_then(|v| v.get("result")?.get("result")?.get("value").cloned())
+        .map(|v| {
+            let s = v
+                .get("sHit")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let m = v
+                .get("mHit")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            (s, m)
+        })
+        .unwrap_or_default();
 
-    for _ in 0..10 {
+    for _ in 0..24 {
         tokio::time::sleep(Duration::from_millis(350)).await;
         let _ = cdp
             .call(
@@ -2183,13 +2254,19 @@ async fn calibrate_agy_on_cdp(
 
     let cap_count = finished.len();
     let Some(mut parsed) = parse_agy_quota_summary(&quota_body) else {
+        let s_dbg = if s_hit.is_empty() { "none" } else { s_hit.as_str() };
+        let m_dbg = if m_hit.is_empty() { "none" } else { m_hit.as_str() };
         logs.push(format!(
-            "[agy] url={} captured={} parsed=false elapsed={:.2}s",
+            "[agy] url={} captured={} sHit={} mHit={} parsed=false elapsed={:.2}s",
             sanitize_url_for_log(&last_url),
             cap_count,
+            s_dbg,
+            m_dbg,
             t0.elapsed().as_secs_f64()
         ));
-        return Err("Antigravity 未获取到 GetUserQuotaSummary".to_string());
+        return Err(format!(
+            "Antigravity 未获取到 GetUserQuotaSummary (sHit={s_dbg}, mHit={m_dbg})"
+        ));
     };
 
     let (gem_models, cg_models) = parse_agy_available_models(&models_body);
@@ -2501,29 +2578,61 @@ async fn calibrate_studio_on_cdp(
     Ok(parsed)
 }
 
-async fn run_batch_on_cdp(
+fn is_need_login_err<T>(res: &Option<Result<T, String>>) -> Option<String> {
+    match res {
+        Some(Err(e)) if e.starts_with("NEED_LOGIN") => Some(e.clone()),
+        _ => None,
+    }
+}
+
+async fn run_batch_on_cdp<F>(
     cdp: &mut MiniCdpClient,
     data_dir: &Path,
     want_gem: bool,
     want_agy: bool,
     want_studio: bool,
     logs: &mut Vec<String>,
-) -> CdpBatchResult {
+    on_progress: &F,
+) -> CdpBatchResult
+where
+    F: Fn(&str) + Sync,
+{
     let gemini = if want_gem {
+        on_progress("1/3 正在校准 Gemini Web...");
         Some(calibrate_gemini_on_cdp(cdp, data_dir, logs).await)
     } else {
         None
     };
+    let mut short_circuit_err = is_need_login_err(&gemini);
+
     let agy = if want_agy {
-        Some(calibrate_agy_on_cdp(cdp, data_dir, logs).await)
+        if let Some(err) = &short_circuit_err {
+            logs.push("[agy] short_circuit=NEED_LOGIN".to_string());
+            Some(Err(err.clone()))
+        } else {
+            on_progress("2/3 正在校准 Antigravity...");
+            let res = Some(calibrate_agy_on_cdp(cdp, data_dir, logs).await);
+            if short_circuit_err.is_none() {
+                short_circuit_err = is_need_login_err(&res);
+            }
+            res
+        }
     } else {
         None
     };
+
     let studio = if want_studio {
-        Some(calibrate_studio_on_cdp(cdp, data_dir, logs).await)
+        if let Some(err) = &short_circuit_err {
+            logs.push("[studio] short_circuit=NEED_LOGIN".to_string());
+            Some(Err(err.clone()))
+        } else {
+            on_progress("3/3 正在校准 AI Studio...");
+            Some(calibrate_studio_on_cdp(cdp, data_dir, logs).await)
+        }
     } else {
         None
     };
+
     CdpBatchResult {
         gemini,
         agy,
@@ -2562,6 +2671,19 @@ pub async fn calibrate_batch_cdp(
     want_agy: bool,
     want_studio: bool,
 ) -> CdpBatchResult {
+    calibrate_batch_cdp_with_progress(data_dir, want_gem, want_agy, want_studio, &|_| {}).await
+}
+
+pub async fn calibrate_batch_cdp_with_progress<F>(
+    data_dir: &Path,
+    want_gem: bool,
+    want_agy: bool,
+    want_studio: bool,
+    on_progress: &F,
+) -> CdpBatchResult
+where
+    F: Fn(&str) + Sync,
+{
     let mut logs = vec![format!(
         "[batch] mode=headless want_gem={want_gem} want_agy={want_agy} want_studio={want_studio}"
     )];
@@ -2574,6 +2696,7 @@ pub async fn calibrate_batch_cdp(
         };
     }
 
+    on_progress("正在启动后台浏览器...");
     cleanup_orphan_headless(data_dir);
     tokio::time::sleep(Duration::from_millis(150)).await;
 
@@ -2618,7 +2741,16 @@ pub async fn calibrate_batch_cdp(
         }
     };
 
-    let result = run_batch_on_cdp(&mut cdp, data_dir, want_gem, want_agy, want_studio, &mut logs).await;
+    let result = run_batch_on_cdp(
+        &mut cdp,
+        data_dir,
+        want_gem,
+        want_agy,
+        want_studio,
+        &mut logs,
+        on_progress,
+    )
+    .await;
     cdp.close().await;
     guard.shutdown();
     let d = data_dir.to_path_buf();
@@ -2627,6 +2759,7 @@ pub async fn calibrate_batch_cdp(
     result
 }
 
+#[allow(dead_code)]
 pub async fn calibrate_on_existing_port(
     port: u16,
     data_dir: &Path,
@@ -2667,8 +2800,51 @@ pub async fn calibrate_on_existing_port(
         e
     })?;
 
-    let result = run_batch_on_cdp(&mut cdp, data_dir, want_gem, want_agy, want_studio, &mut logs).await;
+    let result = run_batch_on_cdp(
+        &mut cdp,
+        data_dir,
+        want_gem,
+        want_agy,
+        want_studio,
+        &mut logs,
+        &|_| {},
+    )
+    .await;
     cdp.close().await;
     write_cdp_last_log(data_dir, &logs);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_google_login_url;
+
+    #[test]
+    fn test_is_google_login_url() {
+        assert!(is_google_login_url(
+            "https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fgemini.google.com"
+        ));
+        assert!(is_google_login_url(
+            "https://accounts.google.com/ServiceLogin?hl=zh-CN&continue=https://aistudio.google.com"
+        ));
+        assert!(is_google_login_url(
+            "https://accounts.google.com/InteractiveLogin?ifkv=123"
+        ));
+        assert!(is_google_login_url(
+            "https://accounts.google.com/AccountChooser?continue=https://antigravity.google.com"
+        ));
+        assert!(is_google_login_url(
+            "https://accounts.google.com/signin/v2/identifier"
+        ));
+
+        assert!(!is_google_login_url("https://gemini.google.com/app"));
+        assert!(!is_google_login_url("https://antigravity.google.com/remote"));
+        assert!(!is_google_login_url("https://antigravity.google/"));
+        assert!(!is_google_login_url(
+            "https://aistudio.google.com/rate-limit?timeRange=last-1-day"
+        ));
+        assert!(!is_google_login_url(
+            "https://accounts.google.com/ListAccounts?json=standard"
+        ));
+    }
 }

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FALLBACK_BUBBLES_JSON: &str = include_str!("../../bubbles.json");
+const SMALL_CHANGE_COOLDOWN_SECS: u64 = 180;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToastItem {
@@ -78,6 +79,7 @@ pub struct BubbleEngine {
     last_increase_ts: Option<Instant>,
     last_activity_ts: Instant,
     last_idle_bubble_ts: Option<Instant>,
+    last_small_change_toast_ts: HashMap<String, Instant>,
     test_cycle_idx: usize,
 }
 
@@ -100,6 +102,7 @@ impl BubbleEngine {
             last_increase_ts: None,
             last_activity_ts: Instant::now(),
             last_idle_bubble_ts: None,
+            last_small_change_toast_ts: HashMap::new(),
             test_cycle_idx: 0,
         };
         engine.reload_if_needed(data_dir);
@@ -433,7 +436,7 @@ impl BubbleEngine {
         let mut reset_ids: Vec<String> = Vec::new();
         let mut warns: Vec<(String, f64, u8, String)> = Vec::new(); // (source_name, peak, lvl, reset_cd)
         let mut countdown_candidate: Option<(String, f64, i64, String)> = None;
-        let mut increases: Vec<(String, &'static str, f64, f64)> = Vec::new(); // (source_name, accent, pct, delta)
+        let mut increases: Vec<(String, String, &'static str, f64, f64)> = Vec::new(); // (source_id, source_name, accent, pct, delta)
 
         for s in &snapshot.sources {
             if !s.has_data {
@@ -461,6 +464,7 @@ impl BubbleEngine {
             }
             if did_reset {
                 reset_ids.push(s.id.clone());
+                self.last_small_change_toast_ts.remove(&s.id);
             }
 
             // 高额预警（含等级 3 <95% 滞回防抖、普通 <70% 滞回防抖）
@@ -542,6 +546,7 @@ impl BubbleEngine {
                         s.wk.unwrap_or(peak)
                     };
                     increases.push((
+                        s.id.clone(),
                         s.name.clone(),
                         Self::source_accent(&s.id),
                         display_pct,
@@ -748,13 +753,31 @@ impl BubbleEngine {
             }
         }
 
-        // 4. 用量上涨变动 & 专注连击
+        // 4. 用量上涨变动 & 专注连击（分源 180s 小幅变动防打扰冷却；大幅跳变 >=15% 豁免）
         if cfg.bubble_on_change && !increases.is_empty() {
-            if increases.len() >= 2 {
-                let badge = format!("{} 源变动", increases.len());
-                let items: Vec<ToastItem> = increases
+            let now_inst = Instant::now();
+            let cooldown = Duration::from_secs(SMALL_CHANGE_COOLDOWN_SECS);
+            let eligible_increases: Vec<&(String, String, &'static str, f64, f64)> = increases
+                .iter()
+                .filter(|(id, _, _, _, delta)| {
+                    *delta >= 15.0
+                        || self
+                            .last_small_change_toast_ts
+                            .get(id)
+                            .map(|t| now_inst.saturating_duration_since(*t) >= cooldown)
+                            .unwrap_or(true)
+                })
+                .collect();
+
+            if eligible_increases.is_empty() {
+                return None;
+            }
+
+            if eligible_increases.len() >= 2 {
+                let badge = format!("{} 源变动", eligible_increases.len());
+                let items: Vec<ToastItem> = eligible_increases
                     .iter()
-                    .map(|(name, accent, pct, delta)| ToastItem {
+                    .map(|(_, name, accent, pct, delta)| ToastItem {
                         label: name.clone(),
                         accent: (*accent).to_string(),
                         pct: format!("{pct:.1}%"),
@@ -763,24 +786,27 @@ impl BubbleEngine {
                     .collect();
                 if let Some(mut payload) = self.render_scene(
                     "change_multi",
-                    &[("count", increases.len().to_string())],
+                    &[("count", eligible_increases.len().to_string())],
                     "多源汇总",
                     &badge,
                     "#5B9BFF",
                     6400,
                 ) {
+                    for (id, _, _, _, _) in &eligible_increases {
+                        self.last_small_change_toast_ts.insert(id.clone(), now_inst);
+                    }
                     payload.items = items;
                     return Some(payload);
                 }
                 return None;
             }
-            let (src, _, pct, delta) = &increases[0];
+            let (src_id, src, _, pct, delta) = eligible_increases[0];
             let p_str = Self::format_pct(*pct);
             let d_str = Self::format_delta(*delta);
             let badge = format!("+{delta:.1}% → {pct:.1}%");
             let streak_thr = self.doc.settings.streak_threshold.max(2);
             if self.streak_count >= streak_thr {
-                return self.render_scene(
+                let res = self.render_scene(
                     "streak",
                     &[
                         ("streak", self.streak_count.to_string()),
@@ -794,13 +820,18 @@ impl BubbleEngine {
                     "#9D7BFF",
                     6400,
                 );
+                if res.is_some() {
+                    self.last_small_change_toast_ts
+                        .insert(src_id.clone(), now_inst);
+                }
+                return res;
             }
             let (scene, accent) = if *delta >= 15.0 {
                 ("change_big", "#9D7BFF")
             } else {
                 ("change_small", "#5B9BFF")
             };
-            return self.render_scene(
+            let res = self.render_scene(
                 scene,
                 &[
                     ("source", src.clone()),
@@ -813,6 +844,11 @@ impl BubbleEngine {
                 accent,
                 5800,
             );
+            if res.is_some() {
+                self.last_small_change_toast_ts
+                    .insert(src_id.clone(), now_inst);
+            }
+            return res;
         }
 
         None

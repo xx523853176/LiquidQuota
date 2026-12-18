@@ -197,7 +197,7 @@ pub fn load_config(data_dir: &Path) -> AppConfig {
     if cfg.refresh_seconds < 0 {
         cfg.refresh_seconds = -1;
     } else if cfg.refresh_seconds > 0 {
-        cfg.refresh_seconds = cfg.refresh_seconds.clamp(15, 3600);
+        cfg.refresh_seconds = cfg.refresh_seconds.clamp(60, 3600);
     }
     cfg.alpha_pct = cfg.alpha_pct.clamp(30, 100);
     if let Some(fh) = cfg.full_height {
@@ -338,6 +338,8 @@ pub struct AgyCache {
     pub ok: bool,
     #[serde(rename = "gemCurPct")]
     pub gem_cur_pct: Option<f64>,
+    #[serde(rename = "gemCurRawPct")]
+    pub gem_cur_raw_pct: Option<f64>,
     #[serde(rename = "gemCurRemPct")]
     pub gem_cur_rem_pct: Option<f64>,
     #[serde(rename = "gemCurExhausted")]
@@ -348,6 +350,8 @@ pub struct AgyCache {
     pub gem_cur_reset_ts: Option<f64>,
     #[serde(rename = "gemWkPct")]
     pub gem_wk_pct: Option<f64>,
+    #[serde(rename = "gemWkRawPct")]
+    pub gem_wk_raw_pct: Option<f64>,
     #[serde(rename = "gemWkRemPct")]
     pub gem_wk_rem_pct: Option<f64>,
     #[serde(rename = "gemWkExhausted")]
@@ -358,6 +362,8 @@ pub struct AgyCache {
     pub gem_wk_reset_ts: Option<f64>,
     #[serde(rename = "cgCurPct")]
     pub cg_cur_pct: Option<f64>,
+    #[serde(rename = "cgCurRawPct")]
+    pub cg_cur_raw_pct: Option<f64>,
     #[serde(rename = "cgCurRemPct")]
     pub cg_cur_rem_pct: Option<f64>,
     #[serde(rename = "cgCurExhausted")]
@@ -368,6 +374,8 @@ pub struct AgyCache {
     pub cg_cur_reset_ts: Option<f64>,
     #[serde(rename = "cgWkPct")]
     pub cg_wk_pct: Option<f64>,
+    #[serde(rename = "cgWkRawPct")]
+    pub cg_wk_raw_pct: Option<f64>,
     #[serde(rename = "cgWkRemPct")]
     pub cg_wk_rem_pct: Option<f64>,
     #[serde(rename = "cgWkExhausted")]

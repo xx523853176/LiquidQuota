@@ -30,7 +30,8 @@
     --tile-bg: rgba(255, 255, 255, 0.045);
     --tile-bd: rgba(255, 255, 255, 0.08);
   }
-  body.native-backdrop.native-light {
+  body.native-backdrop.native-light,
+  body:not(.native-backdrop).lg-light {
     color-scheme: light;
     --card-bg: rgba(255, 255, 255, 0.24);
     --card-bd: rgba(15, 23, 42, 0.09);
@@ -42,6 +43,24 @@
     --text-3: rgba(20, 24, 33, 0.72);
     --tshadow: none;
     --div: rgba(15, 23, 42, 0.12);
+  }
+  body:not(.native-backdrop).lg-light {
+    --card-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.42));
+    --card-bd: var(--lg-card-bd, rgba(15, 23, 42, 0.12));
+    --tile-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.34));
+    --tile-bd: var(--lg-card-bd, rgba(15, 23, 42, 0.11));
+    --tile-hv: var(--lg-card-hv, rgba(255, 255, 255, 0.62));
+    --text-1: rgba(15, 23, 42, 0.95);
+    --text-2: rgba(15, 23, 42, 0.74);
+    --text-3: rgba(15, 23, 42, 0.62);
+    font-weight: 500;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.lg-dragging *,
+  body.lg-dragging *::before,
+  body.lg-dragging *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 
   * {
@@ -60,7 +79,7 @@
     text-shadow: var(--tshadow);
     font-family: var(--pill-font);
     -webkit-font-smoothing: antialiased;
-    transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease;
+    transition: color 0.22s ease, background-color 0.22s ease, border-color 0.22s ease;
   }
 
   .shell {
@@ -81,145 +100,200 @@
     background: transparent;
     box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
   }
-  body.native-backdrop.native-light .close-btn {
+  body.native-backdrop.native-light .close-btn,
+  body:not(.native-backdrop).lg-light .close-btn {
     border-color: rgba(15, 23, 42, 0.14);
     background: rgba(15, 23, 42, 0.06);
     color: var(--text-2);
   }
-  body.native-backdrop.native-light .close-btn:hover {
+  body.native-backdrop.native-light .close-btn:hover,
+  body:not(.native-backdrop).lg-light .close-btn:hover {
     background: rgba(225, 29, 72, 0.14);
     border-color: rgba(225, 29, 72, 0.38);
     color: #BE123C;
   }
   body.native-backdrop.native-light .tab-bar,
-  body.native-backdrop.native-light .mat-seg {
-    background: rgba(15, 23, 42, 0.055);
-    border-color: rgba(15, 23, 42, 0.10);
+  body.native-backdrop.native-light .mat-seg,
+  body:not(.native-backdrop).lg-light .tab-bar,
+  body:not(.native-backdrop).lg-light .mat-seg {
+    background: rgba(15, 23, 42, 0.06);
+    border-color: rgba(15, 23, 42, 0.11);
   }
   body.native-backdrop.native-light .tab-btn,
-  body.native-backdrop.native-light .mat-btn {
+  body.native-backdrop.native-light .mat-btn,
+  body:not(.native-backdrop).lg-light .tab-btn,
+  body:not(.native-backdrop).lg-light .mat-btn {
     color: rgba(20, 24, 33, 0.68);
   }
   body.native-backdrop.native-light .tab-btn:hover,
-  body.native-backdrop.native-light .mat-btn:hover {
+  body.native-backdrop.native-light .mat-btn:hover,
+  body:not(.native-backdrop).lg-light .tab-btn:hover,
+  body:not(.native-backdrop).lg-light .mat-btn:hover {
     color: #141821;
     background: rgba(15, 23, 42, 0.06);
   }
-  body.native-backdrop.native-light .tab-btn.active {
+  body.native-backdrop.native-light .tab-btn.active,
+  body:not(.native-backdrop).lg-light .tab-btn.active {
     color: #141821;
     background: rgba(255, 255, 255, 0.85);
     border-color: rgba(15, 23, 42, 0.12);
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
   }
-  body.native-backdrop.native-light .mat-btn.active {
+  body.native-backdrop.native-light .mat-btn.active,
+  body:not(.native-backdrop).lg-light .mat-btn.active {
     color: #1D4ED8;
     background: rgba(59, 130, 246, 0.16);
     border-color: rgba(37, 99, 235, 0.36);
   }
-  body.native-backdrop.native-light .src-tile:hover {
+  body.native-backdrop.native-light .src-tile:hover,
+  body:not(.native-backdrop).lg-light .src-tile:hover {
     border-color: rgba(15, 23, 42, 0.18);
   }
-  body.native-backdrop.native-light .slider {
+  body.native-backdrop.native-light .slider,
+  body:not(.native-backdrop).lg-light .slider {
     background: rgba(15, 23, 42, 0.18);
     border-color: rgba(15, 23, 42, 0.18);
   }
-  body.native-backdrop.native-light .btn {
-    background: rgba(255, 255, 255, 0.34);
+  body.native-backdrop.native-light .btn,
+  body:not(.native-backdrop).lg-light .btn {
+    background: rgba(255, 255, 255, 0.42);
     border-color: rgba(15, 23, 42, 0.14);
     color: #141821;
+    text-shadow: none;
   }
-  body.native-backdrop.native-light .btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.56);
+  body.native-backdrop.native-light .btn:hover:not(:disabled),
+  body:not(.native-backdrop).lg-light .btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.68);
     border-color: rgba(15, 23, 42, 0.22);
   }
-  body.native-backdrop.native-light .btn.primary {
+  body.native-backdrop.native-light .btn.primary,
+  body:not(.native-backdrop).lg-light .btn.primary {
     color: #FFFFFF;
     border-color: #2563EB;
     background: #2563EB;
     text-shadow: none;
   }
-  body.native-backdrop.native-light .btn.primary:hover:not(:disabled) {
+  body.native-backdrop.native-light .btn.primary:hover:not(:disabled),
+  body:not(.native-backdrop).lg-light .btn.primary:hover:not(:disabled) {
     background: #1D4ED8;
     border-color: #1D4ED8;
   }
-  body.native-backdrop.native-light .select {
-    background: rgba(255, 255, 255, 0.34);
+  body.native-backdrop.native-light .select,
+  body:not(.native-backdrop).lg-light .select {
+    background: rgba(255, 255, 255, 0.42);
     border-color: rgba(15, 23, 42, 0.16);
     color: #141821;
   }
   body.native-backdrop.native-light .select:hover,
-  body.native-backdrop.native-light .select:focus {
-    background: rgba(255, 255, 255, 0.56);
+  body.native-backdrop.native-light .select:focus,
+  body:not(.native-backdrop).lg-light .select:hover,
+  body:not(.native-backdrop).lg-light .select:focus {
+    background: rgba(255, 255, 255, 0.68);
   }
-  body.native-backdrop.native-light .select option {
+  body.native-backdrop.native-light .select option,
+  body:not(.native-backdrop).lg-light .select option {
     background: #F8FAFC;
     color: #141821;
   }
-  body.native-backdrop.native-light .ch-badge.live {
+  body.native-backdrop.native-light .ch-badge.live,
+  body:not(.native-backdrop).lg-light .ch-badge.live {
     color: #047857;
     border-color: rgba(5, 150, 105, 0.35);
     background: rgba(16, 185, 129, 0.14);
+    box-shadow: none;
   }
-  body.native-backdrop.native-light .ch-badge.cached {
+  body.native-backdrop.native-light .ch-badge.cached,
+  body:not(.native-backdrop).lg-light .ch-badge.cached {
     color: #1D4ED8;
     border-color: rgba(37, 99, 235, 0.32);
     background: rgba(59, 130, 246, 0.14);
+    box-shadow: none;
   }
-  body.native-backdrop.native-light .ch-badge.warn {
+  body.native-backdrop.native-light .ch-badge.warn,
+  body:not(.native-backdrop).lg-light .ch-badge.warn {
     color: #B45309;
     border-color: rgba(217, 119, 6, 0.36);
     background: rgba(245, 158, 11, 0.16);
+    box-shadow: none;
   }
-  body.native-backdrop.native-light .ch-badge.active {
+  body.native-backdrop.native-light .ch-badge.active,
+  body:not(.native-backdrop).lg-light .ch-badge.active {
     color: #0369A1;
     border-color: rgba(2, 132, 199, 0.42);
     background: rgba(14, 165, 233, 0.18);
+    box-shadow: none;
   }
-  body.native-backdrop.native-light .pill-cap {
+  body.native-backdrop.native-light .pill-cap,
+  body:not(.native-backdrop).lg-light .pill-cap {
     background: rgba(15, 23, 42, 0.05);
     border-color: rgba(15, 23, 42, 0.12);
     color: var(--text-3);
   }
-  body.native-backdrop.native-light .pill-toggle input:checked + .pill-cap {
+  body.native-backdrop.native-light .pill-toggle input:checked + .pill-cap,
+  body:not(.native-backdrop).lg-light .pill-toggle input:checked + .pill-cap {
     background: rgba(59, 130, 246, 0.16);
     border-color: rgba(37, 99, 235, 0.42);
     color: #1D4ED8;
   }
-  body.native-backdrop.native-light .hk-btn.recording {
+  body.native-backdrop.native-light .hk-btn.recording,
+  body:not(.native-backdrop).lg-light .hk-btn.recording {
     background: rgba(14, 165, 233, 0.16);
     border-color: rgba(2, 132, 199, 0.55);
     color: #0369A1;
   }
-  body.native-backdrop.native-light .shot-note {
+  body.native-backdrop.native-light .shot-note,
+  body:not(.native-backdrop).lg-light .shot-note {
     color: rgba(20, 24, 33, 0.68);
   }
-  body.native-backdrop.native-light .status-msg.info { color: #1D4ED8; }
-  body.native-backdrop.native-light .status-msg.ok { color: #047857; }
-  body.native-backdrop.native-light .status-msg.err { color: #BE123C; }
-  body.native-backdrop.native-light .tab-body::-webkit-scrollbar-thumb {
+  body.native-backdrop.native-light .status-msg.info,
+  body:not(.native-backdrop).lg-light .status-msg.info { color: #1D4ED8; }
+  body.native-backdrop.native-light .status-msg.ok,
+  body:not(.native-backdrop).lg-light .status-msg.ok { color: #047857; }
+  body.native-backdrop.native-light .status-msg.err,
+  body:not(.native-backdrop).lg-light .status-msg.err { color: #BE123C; }
+  body.native-backdrop.native-light .tab-body::-webkit-scrollbar-thumb,
+  body:not(.native-backdrop).lg-light .tab-body::-webkit-scrollbar-thumb {
     background: rgba(15, 23, 42, 0.18);
   }
   body:not(.native-backdrop) {
-    --card-bg: rgba(10, 16, 28, 0.28);
-    --card-bd: rgba(255, 255, 255, 0.14);
-    --tile-bg: rgba(10, 16, 28, 0.24);
-    --tile-bd: rgba(255, 255, 255, 0.14);
+    --card-bg: var(--lg-card-bg, rgba(10, 16, 28, 0.28));
+    --card-bd: var(--lg-card-bd, rgba(255, 255, 255, 0.14));
+    --tile-bg: var(--lg-card-bg, rgba(10, 16, 28, 0.24));
+    --tile-bd: var(--lg-card-bd, rgba(255, 255, 255, 0.14));
+    --tile-hv: var(--lg-card-hv, rgba(10, 16, 28, 0.40));
   }
-  body:not(.native-backdrop) .tab-bar,
-  body:not(.native-backdrop) .mat-seg {
+  body:not(.native-backdrop) .card {
+    box-shadow: var(--lg-card-top-spec, none);
+    backdrop-filter: var(--lg-card-blur, none);
+  }
+  body:not(.native-backdrop):not(.lg-light) .tab-bar,
+  body:not(.native-backdrop):not(.lg-light) .mat-seg {
     background: rgba(0, 0, 0, 0.20);
     border-color: rgba(255, 255, 255, 0.12);
   }
-  body:not(.native-backdrop) .slider {
+  body:not(.native-backdrop):not(.lg-light) .slider {
     background: rgba(0, 0, 0, 0.28);
     border-color: rgba(255, 255, 255, 0.18);
   }
-  body:not(.native-backdrop) .pill-cap {
+  body:not(.native-backdrop):not(.lg-light) .pill-cap {
     background: rgba(0, 0, 0, 0.20);
     border-color: rgba(255, 255, 255, 0.14);
   }
-  body:not(.native-backdrop) .ch-badge {
+  body:not(.native-backdrop):not(.lg-light) .ch-badge {
     box-shadow: inset 0 0 0 999px rgba(0, 0, 0, 0.14);
+  }
+  body:not(.native-backdrop).lg-light .dbg-banner {
+    background: rgba(37, 99, 235, 0.10);
+    border-color: rgba(37, 99, 235, 0.28);
+  }
+  body:not(.native-backdrop).lg-light .dbg-banner.active {
+    background: rgba(217, 119, 6, 0.14);
+    border-color: rgba(217, 119, 6, 0.38);
+  }
+  body:not(.native-backdrop).lg-light .dbg-slot-load.saved {
+    background: rgba(37, 99, 235, 0.12);
+    border-color: rgba(37, 99, 235, 0.36);
+    color: #1D4ED8;
   }
 
   .bg-canvas {
@@ -369,7 +443,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease;
+    transition: color 0.22s ease, background-color 0.22s ease, border-color 0.22s ease;
   }
 
   .card-title {
@@ -903,6 +977,163 @@
     padding: 0 6px;
     font-size: 10.2px;
   }
+  .dbg-tool-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .dbg-tool-hint {
+    font-size: 10.2px;
+    color: var(--text-3);
+    line-height: 1.35;
+  }
+  .dbg-work-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 5px;
+  }
+  .dbg-work-btn {
+    height: 25px;
+    padding: 0 4px;
+    font-size: 10px;
+  }
+  .dbg-work-btn.active,
+  .btn.dbg-preview-active {
+    background: rgba(91, 155, 255, 0.24);
+    border-color: rgba(147, 197, 253, 0.56);
+    color: var(--text-1);
+  }
+  body.native-backdrop.native-light .dbg-work-btn.active,
+  body.native-backdrop.native-light .btn.dbg-preview-active,
+  body:not(.native-backdrop).lg-light .dbg-work-btn.active,
+  body:not(.native-backdrop).lg-light .btn.dbg-preview-active {
+    background: rgba(37, 99, 235, 0.14);
+    border-color: rgba(37, 99, 235, 0.42);
+    color: #1D4ED8;
+  }
+  .dbg-glass-details {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .dbg-glass-summary {
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .dbg-glass-summary::-webkit-details-marker {
+    display: none;
+  }
+  .dbg-glass-summary::after {
+    content: "▾";
+    font-size: 10px;
+    color: var(--text-3);
+    transition: transform 0.16s ease;
+  }
+  .dbg-glass-details:not([open]) .dbg-glass-summary::after {
+    transform: rotate(-90deg);
+  }
+  .dbg-glass-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 6px;
+  }
+  .dbg-slider-row.dbg-glass-row {
+    grid-template-columns: 74px 1fr 60px;
+  }
+  .dbg-glass-subhead {
+    font-size: 9.8px;
+    font-weight: 600;
+    color: var(--text-3);
+    margin-top: 4px;
+    padding-top: 5px;
+    border-top: 1px dashed var(--div);
+  }
+  .dbg-glass-slots {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 5px;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--div);
+  }
+  .dbg-slot-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .dbg-slot-load {
+    flex: 1 1 auto;
+    height: 23px;
+    padding: 0 5px;
+    font-size: 9.8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+  .dbg-slot-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: rgba(156, 163, 175, 0.35);
+    flex-shrink: 0;
+  }
+  .dbg-slot-load.saved {
+    border-color: rgba(91, 155, 255, 0.48);
+    background: rgba(91, 155, 255, 0.14);
+  }
+  .dbg-slot-load.saved .dbg-slot-dot {
+    background: #60A5FA;
+    box-shadow: 0 0 5px rgba(96, 165, 250, 0.85);
+  }
+  .dbg-slot-save {
+    height: 23px;
+    padding: 0 6px;
+    font-size: 9.6px;
+    flex-shrink: 0;
+  }
+  .dbg-glass-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .dbg-fg-seg {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+  }
+  .dbg-profile-seg {
+    grid-template-columns: repeat(2, 1fr);
+    margin-bottom: 2px;
+  }
+  .dbg-fg-btn {
+    height: 23px;
+    padding: 0 4px;
+    font-size: 9.8px;
+  }
+  .dbg-fg-btn.active {
+    background: rgba(91, 155, 255, 0.24);
+    border-color: rgba(147, 197, 253, 0.56);
+    color: var(--text-1);
+  }
+  body.native-backdrop.native-light .dbg-fg-btn.active,
+  body:not(.native-backdrop).lg-light .dbg-fg-btn.active {
+    background: rgba(37, 99, 235, 0.14);
+    border-color: rgba(37, 99, 235, 0.42);
+    color: #1D4ED8;
+  }
+  .dbg-glass-actions .btn {
+    height: 24px;
+    padding: 0 10px;
+    font-size: 10.2px;
+  }
 </style>
 </head>
 <body>
@@ -1068,16 +1299,12 @@
             <span class="field-label">自动刷新间隔</span>
             <select class="select" id="selRefreshSec">
               <option value="-1">智能自适应（推荐）</option>
-              <option value="15">15 秒</option>
-              <option value="30">30 秒</option>
               <option value="60">1 分钟</option>
-              <option value="180">3 分钟</option>
               <option value="300">5 分钟</option>
-              <option value="600">10 分钟</option>
               <option value="1200">20 分钟</option>
-              <option value="0">关闭（仅手动）</option>
+              <option value="0">仅手动</option>
             </select>
-            <span class="field-hint">智能自适应：配额变动时 30s 跟进，在席平稳 90s，离席 5 分钟后降为 300s，归来或重置归零自动补刷</span>
+            <span class="field-hint" id="refreshHint">本机对话落盘 2.5s 定向同步反重力；在席活跃 45s、平稳 2 分钟，离席 5 分钟后降为 10 分钟（全带随机抖动，归来或重置归零自动补刷）</span>
           </div>
         </div>
       </section>
@@ -1129,14 +1356,136 @@
     <div class="tab-panel tab-pane" id="tab-debug" data-pane="debug">
       <div class="dbg-banner" id="dbgBanner">
         <span class="dbg-banner-txt" id="dbgBannerTxt">模拟状态：未启用（当前展示真实数据）</span>
-        <button type="button" class="btn primary dbg-reset-btn" id="btnDbgReset">重置回真实数据</button>
+        <button type="button" class="btn primary dbg-reset-btn" id="btnDbgReset">重置并恢复真实数据</button>
       </div>
+
+      <section class="card">
+        <div class="card-title">多形态预览与工作态模拟</div>
+        <div class="dbg-tool-row">
+          <span class="dbg-tool-hint">同时展示主卡、侧栏与顶栏灵动岛</span>
+          <button type="button" class="btn dbg-preset-btn" id="btnDbgPreviewAll" style="width:auto;padding:0 10px;">开启三形态同屏预览</button>
+        </div>
+        <div class="dbg-work-grid" style="margin-top:6px;">
+          <button type="button" class="btn dbg-work-btn" data-work-mode="running">工作中</button>
+          <button type="button" class="btn dbg-work-btn" data-work-mode="waiting_approval">等待审批</button>
+          <button type="button" class="btn dbg-work-btn" data-work-mode="stalled">响应卡顿</button>
+          <button type="button" class="btn dbg-work-btn" data-work-mode="just_done">已完成</button>
+          <button type="button" class="btn dbg-work-btn active" data-work-mode="clear">恢复真实</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <details class="dbg-glass-details" open>
+          <summary class="card-title dbg-glass-summary">液态玻璃实时光学调参</summary>
+          <div class="dbg-glass-list">
+            <div class="dbg-fg-seg dbg-profile-seg" id="dbgGlassProfileSeg">
+              <button type="button" class="btn dbg-fg-btn active" data-glass-profile="dark">深色参数</button>
+              <button type="button" class="btn dbg-fg-btn" data-glass-profile="light">浅色参数</button>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>边缘折射</span>
+              <input type="range" id="dbg_glass_refract" min="0" max="80" step="1" value="15" />
+              <span class="dbg-val" id="dbg_glass_refract_v">15.0</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>玻璃厚度感</span>
+              <input type="range" id="dbg_glass_thick" min="0.20" max="6.00" step="0.05" value="6.00" />
+              <span class="dbg-val" id="dbg_glass_thick_v">6.00</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>背景模糊倍率</span>
+              <input type="range" id="dbg_glass_blur" min="0" max="4.0" step="0.05" value="1.45" />
+              <span class="dbg-val" id="dbg_glass_blur_v">1.45</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>背景饱和度</span>
+              <input type="range" id="dbg_glass_sat" min="0.50" max="2.50" step="0.02" value="1.14" />
+              <span class="dbg-val" id="dbg_glass_sat_v">114%</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>边缘色散</span>
+              <input type="range" id="dbg_glass_disp" min="0" max="12.0" step="0.1" value="1.2" />
+              <span class="dbg-val" id="dbg_glass_disp_v">1.20</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>亮底压暗上限</span>
+              <input type="range" id="dbg_glass_tintmax" min="0.00" max="0.80" step="0.01" value="0.08" />
+              <span class="dbg-val" id="dbg_glass_tintmax_v">0.08</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>弹性微牵引</span>
+              <input type="range" id="dbg_glass_elastic" min="0" max="0.40" step="0.01" value="0.00" />
+              <span class="dbg-val" id="dbg_glass_elastic_v">0.00</span>
+            </div>
+
+            <div class="dbg-glass-subhead">内部块与文字（液态玻璃专属）</div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>块底色倾向</span>
+              <input type="range" id="dbg_glass_cardtint" min="-0.60" max="0.60" step="0.01" value="-0.22" />
+              <span class="dbg-val" id="dbg_glass_cardtint_v">暗托 22%</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>块水晶受光边</span>
+              <input type="range" id="dbg_glass_cardspec" min="0.00" max="0.80" step="0.01" value="0.34" />
+              <span class="dbg-val" id="dbg_glass_cardspec_v">0.34</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>亮底雾面白度</span>
+              <input type="range" id="dbg_glass_lightfrost" min="0.00" max="1.00" step="0.01" value="0.50" />
+              <span class="dbg-val" id="dbg_glass_lightfrost_v">0.50</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>边缘镜面高光</span>
+              <input type="range" id="dbg_glass_edgespec" min="0.00" max="2.50" step="0.05" value="1.00" />
+              <span class="dbg-val" id="dbg_glass_edgespec_v">1.00</span>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>内部块柔焦</span>
+              <input type="range" id="dbg_glass_cardblur" min="0" max="24" step="1" value="8" />
+              <span class="dbg-val" id="dbg_glass_cardblur_v">8px</span>
+            </div>
+
+            <div class="dbg-glass-subhead">自动明暗翻转（macOS 27 液态玻璃）</div>
+            <div class="dbg-fg-seg" id="dbgGlassFgSeg">
+              <button type="button" class="btn dbg-fg-btn active" data-glass-fg="auto">自动</button>
+              <button type="button" class="btn dbg-fg-btn" data-glass-fg="dark">锁深底白字</button>
+              <button type="button" class="btn dbg-fg-btn" data-glass-fg="light">锁亮底深字</button>
+            </div>
+            <div class="dbg-slider-row dbg-glass-row">
+              <span>亮底翻转阈值</span>
+              <input type="range" id="dbg_glass_lumathr" min="0.35" max="0.80" step="0.01" value="0.55" />
+              <span class="dbg-val" id="dbg_glass_lumathr_v">0.55</span>
+            </div>
+          </div>
+
+          <div class="dbg-glass-slots">
+            <div class="dbg-slot-group">
+              <button type="button" class="btn dbg-slot-load" data-glass-slot="1" data-act="load"><span class="dbg-slot-dot"></span>档位 1</button>
+              <button type="button" class="btn dbg-slot-save" data-glass-slot="1" data-act="save">存</button>
+            </div>
+            <div class="dbg-slot-group">
+              <button type="button" class="btn dbg-slot-load" data-glass-slot="2" data-act="load"><span class="dbg-slot-dot"></span>档位 2</button>
+              <button type="button" class="btn dbg-slot-save" data-glass-slot="2" data-act="save">存</button>
+            </div>
+            <div class="dbg-slot-group">
+              <button type="button" class="btn dbg-slot-load" data-glass-slot="3" data-act="load"><span class="dbg-slot-dot"></span>档位 3</button>
+              <button type="button" class="btn dbg-slot-save" data-glass-slot="3" data-act="save">存</button>
+            </div>
+          </div>
+
+          <div class="dbg-glass-actions">
+            <button type="button" class="btn" id="btnDbgGlassCopy">复制 JSON</button>
+            <button type="button" class="btn" id="btnDbgGlassResetMode">重置当前</button>
+            <button type="button" class="btn" id="btnDbgGlassReset">恢复默认</button>
+          </div>
+        </details>
+      </section>
 
       <section class="card">
         <div class="card-title">一键场景预设</div>
         <div class="dbg-presets">
           <button type="button" class="btn dbg-preset-btn" data-preset="normal">正常充裕</button>
-          <button type="button" class="btn dbg-preset-btn" data-preset="warn72">注意 (72%)</button>
+          <button type="button" class="btn dbg-preset-btn" data-preset="warn72">预警 (84%)</button>
           <button type="button" class="btn dbg-preset-btn" data-preset="crit91">告急 (91%)</button>
           <button type="button" class="btn dbg-preset-btn" data-preset="exhausted">已耗尽 (100%)</button>
           <button type="button" class="btn dbg-preset-btn" data-preset="surge_eta">突增 +8.5% &amp; ETA</button>
@@ -1426,6 +1775,38 @@ function applyMaterialUI(mat) {
   applyColorSchemeUI(currentConfig.color_scheme, m);
 }
 
+const REFRESH_HINTS = {
+  "-1": "本机对话落盘 2.5s 定向同步反重力；在席活跃 45s、平稳 2 分钟，离席 5 分钟后降为 10 分钟（全带随机抖动，归来或重置归零自动补刷）",
+  "60": "每 1 分钟自动刷新全部已启用来源（自带约 ±6 秒随机抖动，避免机械规律请求）",
+  "300": "每 5 分钟自动刷新全部已启用来源（自带约 ±20 秒随机抖动，兼顾时效与稳健）",
+  "1200": "每 20 分钟低频刷新全部已启用来源（自带约 ±60 秒随机抖动，极致省流）",
+  "0": "关闭自动网络刷新，仅在点击「立即刷新」时拉取；本机 Token 洞察仍实时记录",
+};
+
+function normalizeRefreshSecOption(raw) {
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v < 0) return -1;
+  if (v === 0) return 0;
+  const choices = [60, 300, 1200];
+  let best = choices[0];
+  let bestDiff = Math.abs(v - best);
+  for (const c of choices) {
+    const d = Math.abs(v - c);
+    if (d < bestDiff) {
+      bestDiff = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+function updateRefreshHint(secVal) {
+  const hintEl = document.getElementById("refreshHint");
+  if (!hintEl) return;
+  const key = String(normalizeRefreshSecOption(secVal));
+  hintEl.textContent = REFRESH_HINTS[key] || REFRESH_HINTS["-1"];
+}
+
 function syncConfigControls(cfg) {
   if (!cfg) return;
   currentConfig = { ...currentConfig, ...cfg };
@@ -1433,7 +1814,9 @@ function syncConfigControls(cfg) {
   document.getElementById("swAgGem").checked = Boolean(currentConfig.show_ag_gemini);
   document.getElementById("swAgCg").checked = Boolean(currentConfig.show_ag_cg);
   document.getElementById("swStudio").checked = Boolean(currentConfig.show_studio);
-  document.getElementById("selRefreshSec").value = String(currentConfig.refresh_seconds ?? -1);
+  const normRefresh = normalizeRefreshSecOption(currentConfig.refresh_seconds ?? -1);
+  document.getElementById("selRefreshSec").value = String(normRefresh);
+  updateRefreshHint(normRefresh);
 
   document.getElementById("swAlwaysOnTop").checked = Boolean(currentConfig.always_on_top);
   document.getElementById("swAutoStart").checked = Boolean(currentConfig.auto_start);
@@ -1472,7 +1855,9 @@ document.getElementById("swStudio").addEventListener("change", (e) => persistCon
 
 // 绑定周期下拉框
 document.getElementById("selRefreshSec").addEventListener("change", (e) => {
-  persistConfigPatch({ refresh_seconds: Number(e.target.value) });
+  const val = Number(e.target.value);
+  updateRefreshHint(val);
+  persistConfigPatch({ refresh_seconds: val });
 });
 
 // 绑定桌面与提醒开关
@@ -1676,6 +2061,13 @@ if (window.__TAURI__) {
       setStatusMsg("正在自动定标并同步所有已启用来源...", "info");
     } else if (!loginState) {
       setStatusMsg("正在后台同步用量数据...", "info");
+    }
+  });
+
+  listen("calibrate-progress", (e) => {
+    const msg = typeof e.payload === "string" ? e.payload.trim() : "";
+    if (msg && (isSyncing || loginState === "calibrating")) {
+      setStatusMsg(msg, "info");
     }
   });
 
@@ -1931,16 +2323,416 @@ async function emitDbgMock(snapshot, label = "自定义微调") {
   }
 }
 
+let dbgPreviewAllOn = false;
+let dbgWorkMode = "clear";
+
+function syncDbgPreviewBtn() {
+  const btn = document.getElementById("btnDbgPreviewAll");
+  if (!btn) return;
+  btn.textContent = dbgPreviewAllOn ? "关闭同屏预览" : "开启三形态同屏预览";
+  btn.classList.toggle("dbg-preview-active", dbgPreviewAllOn);
+}
+
+function syncDbgWorkBtns() {
+  document.querySelectorAll(".dbg-work-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.workMode === dbgWorkMode);
+  });
+}
+
+document.getElementById("btnDbgPreviewAll")?.addEventListener("click", async () => {
+  if (!window.__TAURI__) return;
+  try {
+    const res = await invoke("toggle_debug_preview_all", { enable: !dbgPreviewAllOn });
+    dbgPreviewAllOn = Boolean(res);
+    syncDbgPreviewBtn();
+  } catch (err) {
+    setStatusMsg(typeof err === "string" ? err : "切换三形态同屏预览失败", "err");
+  }
+});
+
+document.querySelectorAll(".dbg-work-btn").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    if (!window.__TAURI__) return;
+    const mode = btn.dataset.workMode || "clear";
+    try {
+      await invoke("apply_debug_work_state", { mode });
+      dbgWorkMode = mode;
+      syncDbgWorkBtns();
+    } catch (err) {
+      setStatusMsg(typeof err === "string" ? err : "应用工作态模拟失败", "err");
+    }
+  });
+});
+
 document.getElementById("btnDbgReset")?.addEventListener("click", async () => {
   if (!window.__TAURI__) return;
   try {
+    dbgPreviewAllOn = false;
+    dbgWorkMode = "clear";
+    syncDbgPreviewBtn();
+    syncDbgWorkBtns();
+    resetAllGlassProfiles(false);
     const realSnap = await invoke("clear_debug_mock");
     updateDbgBanner(false);
-    if (realSnap) applySnapshotMessage(realSnap, "已恢复真实数据");
+    if (realSnap) applySnapshotMessage(realSnap, "已恢复真实数据与工作态");
   } catch (err) {
     setStatusMsg(typeof err === "string" ? err : "重置真实数据失败", "err");
   }
 });
+
+const GLASS_BASE_DEFAULTS = {
+  refractPx: 15,
+  thickness: 6,
+  blurScale: 1.45,
+  saturation: 1.14,
+  dispPx: 1.2,
+  tintMax: 0.08,
+  elasticity: 0,
+  cardTint: -0.22,
+  cardSpec: 0.34,
+  lightFrost: 0.5,
+  edgeSpec: 1,
+  cardBlur: 8,
+  autoAdaptFg: "auto",
+  lumaThreshold: 0.55,
+};
+const GLASS_DEFAULTS = {
+  dark: { ...GLASS_BASE_DEFAULTS },
+  light: {
+    ...GLASS_BASE_DEFAULTS,
+    blurScale: 1.6,
+  },
+};
+const GLASS_SLOTS_KEY = "gq_glass_lab_slots_v1";
+let dbgGlassFgMode = "auto";
+let dbgGlassEditMode = document.body?.classList?.contains("lg-light") ? "light" : "dark";
+let dbgGlassProfileManual = false;
+let dbgGlassState = {
+  dark: { ...GLASS_DEFAULTS.dark },
+  light: { ...GLASS_DEFAULTS.light },
+};
+
+function normalizeGlassProfile(src, base = GLASS_BASE_DEFAULTS) {
+  const valAny = (k, def) => (Number.isFinite(Number(src?.[k])) ? Number(src[k]) : def);
+  const valNonNeg = (k, def) => (Number.isFinite(Number(src?.[k])) && Number(src[k]) >= 0 ? Number(src[k]) : def);
+  const rawFg = String(src?.autoAdaptFg || base.autoAdaptFg);
+  return {
+    refractPx: valNonNeg("refractPx", base.refractPx),
+    thickness: valNonNeg("thickness", base.thickness),
+    blurScale: valNonNeg("blurScale", base.blurScale),
+    saturation: valNonNeg("saturation", base.saturation),
+    dispPx: valNonNeg("dispPx", base.dispPx),
+    tintMax: valNonNeg("tintMax", base.tintMax),
+    elasticity: valNonNeg("elasticity", base.elasticity),
+    cardTint: valAny("cardTint", base.cardTint),
+    cardSpec: valNonNeg("cardSpec", base.cardSpec),
+    lightFrost: valNonNeg("lightFrost", base.lightFrost),
+    edgeSpec: valNonNeg("edgeSpec", base.edgeSpec),
+    cardBlur: valNonNeg("cardBlur", base.cardBlur),
+    autoAdaptFg: (rawFg === "dark" || rawFg === "light") ? rawFg : "auto",
+    lumaThreshold: valNonNeg("lumaThreshold", base.lumaThreshold),
+  };
+}
+
+function loadGlassSlots() {
+  try {
+    const raw = localStorage.getItem(GLASS_SLOTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return (parsed && typeof parsed === "object") ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveGlassSlots(slots) {
+  try {
+    localStorage.setItem(GLASS_SLOTS_KEY, JSON.stringify(slots));
+  } catch (_) {}
+}
+
+function syncGlassSlotButtons() {
+  const slots = loadGlassSlots();
+  document.querySelectorAll(".dbg-slot-load[data-glass-slot]").forEach((btn) => {
+    const id = btn.dataset.glassSlot;
+    btn.classList.toggle("saved", Boolean(slots[id]));
+  });
+}
+
+function syncGlassProfileButtons() {
+  document.querySelectorAll("#dbgGlassProfileSeg [data-glass-profile]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.glassProfile === dbgGlassEditMode);
+  });
+}
+
+function syncGlassFgButtons() {
+  document.querySelectorAll("#dbgGlassFgSeg [data-glass-fg]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.glassFg === dbgGlassFgMode);
+  });
+}
+
+function formatCardTintLabel(ct) {
+  if (Math.abs(ct) < 0.01) return "全透 0%";
+  if (ct < 0) return `暗托 ${Math.round(-ct * 100)}%`;
+  return `白光 +${Math.round(ct * 100)}%`;
+}
+
+function readGlassSliders() {
+  const num = (id, def) => {
+    const v = Number(document.getElementById(id)?.value);
+    return Number.isFinite(v) ? v : def;
+  };
+  const base = GLASS_DEFAULTS[dbgGlassEditMode] || GLASS_BASE_DEFAULTS;
+  return {
+    refractPx: num("dbg_glass_refract", base.refractPx),
+    thickness: num("dbg_glass_thick", base.thickness),
+    blurScale: num("dbg_glass_blur", base.blurScale),
+    saturation: num("dbg_glass_sat", base.saturation),
+    dispPx: num("dbg_glass_disp", base.dispPx),
+    tintMax: num("dbg_glass_tintmax", base.tintMax),
+    elasticity: num("dbg_glass_elastic", base.elasticity),
+    cardTint: num("dbg_glass_cardtint", base.cardTint),
+    cardSpec: num("dbg_glass_cardspec", base.cardSpec),
+    lightFrost: num("dbg_glass_lightfrost", base.lightFrost),
+    edgeSpec: num("dbg_glass_edgespec", base.edgeSpec),
+    cardBlur: num("dbg_glass_cardblur", base.cardBlur),
+    autoAdaptFg: dbgGlassFgMode,
+    lumaThreshold: num("dbg_glass_lumathr", base.lumaThreshold),
+  };
+}
+
+function writeGlassSliders(v = GLASS_DEFAULTS[dbgGlassEditMode]) {
+  const norm = normalizeGlassProfile(v, GLASS_DEFAULTS[dbgGlassEditMode] || GLASS_BASE_DEFAULTS);
+  dbgGlassFgMode = norm.autoAdaptFg;
+  syncGlassFgButtons();
+  syncGlassProfileButtons();
+
+  const set = (id, vId, rawVal, txt) => {
+    const el = document.getElementById(id);
+    const vEl = document.getElementById(vId);
+    if (el) el.value = String(rawVal);
+    if (vEl) vEl.textContent = txt;
+  };
+  set("dbg_glass_refract", "dbg_glass_refract_v", norm.refractPx, norm.refractPx.toFixed(1));
+  set("dbg_glass_thick", "dbg_glass_thick_v", norm.thickness, norm.thickness.toFixed(2));
+  set("dbg_glass_blur", "dbg_glass_blur_v", norm.blurScale, norm.blurScale.toFixed(2));
+  set("dbg_glass_sat", "dbg_glass_sat_v", norm.saturation, `${Math.round(norm.saturation * 100)}%`);
+  set("dbg_glass_disp", "dbg_glass_disp_v", norm.dispPx, norm.dispPx.toFixed(2));
+  set("dbg_glass_tintmax", "dbg_glass_tintmax_v", norm.tintMax, norm.tintMax.toFixed(2));
+  set("dbg_glass_elastic", "dbg_glass_elastic_v", norm.elasticity, norm.elasticity.toFixed(2));
+  set("dbg_glass_cardtint", "dbg_glass_cardtint_v", norm.cardTint, formatCardTintLabel(norm.cardTint));
+  set("dbg_glass_cardspec", "dbg_glass_cardspec_v", norm.cardSpec, norm.cardSpec.toFixed(2));
+  set("dbg_glass_lightfrost", "dbg_glass_lightfrost_v", norm.lightFrost, norm.lightFrost.toFixed(2));
+  set("dbg_glass_edgespec", "dbg_glass_edgespec_v", norm.edgeSpec, norm.edgeSpec.toFixed(2));
+  set("dbg_glass_cardblur", "dbg_glass_cardblur_v", norm.cardBlur, `${norm.cardBlur.toFixed(1).replace(/\.0$/, "")}px`);
+  set("dbg_glass_lumathr", "dbg_glass_lumathr_v", norm.lumaThreshold, norm.lumaThreshold.toFixed(2));
+}
+
+function buildDualGlassPayload() {
+  return {
+    dark: { ...dbgGlassState.dark },
+    light: { ...dbgGlassState.light },
+    activeEditMode: dbgGlassEditMode,
+  };
+}
+
+function applyDualGlassState(raw, fallbackMode = dbgGlassEditMode) {
+  if (!raw || typeof raw !== "object") {
+    dbgGlassState = {
+      dark: { ...GLASS_DEFAULTS.dark },
+      light: { ...GLASS_DEFAULTS.light },
+    };
+  } else if ("dark" in raw || "light" in raw) {
+    dbgGlassState = {
+      dark: normalizeGlassProfile(raw.dark || GLASS_DEFAULTS.dark, GLASS_DEFAULTS.dark),
+      light: normalizeGlassProfile(raw.light || GLASS_DEFAULTS.light, GLASS_DEFAULTS.light),
+    };
+  } else {
+    const migrated = normalizeGlassProfile(raw, GLASS_DEFAULTS[fallbackMode] || GLASS_BASE_DEFAULTS);
+    dbgGlassState = {
+      dark: { ...migrated },
+      light: { ...migrated },
+    };
+  }
+  writeGlassSliders(dbgGlassState[dbgGlassEditMode]);
+}
+
+function resetAllGlassProfiles(broadcast = true) {
+  if (glassTuningTimer) {
+    clearTimeout(glassTuningTimer);
+    glassTuningTimer = 0;
+  }
+  dbgGlassProfileManual = false;
+  dbgGlassEditMode = document.body?.classList?.contains("lg-light") ? "light" : "dark";
+  dbgGlassState = {
+    dark: { ...GLASS_DEFAULTS.dark },
+    light: { ...GLASS_DEFAULTS.light },
+  };
+  writeGlassSliders(dbgGlassState[dbgGlassEditMode]);
+  if (broadcast && window.__TAURI__) {
+    invoke("apply_debug_glass_tuning", { tuning: null })?.catch(() => {});
+  }
+}
+
+let glassTuningTimer = 0;
+let glassLastSentTs = 0;
+function emitGlassTuningThrottled(tuning) {
+  if (!window.__TAURI__) return;
+  const send = () => {
+    glassLastSentTs = Date.now();
+    invoke("apply_debug_glass_tuning", { tuning })?.catch(() => {});
+  };
+  const elapsed = Date.now() - glassLastSentTs;
+  if (glassTuningTimer) {
+    clearTimeout(glassTuningTimer);
+    glassTuningTimer = 0;
+  }
+  if (elapsed >= 30) {
+    send();
+  } else {
+    glassTuningTimer = setTimeout(() => {
+      glassTuningTimer = 0;
+      send();
+    }, 30 - elapsed);
+  }
+}
+
+for (const gid of [
+  "dbg_glass_refract",
+  "dbg_glass_thick",
+  "dbg_glass_blur",
+  "dbg_glass_sat",
+  "dbg_glass_disp",
+  "dbg_glass_tintmax",
+  "dbg_glass_elastic",
+  "dbg_glass_cardtint",
+  "dbg_glass_cardspec",
+  "dbg_glass_lightfrost",
+  "dbg_glass_edgespec",
+  "dbg_glass_cardblur",
+  "dbg_glass_lumathr",
+]) {
+  document.getElementById(gid)?.addEventListener("input", () => {
+    const vals = readGlassSliders();
+    dbgGlassState[dbgGlassEditMode] = vals;
+    if (gid === "dbg_glass_lumathr") {
+      dbgGlassState.dark.lumaThreshold = vals.lumaThreshold;
+      dbgGlassState.light.lumaThreshold = vals.lumaThreshold;
+    }
+    writeGlassSliders(vals);
+    emitGlassTuningThrottled(buildDualGlassPayload());
+  });
+}
+
+document.querySelectorAll("#dbgGlassProfileSeg [data-glass-profile]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const nextMode = btn.dataset.glassProfile === "light" ? "light" : "dark";
+    dbgGlassProfileManual = true;
+    dbgGlassEditMode = nextMode;
+    writeGlassSliders(dbgGlassState[dbgGlassEditMode]);
+  });
+});
+
+window.addEventListener("lg-theme-changed", (e) => {
+  if (dbgGlassProfileManual) return;
+  const nextMode = e?.detail?.lgLight ? "light" : "dark";
+  if (nextMode !== dbgGlassEditMode) {
+    dbgGlassEditMode = nextMode;
+    writeGlassSliders(dbgGlassState[dbgGlassEditMode]);
+  }
+});
+
+document.querySelectorAll("#dbgGlassFgSeg [data-glass-fg]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const m = btn.dataset.glassFg;
+    dbgGlassFgMode = (m === "dark" || m === "light") ? m : "auto";
+    dbgGlassState.dark.autoAdaptFg = dbgGlassFgMode;
+    dbgGlassState.light.autoAdaptFg = dbgGlassFgMode;
+    syncGlassFgButtons();
+    emitGlassTuningThrottled(buildDualGlassPayload());
+  });
+});
+
+document.querySelectorAll("[data-glass-slot][data-act]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const slotId = btn.dataset.glassSlot;
+    const act = btn.dataset.act;
+    if (!slotId) return;
+    if (act === "save") {
+      dbgGlassState[dbgGlassEditMode] = readGlassSliders();
+      const slots = loadGlassSlots();
+      slots[slotId] = {
+        dark: { ...dbgGlassState.dark },
+        light: { ...dbgGlassState.light },
+      };
+      saveGlassSlots(slots);
+      syncGlassSlotButtons();
+      setStatusMsg(`已将深/浅双套光学参数存入档位 ${slotId}`);
+    } else if (act === "load") {
+      const slots = loadGlassSlots();
+      const saved = slots[slotId];
+      if (!saved) {
+        setStatusMsg(`档位 ${slotId} 尚无存档`, "err");
+        return;
+      }
+      applyDualGlassState(saved);
+      if (window.__TAURI__) {
+        invoke("apply_debug_glass_tuning", { tuning: buildDualGlassPayload() })?.catch(() => {});
+      }
+      setStatusMsg(`已加载档位 ${slotId}（兼容深/浅双套）`);
+    }
+  });
+});
+
+document.getElementById("btnDbgGlassResetMode")?.addEventListener("click", () => {
+  if (glassTuningTimer) {
+    clearTimeout(glassTuningTimer);
+    glassTuningTimer = 0;
+  }
+  dbgGlassState[dbgGlassEditMode] = { ...GLASS_DEFAULTS[dbgGlassEditMode] };
+  writeGlassSliders(dbgGlassState[dbgGlassEditMode]);
+  if (window.__TAURI__) {
+    invoke("apply_debug_glass_tuning", { tuning: buildDualGlassPayload() })?.catch(() => {});
+  }
+  setStatusMsg(`已重置${dbgGlassEditMode === "light" ? "浅色" : "深色"}参数为默认`);
+});
+
+document.getElementById("btnDbgGlassReset")?.addEventListener("click", () => {
+  resetAllGlassProfiles(true);
+  setStatusMsg("已恢复深/浅双套默认光学参数");
+});
+
+document.getElementById("btnDbgGlassCopy")?.addEventListener("click", async () => {
+  dbgGlassState[dbgGlassEditMode] = readGlassSliders();
+  const txt = JSON.stringify({ dark: dbgGlassState.dark, light: dbgGlassState.light }, null, 2);
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(txt);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    const btn = document.getElementById("btnDbgGlassCopy");
+    if (btn) {
+      btn.textContent = "已复制";
+      setTimeout(() => { btn.textContent = "复制 JSON"; }, 1400);
+    }
+    setStatusMsg("已复制深/浅双套光学参数 JSON");
+  } catch (_) {
+    setStatusMsg("复制光学参数失败", "err");
+  }
+});
+
+syncGlassProfileButtons();
+syncGlassSlotButtons();
+if (window.__TAURI__) {
+  invoke("get_debug_glass_tuning")?.then((t) => {
+    if (t) applyDualGlassState(t);
+  }).catch(() => {});
+}
 
 const DBG_SLIDER_IDS = [
   "dbg_gem_cur", "dbg_gem_wk", "dbg_gem_rst",
@@ -1999,7 +2791,7 @@ document.querySelectorAll(".dbg-preset-btn").forEach((btn) => {
     if (preset === "normal") {
       opts.vals = { ...base, gem_cur: 18, ag_gem_cur: 24, ag_cg_cur: 11 };
     } else if (preset === "warn72") {
-      opts.vals = { ...base, ag_gem_cur: 72, ag_gem_wk: 46, gem_cur: 38 };
+      opts.vals = { ...base, ag_gem_cur: 84, ag_gem_wk: 56, gem_cur: 44 };
     } else if (preset === "crit91") {
       opts.vals = { ...base, ag_gem_cur: 91, ag_gem_wk: 64, gem_cur: 52 };
     } else if (preset === "exhausted") {

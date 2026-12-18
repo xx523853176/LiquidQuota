@@ -745,6 +745,7 @@ pub fn parse_agy_profile(body: &str) -> String {
 
 struct AgyPoolParsed {
     used_pct: f64,
+    raw_used_pct: f64,
     rem_pct: f64,
     rem_frac: f64,
     exhausted: bool,
@@ -763,6 +764,7 @@ fn walk_agy_pools(node: &Value, pools: &mut HashMap<String, AgyPoolParsed>) {
                     let rem_frac = raw_frac.clamp(0.0, 1.0);
                     let exhausted = rem_frac <= 0.0;
                     let rem_pct = (rem_frac * 1000.0).round() / 10.0;
+                    let raw_used_pct = ((1.0 - rem_frac) * 100.0).clamp(0.0, 100.0);
                     let mut used_pct = ((1.0 - rem_frac) * 1000.0).round() / 10.0;
                     if !exhausted && used_pct >= 100.0 {
                         used_pct = 99.9;
@@ -782,6 +784,7 @@ fn walk_agy_pools(node: &Value, pools: &mut HashMap<String, AgyPoolParsed>) {
                         pid.to_string(),
                         AgyPoolParsed {
                             used_pct: if used_pct == 0.0 { 0.0 } else { used_pct },
+                            raw_used_pct: if raw_used_pct == 0.0 { 0.0 } else { raw_used_pct },
                             rem_pct: if rem_pct == 0.0 { 0.0 } else { rem_pct },
                             rem_frac,
                             exhausted,
@@ -957,21 +960,25 @@ pub fn parse_agy_quota_summary(body: &str) -> Option<AgyCache> {
     Some(AgyCache {
         ok: true,
         gem_cur_pct: g5.map(|p| p.used_pct),
+        gem_cur_raw_pct: g5.map(|p| p.raw_used_pct),
         gem_cur_rem_pct: g5.map(|p| p.rem_pct),
         gem_cur_exhausted: g5.map(|p| p.exhausted).unwrap_or(false),
         gem_cur_reset: g5.map(|p| p.reset.clone()).unwrap_or_default(),
         gem_cur_reset_ts: g5.and_then(|p| p.reset_ts),
         gem_wk_pct: gw.map(|p| p.used_pct),
+        gem_wk_raw_pct: gw.map(|p| p.raw_used_pct),
         gem_wk_rem_pct: gw.map(|p| p.rem_pct),
         gem_wk_exhausted: gw.map(|p| p.exhausted).unwrap_or(false),
         gem_wk_reset: gw.map(|p| p.reset.clone()).unwrap_or_default(),
         gem_wk_reset_ts: gw.and_then(|p| p.reset_ts),
         cg_cur_pct: c5.map(|p| p.used_pct),
+        cg_cur_raw_pct: c5.map(|p| p.raw_used_pct),
         cg_cur_rem_pct: c5.map(|p| p.rem_pct),
         cg_cur_exhausted: c5.map(|p| p.exhausted).unwrap_or(false),
         cg_cur_reset: c5.map(|p| p.reset.clone()).unwrap_or_default(),
         cg_cur_reset_ts: c5.and_then(|p| p.reset_ts),
         cg_wk_pct: cw.map(|p| p.used_pct),
+        cg_wk_raw_pct: cw.map(|p| p.raw_used_pct),
         cg_wk_rem_pct: cw.map(|p| p.rem_pct),
         cg_wk_exhausted: cw.map(|p| p.exhausted).unwrap_or(false),
         cg_wk_reset: cw.map(|p| p.reset.clone()).unwrap_or_default(),
@@ -2283,9 +2290,10 @@ pub async fn refresh_all_direct(
     cfg: &AppConfig,
     cache: &mut QuotaCache,
     history: &mut HashMap<String, Vec<[f64; 2]>>,
+    skip_agy: bool,
 ) -> QuotaSnapshot {
     let want_gem = cfg.show_gemini;
-    let want_agy = cfg.show_ag_gemini || cfg.show_ag_cg;
+    let want_agy = !skip_agy && (cfg.show_ag_gemini || cfg.show_ag_cg);
     let want_studio = cfg.show_studio;
     let prev_agy = cache.agy.clone();
     let has_profile = data_dir.join("browser_profile").is_dir();
@@ -2425,20 +2433,110 @@ pub async fn refresh_all_direct(
     )
 }
 
-pub async fn calibrate_all_cdp(
+pub async fn refresh_agy_only(
+    client_lock: &Arc<AsyncMutex<Client>>,
     cdp_lock: &Arc<AsyncMutex<()>>,
     data_dir: &Path,
     cfg: &AppConfig,
     cache: &mut QuotaCache,
     history: &mut HashMap<String, Vec<[f64; 2]>>,
 ) -> QuotaSnapshot {
+    let want_agy = cfg.show_ag_gemini || cfg.show_ag_cg;
+    let prev_agy = cache.agy.clone();
+    let has_profile = data_dir.join("browser_profile").is_dir();
+
+    let agy_res = if want_agy {
+        try_direct_agy(client_lock, data_dir, &prev_agy).await
+    } else {
+        AttemptOutcome::NoSession
+    };
+
+    let mut any_ok = false;
+    let mut any_auth_fail = false;
+    let mut any_session = false;
+    let mut errors = Vec::new();
+    let mut flash_ids = Vec::new();
+    let mut channels = default_channel_states(data_dir, cache);
+
+    let mut agy_direct_err: Option<String> = None;
+    let need_agy_cdp = match agy_res {
+        AttemptOutcome::Ok(a) => {
+            any_ok = true;
+            any_session = true;
+            channels.agy = "已直连".to_string();
+            apply_agy_cache(cfg, cache, history, &mut flash_ids, a);
+            false
+        }
+        AttemptOutcome::RateLimited(msg) => {
+            any_session = true;
+            errors.push(msg);
+            false
+        }
+        AttemptOutcome::AuthFailed(msg) | AttemptOutcome::Failed(msg) => {
+            any_session = true;
+            agy_direct_err = Some(msg);
+            true
+        }
+        AttemptOutcome::NoSession => want_agy && has_profile,
+    };
+
+    if need_agy_cdp {
+        let _cdp_guard = cdp_lock.lock().await;
+        let batch = cdp::calibrate_batch_cdp(data_dir, false, true, false).await;
+        apply_cdp_batch_result(
+            cfg,
+            cache,
+            history,
+            batch,
+            &mut any_ok,
+            &mut any_session,
+            &mut any_auth_fail,
+            &mut flash_ids,
+            &mut channels,
+            &mut errors,
+            (None, agy_direct_err, None),
+        );
+    }
+
+    finalize_snapshot(
+        data_dir,
+        cfg,
+        cache,
+        history,
+        any_ok,
+        any_session,
+        any_auth_fail,
+        errors,
+        flash_ids,
+        channels,
+    )
+}
+
+pub async fn calibrate_all_cdp<F>(
+    cdp_lock: &Arc<AsyncMutex<()>>,
+    data_dir: &Path,
+    cfg: &AppConfig,
+    cache: &mut QuotaCache,
+    history: &mut HashMap<String, Vec<[f64; 2]>>,
+    on_progress: F,
+) -> QuotaSnapshot
+where
+    F: Fn(&str) + Sync,
+{
     let want_gem = cfg.show_gemini;
     let want_agy = cfg.show_ag_gemini || cfg.show_ag_cg;
     let want_studio = cfg.show_studio;
 
     let batch = {
         let _cdp_guard = cdp_lock.lock().await;
-        cdp::calibrate_batch_cdp(data_dir, want_gem, want_agy, want_studio).await
+        cdp::calibrate_batch_cdp_with_progress(
+            data_dir,
+            want_gem,
+            want_agy,
+            want_studio,
+            &on_progress,
+        )
+        .await
     };
     snapshot_from_cdp_batch(data_dir, cfg, cache, history, batch)
 }

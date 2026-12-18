@@ -1,6 +1,6 @@
 [package]
 name = "gemini_quota_r"
-version = "2.0.1"
+version = "2.1.0"
 description = "Google AI 多源用量监控 (Tauri v2 + Rust)"
 edition = "2021"
 
@@ -17,8 +17,17 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 tokio = { version = "1", features = ["time", "sync", "macros"] }
 tokio-tungstenite = "0.24"
 futures-util = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
@@ -35,6 +44,6 @@ windows-sys = { version = "0.59", features = [
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
+opt-level = "z"
 panic = "abort"
 strip = true

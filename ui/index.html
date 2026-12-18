@@ -34,7 +34,8 @@
     --spark-txt: rgba(255, 255, 255, 0.82);
     --spark-shadow: rgba(0, 0, 0, 0.30);
   }
-  body.native-backdrop.native-light {
+  body.native-backdrop.native-light,
+  body:not(.native-backdrop).lg-light {
     color-scheme: light;
     --c-gem: #2563EB;
     --c-aggem: #7C3AED;
@@ -72,6 +73,7 @@
     -webkit-font-smoothing: antialiased;
     color: var(--text-1);
     text-shadow: var(--tshadow);
+    transition: color 0.22s ease, background-color 0.22s ease, border-color 0.22s ease;
   }
 
   /* WebGL Liquid Glass Shader 承担形状裁切、折射、柔焦与菲涅尔亮边 */
@@ -107,23 +109,28 @@
     background: transparent;
     box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
   }
-  body.native-backdrop.native-light .plan-badge {
+  body.native-backdrop.native-light .plan-badge,
+  body:not(.native-backdrop).lg-light .plan-badge {
     background: rgba(124, 58, 237, 0.12);
     border-color: rgba(124, 58, 237, 0.32);
     color: #5B21B6;
   }
-  body.native-backdrop.native-light .hero::after {
+  body.native-backdrop.native-light .hero::after,
+  body:not(.native-backdrop).lg-light .hero::after {
     background-image:
       linear-gradient(90deg, rgba(15, 23, 42, 0.12), rgba(15, 23, 42, 0.12)),
       linear-gradient(90deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.55));
   }
-  body.native-backdrop.native-light .src-item:not(:last-child)::after {
+  body.native-backdrop.native-light .src-item:not(:last-child)::after,
+  body:not(.native-backdrop).lg-light .src-item:not(:last-child)::after {
     background-image:
       linear-gradient(90deg, transparent 0%, rgba(15, 23, 42, 0.10) 10%, rgba(15, 23, 42, 0.10) 90%, transparent 100%),
       linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.50) 10%, rgba(255, 255, 255, 0.50) 90%, transparent 100%);
   }
   body.native-backdrop.native-light .alert-pill.warn,
-  body.native-backdrop.native-light .notch-pill.warn {
+  body.native-backdrop.native-light .notch-pill.warn,
+  body:not(.native-backdrop).lg-light .alert-pill.warn,
+  body:not(.native-backdrop).lg-light .notch-pill.warn {
     background: rgba(217, 119, 6, 0.14);
     border-color: rgba(217, 119, 6, 0.35);
     color: #B45309;
@@ -131,21 +138,31 @@
   body.native-backdrop.native-light .alert-pill.crit,
   body.native-backdrop.native-light .alert-pill.exhausted,
   body.native-backdrop.native-light .notch-pill.crit,
-  body.native-backdrop.native-light .notch-pill.exhausted {
+  body.native-backdrop.native-light .notch-pill.exhausted,
+  body:not(.native-backdrop).lg-light .alert-pill.crit,
+  body:not(.native-backdrop).lg-light .alert-pill.exhausted,
+  body:not(.native-backdrop).lg-light .notch-pill.crit,
+  body:not(.native-backdrop).lg-light .notch-pill.exhausted {
     background: rgba(225, 29, 72, 0.14);
     border-color: rgba(225, 29, 72, 0.36);
     color: #BE123C;
   }
-  body.native-backdrop.native-light .notch-pill.warn b { color: var(--c-warn-txt); }
-  body.native-backdrop.native-light .notch-pill.crit b { color: var(--c-crit-txt); }
-  body.native-backdrop.native-light .notch-pill.exhausted b { color: var(--c-exh-txt); }
-  body.native-backdrop.native-light .spark-tab {
+  body.native-backdrop.native-light .notch-pill.warn b,
+  body:not(.native-backdrop).lg-light .notch-pill.warn b { color: var(--c-warn-txt); }
+  body.native-backdrop.native-light .notch-pill.crit b,
+  body:not(.native-backdrop).lg-light .notch-pill.crit b { color: var(--c-crit-txt); }
+  body.native-backdrop.native-light .notch-pill.exhausted b,
+  body:not(.native-backdrop).lg-light .notch-pill.exhausted b { color: var(--c-exh-txt); }
+  body.native-backdrop.native-light .spark-tab,
+  body:not(.native-backdrop).lg-light .spark-tab {
     color: rgba(20, 24, 33, 0.56);
   }
-  body.native-backdrop.native-light .spark-tab:hover {
+  body.native-backdrop.native-light .spark-tab:hover,
+  body:not(.native-backdrop).lg-light .spark-tab:hover {
     color: rgba(20, 24, 33, 0.88);
   }
-  body.native-backdrop.native-light .spark-tab.active {
+  body.native-backdrop.native-light .spark-tab.active,
+  body:not(.native-backdrop).lg-light .spark-tab.active {
     color: #141821;
     background: rgba(15, 23, 42, 0.08);
     border-color: rgba(15, 23, 42, 0.14);
@@ -154,31 +171,83 @@
     background: rgba(15, 23, 42, 0.075);
     border: 1px solid rgba(15, 23, 42, 0.08);
   }
+  body:not(.native-backdrop) {
+    --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
+  }
+  body:not(.native-backdrop):not(.lg-light) button {
+    text-shadow: var(--tshadow);
+  }
+  body:not(.native-backdrop).lg-light {
+    --tshadow: var(--lg-light-text-halo, 0 1px 1.5px rgba(255, 255, 255, 0.42));
+    --text-1: rgba(15, 23, 42, 0.95);
+    --text-2: rgba(15, 23, 42, 0.74);
+    --text-3: rgba(15, 23, 42, 0.62);
+    --mono-icon: #0F172A;
+    font-weight: 500;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.lg-dragging *,
+  body.lg-dragging *::before,
+  body.lg-dragging *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  body:not(.native-backdrop).lg-light button,
+  body:not(.native-backdrop).lg-light .plan-badge,
+  body:not(.native-backdrop).lg-light .alert-pill,
+  body:not(.native-backdrop).lg-light .live-pill,
+  body:not(.native-backdrop).lg-light .notch-pill,
+  body:not(.native-backdrop).lg-light .src-work-pill {
+    text-shadow: none;
+  }
+  body:not(.native-backdrop).lg-light .bar-track {
+    background: rgba(15, 23, 42, 0.12);
+    box-shadow: inset 0 0 0 0.75px rgba(15, 23, 42, 0.10);
+  }
+  body:not(.native-backdrop).lg-light .spark-tab.active {
+    background: var(--lg-card-hv, rgba(255, 255, 255, 0.62));
+    border-color: var(--lg-card-bd, rgba(15, 23, 42, 0.14));
+  }
+  body:not(.native-backdrop).lg-light .notch-pill {
+    color: var(--text-3);
+  }
   body:not(.native-backdrop) .bar-track {
-    background: rgba(0, 0, 0, 0.24);
-    box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.12);
+    background: var(--lg-card-bg, rgba(0, 0, 0, 0.24));
+    box-shadow: inset 0 0 0 0.75px var(--lg-card-bd, rgba(255, 255, 255, 0.12));
   }
   body:not(.native-backdrop) .live-pill {
-    background: rgba(0, 0, 0, 0.20);
-    border-color: rgba(255, 255, 255, 0.12);
+    background: var(--lg-card-bg, rgba(0, 0, 0, 0.20));
+    border-color: var(--lg-card-bd, rgba(255, 255, 255, 0.12));
+    box-shadow: var(--lg-card-top-spec, none);
+    backdrop-filter: var(--lg-card-blur, none);
   }
   body:not(.native-backdrop) .spark-tab.active {
-    background: rgba(0, 0, 0, 0.26);
-    border-color: rgba(255, 255, 255, 0.16);
+    background: var(--lg-card-hv, rgba(0, 0, 0, 0.26));
+    border-color: var(--lg-card-bd, rgba(255, 255, 255, 0.16));
   }
   body:not(.native-backdrop) .spark-box {
-    background: rgba(255, 255, 255, 0.035);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: var(--lg-card-bg, rgba(255, 255, 255, 0.035));
+    border: 1px solid var(--lg-card-bd, rgba(255, 255, 255, 0.08));
+    box-shadow: var(--lg-card-top-spec, none);
+    backdrop-filter: var(--lg-card-blur, none);
     border-radius: 7px;
   }
   body:not(.native-backdrop) .notch-pill {
-    background: rgba(0, 0, 0, 0.22);
-    border-color: rgba(255, 255, 255, 0.12);
+    background: var(--lg-card-bg, rgba(0, 0, 0, 0.22));
+    border-color: var(--lg-card-bd, rgba(255, 255, 255, 0.12));
+    box-shadow: var(--lg-card-top-spec, none);
+    backdrop-filter: var(--lg-card-blur, none);
   }
   body:not(.native-backdrop) .unpin-btn,
   body:not(.native-backdrop) .dock-expand {
-    background: rgba(0, 0, 0, 0.22);
-    border-color: rgba(255, 255, 255, 0.14);
+    background: var(--lg-card-bg, rgba(0, 0, 0, 0.22));
+    border-color: var(--lg-card-bd, rgba(255, 255, 255, 0.14));
+    box-shadow: var(--lg-card-top-spec, none);
+  }
+  body:not(.native-backdrop) .src-work-pill {
+    background: var(--lg-card-bg, rgba(255, 255, 255, 0.06));
+    border-color: var(--lg-card-bd, rgba(255, 255, 255, 0.14));
+    backdrop-filter: var(--lg-card-blur, none);
   }
   .bg-canvas {
     position: absolute;
@@ -188,7 +257,8 @@
     pointer-events: none;
     z-index: 0;
   }
-  body { transition: color 0.32s ease, background-color 0.32s ease, border-color 0.32s ease; }
+  body { transition: color 0.22s ease, background-color 0.22s ease, border-color 0.22s ease, opacity 0.14s ease; }
+  body.boot-hidden { opacity: 0 !important; }
 
   .full-view, .dock-view, .notch-view {
     display: none;
@@ -429,7 +499,8 @@
     color: #93C5FD;
     font-weight: 600;
   }
-  body.native-backdrop.native-light .peak-sub.jump-flash {
+  body.native-backdrop.native-light .peak-sub.jump-flash,
+  body:not(.native-backdrop).lg-light .peak-sub.jump-flash {
     color: #1D4ED8;
   }
   .alert-pill {
@@ -625,12 +696,92 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
     margin-bottom: 6px;
+    min-width: 0;
   }
-  .src-name-wrap { display: flex; align-items: center; gap: 6px; }
+  .src-name-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 0; }
   .src-dot { width: 5.5px; height: 5.5px; border-radius: 50%; flex-shrink: 0; }
-  .src-name { font-size: 12px; font-weight: 600; color: var(--text-1); }
-  .src-hint { font-size: 9.5px; font-weight: 500; color: var(--text-3); }
+  .src-name { font-size: 12px; font-weight: 600; color: var(--text-1); white-space: nowrap; }
+  .src-head-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .src-hint { font-size: 9.5px; font-weight: 500; color: var(--text-3); white-space: nowrap; flex-shrink: 0; }
+  .src-hint:empty { display: none; }
+  .src-work-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 16px;
+    line-height: 14px;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-2);
+    font-family: var(--pill-font);
+    font-variant-numeric: tabular-nums;
+    font-size: 9.2px;
+    font-weight: 600;
+    white-space: nowrap;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    cursor: pointer;
+    flex-shrink: 1;
+    transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .src-work-pill:hover {
+    background: var(--btn-hv);
+    color: var(--text-1);
+  }
+  .src-work-pill .wp-txt {
+    display: inline-block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 14px;
+    transform: translateY(var(--pill-opt-y));
+  }
+  .src-work-pill.run {
+    background: rgba(74, 222, 128, 0.12);
+    border-color: rgba(74, 222, 128, 0.36);
+    color: #BBF7D0;
+  }
+  .src-work-pill.wait {
+    background: rgba(251, 191, 36, 0.15);
+    border-color: rgba(251, 191, 36, 0.42);
+    color: #FDE68A;
+  }
+  .src-work-pill.warn {
+    background: rgba(251, 113, 133, 0.16);
+    border-color: rgba(251, 113, 133, 0.46);
+    color: #FECDD3;
+  }
+  body.native-backdrop.native-light .src-work-pill.run,
+  body:not(.native-backdrop).lg-light .src-work-pill.run {
+    background: rgba(22, 163, 74, 0.11);
+    border-color: rgba(22, 163, 74, 0.32);
+    color: #15803D;
+  }
+  body.native-backdrop.native-light .src-work-pill.wait,
+  body:not(.native-backdrop).lg-light .src-work-pill.wait {
+    background: rgba(217, 119, 6, 0.12);
+    border-color: rgba(217, 119, 6, 0.36);
+    color: #B45309;
+  }
+  body.native-backdrop.native-light .src-work-pill.warn,
+  body:not(.native-backdrop).lg-light .src-work-pill.warn {
+    background: rgba(225, 29, 72, 0.12);
+    border-color: rgba(225, 29, 72, 0.36);
+    color: #BE123C;
+  }
 
   /* 单行竖排额度：周期 | 倒计时 | 长精密进度条 | 右对齐滚轮百分比 */
   .v-rows { display: flex; flex-direction: column; gap: 5px; }
@@ -701,16 +852,36 @@
     width: 32px;
     height: 1px;
     background: var(--div);
-    margin-top: 8px;
-    margin-bottom: 12px;
+    margin-top: 6px;
+    margin-bottom: 8px;
     flex-shrink: 0;
+  }
+  @keyframes workDotPulseRun {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(0.84); opacity: 0.56; }
+  }
+  @keyframes workDotBlinkWarn {
+    0%, 100% { transform: scale(1.08); opacity: 1; }
+    30% { transform: scale(0.76); opacity: 0.35; }
+    55% { transform: scale(1.08); opacity: 1; }
+    80% { transform: scale(0.82); opacity: 0.45; }
+  }
+  @keyframes gemBreath {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.50; }
+  }
+  @keyframes gemWarnPulse {
+    0%, 100% { opacity: 1; }
+    28% { opacity: 0.35; }
+    52% { opacity: 1; }
+    78% { opacity: 0.40; }
   }
   .dock-list {
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 12px;
+    gap: 8px;
     flex: 1;
   }
   .dock-item {
@@ -719,6 +890,65 @@
     align-items: center;
     gap: 2px;
     flex-shrink: 0;
+  }
+  .dock-ring {
+    position: relative;
+    width: 34px;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .dock-work-gem {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.25s ease, background-color 0.25s ease, box-shadow 0.25s ease;
+  }
+  .dock-item.work-run .dock-work-gem {
+    background: #4ADE80;
+    box-shadow: 0 0 6px rgba(74, 222, 128, 0.78);
+    animation: gemBreath 3.0s ease-in-out infinite;
+  }
+  .dock-item.work-wait .dock-work-gem {
+    background: #FBBF24;
+    box-shadow: 0 0 6px rgba(251, 191, 36, 0.80);
+    animation: gemBreath 3.0s ease-in-out infinite;
+  }
+  .dock-item.work-warn .dock-work-gem {
+    background: #FB7185;
+    box-shadow: 0 0 6px rgba(251, 113, 133, 0.85);
+    animation: gemWarnPulse 1.6s ease-in-out infinite;
+  }
+  .dock-item.work-done .dock-work-gem {
+    background: #4ADE80;
+    box-shadow: 0 0 5px rgba(74, 222, 128, 0.65);
+    opacity: 0.9;
+  }
+  body.native-backdrop.native-light .dock-item.work-run .dock-work-gem,
+  body:not(.native-backdrop).lg-light .dock-item.work-run .dock-work-gem {
+    background: #16A34A;
+    box-shadow: 0 0 5px rgba(22, 163, 74, 0.55);
+  }
+  body.native-backdrop.native-light .dock-item.work-wait .dock-work-gem,
+  body:not(.native-backdrop).lg-light .dock-item.work-wait .dock-work-gem {
+    background: #D97706;
+    box-shadow: 0 0 5px rgba(217, 119, 6, 0.58);
+  }
+  body.native-backdrop.native-light .dock-item.work-warn .dock-work-gem,
+  body:not(.native-backdrop).lg-light .dock-item.work-warn .dock-work-gem {
+    background: #E11D48;
+    box-shadow: 0 0 5px rgba(225, 29, 72, 0.60);
+  }
+  body.native-backdrop.native-light .dock-item.work-done .dock-work-gem,
+  body:not(.native-backdrop).lg-light .dock-item.work-done .dock-work-gem {
+    background: #16A34A;
+    box-shadow: 0 0 4px rgba(22, 163, 74, 0.45);
   }
   .dock-logo {
     position: relative;
@@ -730,6 +960,12 @@
     width: 13px;
     height: 13px;
     display: block;
+    position: relative;
+    z-index: 1;
+  }
+  .dock-item.is-dual .dock-logo svg {
+    width: 11px;
+    height: 11px;
   }
   .dock-pct {
     font-family: "Cascadia Mono", monospace;
@@ -737,6 +973,26 @@
     font-weight: 600;
     line-height: 1.2;
     color: var(--text-1);
+  }
+  .dock-pct-dual {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    line-height: 1.04;
+    font-family: "Cascadia Mono", monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .dock-pct-5h {
+    font-size: 9.6px;
+    font-weight: 650;
+  }
+  .dock-pct-wk {
+    font-size: 8.1px;
+    font-weight: 600;
+    opacity: 0.78;
+  }
+  .dock-pct-wk.warn {
+    opacity: 1;
   }
   .dock-expand {
     width: 26px; height: 26px;
@@ -749,10 +1005,38 @@
     justify-content: center;
     cursor: pointer;
     transition: background 0.15s, color 0.15s;
-    margin-top: 8px;
+    margin-top: 6px;
     flex-shrink: 0;
   }
   .dock-expand:hover { background: var(--btn-hv); color: var(--text-1); }
+
+  .wp-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .wp-dot.run {
+    background: #4ADE80;
+    box-shadow: 0 0 4px rgba(74, 222, 128, 0.78);
+    animation: workDotPulseRun 2.2s ease-in-out infinite;
+  }
+  .wp-dot.wait {
+    background: #FBBF24;
+    box-shadow: 0 0 4px rgba(251, 191, 36, 0.80);
+    animation: workDotPulseRun 2.2s ease-in-out infinite;
+  }
+  .wp-dot.warn {
+    background: #FB7185;
+    box-shadow: 0 0 5px rgba(251, 113, 133, 0.85);
+    animation: workDotBlinkWarn 1.35s ease-in-out infinite;
+  }
+  body.native-backdrop.native-light .wp-dot.run,
+  body:not(.native-backdrop).lg-light .wp-dot.run { background: #16A34A; box-shadow: none; }
+  body.native-backdrop.native-light .wp-dot.wait,
+  body:not(.native-backdrop).lg-light .wp-dot.wait { background: #D97706; box-shadow: none; }
+  body.native-backdrop.native-light .wp-dot.warn,
+  body:not(.native-backdrop).lg-light .wp-dot.warn { background: #E11D48; box-shadow: none; }
 
   /* ================= Notch Panel 顶部灵动岛 ================= */
   .notch-brand-group {
@@ -775,16 +1059,18 @@
   .notch-sep { width: 1px; height: 14px; background: var(--div); flex-shrink: 0; }
   .notch-pills { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
   .notch-pill {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 5px;
-    height: 20px;
-    line-height: 18px;
-    padding: 0 8px;
+    height: 22px;
+    line-height: 16px;
+    padding: 0 8px 3px;
     box-sizing: border-box;
     border-radius: 999px;
     border: 1px solid transparent;
+    overflow: hidden;
     font-family: var(--pill-font);
     font-variant-numeric: tabular-nums;
     font-size: 11px;
@@ -796,7 +1082,7 @@
   .notch-pill b {
     display: inline-block;
     font-size: inherit;
-    line-height: 18px;
+    line-height: 16px;
     transform: translateY(var(--pill-opt-y));
   }
   .notch-pill.warn {
@@ -814,9 +1100,123 @@
     border: 1px solid rgba(251, 113, 133, 0.72);
   }
   .notch-pill.exhausted b { color: #FFE4E6; }
+  .notch-wk-bar {
+    position: absolute;
+    left: 7px;
+    right: 7px;
+    bottom: 1.5px;
+    height: 2.5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .notch-pill[data-src-id="gem"] .notch-wk-bar { background: rgba(91, 155, 255, 0.24); }
+  .notch-pill[data-src-id="ag_gem"] .notch-wk-bar { background: rgba(157, 123, 255, 0.24); }
+  .notch-pill[data-src-id="ag_cg"] .notch-wk-bar { background: rgba(217, 119, 87, 0.24); }
+  .notch-pill[data-src-id="studio"] .notch-wk-bar { background: rgba(52, 199, 138, 0.24); }
+  body.native-backdrop.native-light .notch-wk-bar,
+  body:not(.native-backdrop).lg-light .notch-wk-bar {
+    background: rgba(15, 23, 42, 0.15);
+  }
+  body.native-backdrop.native-light .notch-pill[data-src-id="gem"] .notch-wk-bar,
+  body:not(.native-backdrop).lg-light .notch-pill[data-src-id="gem"] .notch-wk-bar { background: rgba(37, 99, 235, 0.22); }
+  body.native-backdrop.native-light .notch-pill[data-src-id="ag_gem"] .notch-wk-bar,
+  body:not(.native-backdrop).lg-light .notch-pill[data-src-id="ag_gem"] .notch-wk-bar { background: rgba(124, 58, 237, 0.22); }
+  body.native-backdrop.native-light .notch-pill[data-src-id="ag_cg"] .notch-wk-bar,
+  body:not(.native-backdrop).lg-light .notch-pill[data-src-id="ag_cg"] .notch-wk-bar { background: rgba(234, 88, 12, 0.22); }
+  body.native-backdrop.native-light .notch-pill[data-src-id="studio"] .notch-wk-bar,
+  body:not(.native-backdrop).lg-light .notch-pill[data-src-id="studio"] .notch-wk-bar { background: rgba(5, 150, 105, 0.22); }
+  .notch-wk-fill {
+    display: block;
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.25s;
+  }
+  .notch-wk-tick {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    z-index: 2;
+    background: rgba(0, 0, 0, 0.42);
+    pointer-events: none;
+  }
+  body.native-backdrop.native-light .notch-wk-tick,
+  body:not(.native-backdrop).lg-light .notch-wk-tick {
+    background: rgba(15, 23, 42, 0.26);
+  }
   .notch-short { color: var(--text-3); font-weight: 500; transition: color 0.32s ease; }
   .notch-pill b { color: var(--text-1); font-weight: 700; transition: color 0.32s ease; }
-  .notch-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  @keyframes notchLedBreath {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.42; transform: scale(0.86); }
+  }
+  @keyframes notchLedWarnPulse {
+    0%, 100% { opacity: 1; transform: scale(1.08); }
+    28% { opacity: 0.32; transform: scale(0.76); }
+    52% { opacity: 1; transform: scale(1.08); }
+    78% { opacity: 0.40; transform: scale(0.82); }
+  }
+  .notch-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.28);
+    transition: background-color 0.25s ease, box-shadow 0.25s ease, opacity 0.25s ease;
+  }
+  body.native-backdrop.native-light .notch-dot,
+  body:not(.native-backdrop).lg-light .notch-dot {
+    background: rgba(15, 23, 42, 0.22);
+  }
+  .notch-pill.work-run .notch-dot {
+    background: #4ADE80;
+    box-shadow: 0 0 6px rgba(74, 222, 128, 0.85);
+    animation: notchLedBreath 2.6s ease-in-out infinite;
+  }
+  .notch-pill.work-done .notch-dot {
+    background: #4ADE80;
+    box-shadow: 0 0 5px rgba(74, 222, 128, 0.65);
+    opacity: 0.92;
+  }
+  .notch-pill.work-wait .notch-dot {
+    background: #FBBF24;
+    box-shadow: 0 0 6px rgba(251, 191, 36, 0.85);
+    animation: notchLedBreath 2.4s ease-in-out infinite;
+  }
+  .notch-pill.work-warn .notch-dot {
+    background: #FB7185;
+    box-shadow: 0 0 6px rgba(251, 113, 133, 0.90);
+    animation: notchLedWarnPulse 1.5s ease-in-out infinite;
+  }
+  body.native-backdrop.native-light .notch-pill.work-run .notch-dot,
+  body:not(.native-backdrop).lg-light .notch-pill.work-run .notch-dot {
+    background: #16A34A;
+    box-shadow: 0 0 5px rgba(22, 163, 74, 0.55);
+  }
+  body.native-backdrop.native-light .notch-pill.work-done .notch-dot,
+  body:not(.native-backdrop).lg-light .notch-pill.work-done .notch-dot {
+    background: #16A34A;
+    box-shadow: 0 0 4px rgba(22, 163, 74, 0.45);
+  }
+  body.native-backdrop.native-light .notch-pill.work-wait .notch-dot,
+  body:not(.native-backdrop).lg-light .notch-pill.work-wait .notch-dot {
+    background: #D97706;
+    box-shadow: 0 0 5px rgba(217, 119, 6, 0.55);
+  }
+  body.native-backdrop.native-light .notch-pill.work-warn .notch-dot,
+  body:not(.native-backdrop).lg-light .notch-pill.work-warn .notch-dot {
+    background: #E11D48;
+    box-shadow: 0 0 5px rgba(225, 29, 72, 0.60);
+  }
+  .spark-tab:active, .unpin-btn:active, .dock-expand:active, .notch-expand:active, .src-work-pill:active {
+    transform: scale(0.96);
+  }
   .notch-expand {
     width: 20px; height: 20px;
     border-radius: 50%;
@@ -833,7 +1233,7 @@
   .notch-expand:hover { background: var(--btn-hv); color: var(--text-1); }
 </style>
 </head>
-<body class="mode-full">
+<body class="mode-full boot-hidden">
 <div class="shell" id="shell">
   <canvas id="bgCanvas" class="bg-canvas"></canvas>
   <!-- 公共 SVG 定义（官方四色星） -->
@@ -981,6 +1381,7 @@
   </div>
 </div>
 
+<script>setTimeout(() => document.body?.classList.remove("boot-hidden"), 900);</script>
 <script src="glass.js"></script>
 <script>
 const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
@@ -1043,7 +1444,11 @@ let lastStatusMsg = "";
 let isSyncing = false;
 let manualRefreshPending = false;
 let renderedSourceKey = "";
-let currentViewMode = "full";
+const previewMode = (() => {
+  const m = new URLSearchParams(location.search).get("preview_mode");
+  return (m === "full" || m === "dock-right" || m === "dock-left" || m === "notch") ? m : "";
+})();
+let currentViewMode = previewMode || "full";
 let currentMaterial = "liquid_glass";
 let currentColorScheme = "system";
 let screenshotHotkey = "Ctrl+Shift+S";
@@ -1059,6 +1464,7 @@ let peakSubJumpUntil = 0;
 let peakSubNormalState = { text: "5h —", cls: "peak-sub", title: "" };
 let lastPrimaryKey = "";
 const lastSourceValMap = new Map();
+let liveWorkSummary = null;
 
 const shellEl = document.getElementById("shell");
 const glass = window.LiquidGlass.create({
@@ -1067,7 +1473,7 @@ const glass = window.LiquidGlass.create({
   enableSpringEar: true,
   getModeInt: () => getViewModeInt(),
   getViewModeName: () => currentViewMode,
-  shouldStartDrag: (e) => !e.target.closest("button, #notchStar, #dockStar, .src-item, .dock-item, .notch-pill"),
+  shouldStartDrag: (e) => !e.target.closest("button, #notchStar, #dockStar, .src-item, .dock-item, .notch-pill, .src-work-pill"),
 });
 
 function cssColor(varName) {
@@ -1296,28 +1702,20 @@ function updateSparkTabs(windowKey) {
   });
 }
 
-function buildSparkPaths(rawPts, lo, denom, startTs, winSec, gapThr, xLeft, xRight, yTop, yBot) {
+function buildSparkPaths(rawPts, lo, denom, startTs, winSec, xLeft, xRight, yTop, yBot) {
   if (!rawPts || rawPts.length === 0) {
     return { hasData: false, lineD: "", areaD: "", dotPt: [xRight, yBot] };
   }
-  const segments = [];
-  let curSeg = [];
-  let prevTs = null;
+  const seg = [];
   let dotPt = [xRight, yBot];
   for (const [ts, v] of rawPts) {
     const tNorm = Math.max(0, Math.min(1, (ts - startTs) / winSec));
     const px = xLeft + (xRight - xLeft) * tNorm;
     const py = yBot - (yBot - yTop) * ((v - lo) / denom);
-    if (prevTs !== null && (ts - prevTs) > gapThr) {
-      if (curSeg.length > 0) segments.push(curSeg);
-      curSeg = [[px, py]];
-    } else {
-      curSeg.push([px, py]);
-    }
-    prevTs = ts;
+    seg.push([px, py]);
     dotPt = [px, py];
   }
-  if (curSeg.length > 0) segments.push(curSeg);
+  const segments = [seg];
 
   const lineParts = [];
   const areaParts = [];
@@ -1328,10 +1726,59 @@ function buildSparkPaths(rawPts, lo, denom, startTs, winSec, gapThr, xLeft, xRig
       const x1 = Math.min(xRight, px + 1.5);
       lineParts.push(`M ${x0.toFixed(1)} ${py.toFixed(1)} L ${x1.toFixed(1)} ${py.toFixed(1)}`);
     } else {
+      const m = new Array(seg.length).fill(0);
+      const dxArr = [];
+      const slopeArr = [];
+      for (let i = 0; i < seg.length - 1; i++) {
+        const dx = seg[i + 1][0] - seg[i][0];
+        const dy = seg[i + 1][1] - seg[i][1];
+        dxArr.push(dx);
+        slopeArr.push(Math.abs(dx) > 1e-6 ? (dy / dx) : 0);
+      }
+      if (seg.length === 2) {
+        m[0] = slopeArr[0];
+        m[1] = slopeArr[0];
+      } else {
+        m[0] = slopeArr[0];
+        m[seg.length - 1] = slopeArr[slopeArr.length - 1];
+        for (let i = 1; i < seg.length - 1; i++) {
+          const d0 = slopeArr[i - 1];
+          const d1 = slopeArr[i];
+          if (d0 * d1 <= 0) {
+            m[i] = 0;
+          } else {
+            const w1 = 2 * dxArr[i] + dxArr[i - 1];
+            const w2 = dxArr[i] + 2 * dxArr[i - 1];
+            m[i] = (w1 + w2) / (w1 / d0 + w2 / d1);
+          }
+        }
+        for (let i = 0; i < slopeArr.length; i++) {
+          const d = slopeArr[i];
+          if (Math.abs(d) <= 1e-9) {
+            m[i] = 0;
+            m[i + 1] = 0;
+          } else {
+            const a = m[i] / d;
+            const b = m[i + 1] / d;
+            const r2 = a * a + b * b;
+            if (r2 > 9.0) {
+              const tau = 3.0 / Math.sqrt(r2);
+              m[i] = tau * a * d;
+              m[i + 1] = tau * b * d;
+            }
+          }
+        }
+      }
       let segD = `M ${seg[0][0].toFixed(1)} ${seg[0][1].toFixed(1)}`;
-      for (let i = 1; i < seg.length; i++) {
-        const mxp = ((seg[i - 1][0] + seg[i][0]) / 2).toFixed(1);
-        segD += ` C ${mxp} ${seg[i - 1][1].toFixed(1)}, ${mxp} ${seg[i][1].toFixed(1)}, ${seg[i][0].toFixed(1)} ${seg[i][1].toFixed(1)}`;
+      for (let i = 0; i < seg.length - 1; i++) {
+        const dx = dxArr[i];
+        const x0 = seg[i][0], y0 = seg[i][1];
+        const x1 = seg[i + 1][0], y1 = seg[i + 1][1];
+        const cp1x = x0 + dx / 3;
+        const cp1y = y0 + (m[i] * dx) / 3;
+        const cp2x = x1 - dx / 3;
+        const cp2y = y1 - (m[i + 1] * dx) / 3;
+        segD += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
       }
       lineParts.push(segD);
       areaParts.push(`${segD} L ${seg[seg.length - 1][0].toFixed(1)} ${yBot} L ${seg[0][0].toFixed(1)} ${yBot} Z`);
@@ -1344,7 +1791,6 @@ function drawSparkline(seriesList, primaryId, colHex, syncing = false, windowKey
   const wk = normalizeSparkWin(windowKey);
   const winSec = wk === "weekly" ? 604800 : 18000;
   const minWin = wk === "weekly" ? 7200 : 900;
-  const gapThr = wk === "weekly" ? 43200 : 2700;
   const endTs = (nowTs && nowTs > 0) ? nowTs : (Date.now() / 1000);
 
   const xLeft = 24;
@@ -1404,12 +1850,12 @@ function drawSparkline(seriesList, primaryId, colHex, syncing = false, windowKey
   const startTs = endTs - effWin;
 
   const isNativeMode = document.body.classList.contains("native-backdrop");
-  const isLightMode = isNativeMode && document.body.classList.contains("native-light");
+  const isLightMode = document.body.classList.contains("native-light") || document.body.classList.contains("lg-light");
 
   if (!isColdStart) {
     for (const s of cleaned) {
       if (primarySeries && s.id === primarySeries.id) continue;
-      const built = buildSparkPaths(s.pts, lo, denom, startTs, effWin, gapThr, xLeft, xRight, yTop, yBot);
+      const built = buildSparkPaths(s.pts, lo, denom, startTs, effWin, xLeft, xRight, yTop, yBot);
       if (!built.hasData || !built.lineD) continue;
       const pathEl = document.createElementNS("http://www.w3.org/2000/svg", "path");
       pathEl.setAttribute("fill", "none");
@@ -1440,7 +1886,7 @@ function drawSparkline(seriesList, primaryId, colHex, syncing = false, windowKey
       dotPt = [xRight, py];
     }
   } else {
-    const primBuilt = buildSparkPaths(primPts, lo, denom, startTs, effWin, gapThr, xLeft, xRight, yTop, yBot);
+    const primBuilt = buildSparkPaths(primPts, lo, denom, startTs, effWin, xLeft, xRight, yTop, yBot);
     hasPrimData = primBuilt.hasData;
     lineD = primBuilt.lineD;
     areaD = primBuilt.areaD;
@@ -1575,7 +2021,10 @@ function createSourceItemEl(s) {
           <span class="src-dot" id="dot_${s.id}"></span>
           <span class="src-name">${s.name}</span>
         </div>
-        <span class="src-hint" id="hint_${s.id}"></span>
+        <div class="src-head-right">
+          <button type="button" class="src-work-pill" id="work_${s.id}" style="display:none;"></button>
+          <span class="src-hint" id="hint_${s.id}"></span>
+        </div>
       </div>
       <div class="v-rows">
         <div class="v-row">
@@ -1593,6 +2042,12 @@ function createSourceItemEl(s) {
         </div>` : ""}
       </div>
     `;
+  const workBtn = item.querySelector(`#work_${s.id}`);
+  if (workBtn) {
+    bindClickOrDrag(workBtn, openInsightsFromWorkBadge, { stopProp: true });
+    workBtn.addEventListener("click", (e) => e.stopPropagation());
+    workBtn.addEventListener("dblclick", (e) => e.stopPropagation());
+  }
   // 220ms 单双击消抖：单击打开/关闭详情窗，双击聚焦顶部趋势线
   let clickTimer = 0;
   bindClickOrDrag(item, () => {
@@ -1702,8 +2157,30 @@ function formatCompactPct(pct, exhausted = false) {
   return exhausted ? "100" : String(Math.min(99, Math.round(pct)));
 }
 
+function escWorkHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtWorkRateTpm(tpm) {
+  const v = Number(tpm || 0);
+  if (!Number.isFinite(v) || v < 1) return "";
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M/m`;
+  if (v >= 1_000) return `${Math.round(v / 1_000)}K/m`;
+  return `${Math.round(v)}/m`;
+}
+
+function fmtWorkSecsCompact(secs) {
+  const s = Math.max(0, Math.round(Number(secs || 0)));
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m+`;
+}
+
 function syncNotchWidth() {
-  if (!window.__TAURI__ || currentViewMode !== "notch") return;
+  if (previewMode || !window.__TAURI__ || currentViewMode !== "notch") return;
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (currentViewMode !== "notch") return;
     const brand = document.querySelector(".notch-brand-group");
@@ -1714,7 +2191,7 @@ function syncNotchWidth() {
     const pw = Math.ceil(pills.getBoundingClientRect().width);
     const ew = Math.ceil(exp.getBoundingClientRect().width);
     if (bw <= 0 || ew <= 0) return;
-    // 液态玻璃左右留白 28px + 24px（共 52px），原生圆角悬浮各 14px（共 28px），加上 2 个 10px flex gap（共 20px）
+    // 液态玻璃左右留白 28px + 24px（共 52px），原生圆角悬浮各 14px（共 28px），加上 flex gap 2 * 10 = 20px
     const padTotal = currentMaterial === "liquid_glass" ? 52 : 28;
     const totalW = Math.ceil(bw + pw + ew + 20 + padTotal);
     invoke("set_notch_width", { width: totalW })
@@ -1728,34 +2205,144 @@ function syncNotchWidth() {
   }));
 }
 
+function getSourceWorkPresentation(srcLive) {
+  if (!srcLive) return { cls: "", detail: "" };
+  const st = srcLive.top_state || "idle";
+  const secs = Number(srcLive.top_state_secs || 0);
+  const action = srcLive.top_action || "";
+  const rateStr = fmtWorkRateTpm(srcLive.burn_rate_tpm);
+  const modelPart = srcLive.active_model ? `${srcLive.active_model} · ` : "";
+  const lines = Array.isArray(srcLive.tooltip_lines) && srcLive.tooltip_lines.length > 0
+    ? srcLive.tooltip_lines.join("\n")
+    : "";
+
+  if (st === "stalled") {
+    const secTxt = secs > 0 ? ` ${fmtWorkSecsCompact(secs)}` : "";
+    return {
+      cls: "work-warn",
+      detail: lines || `工作态: 响应卡顿${secTxt}`,
+    };
+  }
+  if (st === "possibly_stalled" || st === "waiting_input" || st === "waiting_approval") {
+    const secTxt = (st === "possibly_stalled" ? secs > 0 : secs >= 10) ? ` ${fmtWorkSecsCompact(secs)}` : "";
+    return {
+      cls: "work-wait",
+      detail: lines || `工作态: ${action || (st === "possibly_stalled" ? "可能卡顿" : "等待确认")}${secTxt}`,
+    };
+  }
+  if (st === "running") {
+    const ratePart = rateStr ? ` · ${rateStr}` : "";
+    return {
+      cls: "work-run",
+      detail: lines || `工作中: ${modelPart}${action || "处理中"}${ratePart}`,
+    };
+  }
+  if (st === "just_done") {
+    return {
+      cls: "work-done",
+      detail: lines || "工作态: 已完成",
+    };
+  }
+  return { cls: "", detail: "" };
+}
+
+function applyWorkStateToDockAndNotch() {
+  const bySource = liveWorkSummary?.by_source || {};
+  document.querySelectorAll("#dockList .dock-item[data-src-id]").forEach((el) => {
+    const sid = el.dataset.srcId;
+    const pres = getSourceWorkPresentation(bySource[sid]);
+    el.classList.remove("work-run", "work-wait", "work-warn", "work-done");
+    if (pres.cls) el.classList.add(pres.cls);
+    const baseTitle = el.dataset.baseTitle || "";
+    el.title = pres.detail ? (baseTitle ? `${baseTitle}\n${pres.detail}` : pres.detail) : baseTitle;
+  });
+  document.querySelectorAll("#notchPills .notch-pill[data-src-id]").forEach((p) => {
+    const sid = p.dataset.srcId;
+    const pres = getSourceWorkPresentation(bySource[sid]);
+    p.classList.remove("work-run", "work-wait", "work-warn", "work-done");
+    if (pres.cls) p.classList.add(pres.cls);
+    const baseTitle = p.dataset.baseTitle || "";
+    p.title = pres.detail ? (baseTitle ? `${baseTitle}\n${pres.detail}` : pres.detail) : baseTitle;
+  });
+}
+
 function renderDockAndNotch() {
-  // Edge Dock：专属 4 色细环 (34×34, R=14.5, stroke=2.0) + 环内 13×13 单色官方 Logo + 环下高亮百分比
+  // Edge Dock：单环/同心双环 SVG + 环内单色官方 Logo + 环下紧致百分比（0 增宽）
   const dockList = document.getElementById("dockList");
   dockList.innerHTML = "";
   const R = 14.5, C = 2 * Math.PI * R;
+  const R2 = 10.7, C2 = 2 * Math.PI * R2;
   for (const s of SOURCES) {
+    const acc = srcAccent(s);
+    const hasCur = s.has_data && s.cur !== null && s.cur !== undefined;
+    const hasWk = Boolean(s.has_weekly) && s.has_data && s.wk !== null && s.wk !== undefined;
+    const isDual = hasCur && hasWk;
     const v = getSourcePeak(s);
     const hasVal = v !== null;
     const exh = Boolean(s.exhausted);
-    const pct = hasVal ? v : 0;
-    const col = barColor(hasVal ? v : 0, srcAccent(s), exh);
-    const pctCol = hasVal ? pctTextColor(v, exh) : "var(--text-3)";
-    const off = hasVal ? C * (1 - Math.min(100, pct) / 100) : C;
+
     const el = document.createElement("div");
-    el.className = "dock-item";
+    el.className = `dock-item${isDual ? " is-dual" : ""}`;
+    el.dataset.srcId = s.id;
     el.style.cursor = "pointer";
-    el.innerHTML = `
-      <div style="position:relative;width:34px;height:34px;display:flex;align-items:center;justify-content:center;">
-        <svg width="34" height="34" viewBox="0 0 34 34" style="position:absolute;inset:0;">
-          <circle cx="17" cy="17" r="${R}" fill="var(--ring-inner)" stroke="var(--track)" stroke-width="2.0"/>
-          <circle cx="17" cy="17" r="${R}" fill="none" stroke="${col}" stroke-width="2.0"
-            stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${off}"
-            transform="rotate(-90 17 17)"/>
-        </svg>
-        <span class="dock-logo">${MONO_LOGOS[s.id] || ""}</span>
-      </div>
-      <span class="dock-pct" style="color:${pctCol}">${hasVal ? `${formatCompactPct(v, exh)}%` : "—"}</span>
-    `;
+
+    if (isDual) {
+      const curExh = Boolean(s.cur_exhausted);
+      const wkExh = Boolean(s.wk_exhausted);
+      const colCur = barColor(s.cur, acc, curExh);
+      const colWk = barColor(s.wk, acc, wkExh);
+      const pctColCur = pctTextColor(s.cur, curExh);
+      const isWkWarn = wkExh || s.wk >= 80;
+      const pctColWk = isWkWarn ? pctTextColor(s.wk, wkExh) : "var(--text-2)";
+      const off1 = C * (1 - Math.min(100, s.cur) / 100);
+      const off2 = C2 * (1 - Math.min(100, s.wk) / 100);
+
+      const baseTitle = `${s.name}\n5h: ${s.cur.toFixed(1)}% (重置 ${s.cur_reset || "—"})\nWeekly: ${s.wk.toFixed(1)}% (重置 ${s.wk_reset || "—"})`;
+      el.dataset.baseTitle = baseTitle;
+      el.title = baseTitle;
+      el.innerHTML = `
+        <div class="dock-ring">
+          <svg width="34" height="34" viewBox="0 0 34 34" style="position:absolute;inset:0;">
+            <circle cx="17" cy="17" r="${R}" fill="var(--ring-inner)" stroke="var(--track)" stroke-width="2.0"/>
+            <circle cx="17" cy="17" r="${R}" fill="none" stroke="${colCur}" stroke-width="2.0"
+              stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${off1}"
+              transform="rotate(-90 17 17)"/>
+            <circle cx="17" cy="17" r="${R2}" fill="none" stroke="var(--track)" stroke-width="1.5" stroke-opacity="0.78"/>
+            <circle cx="17" cy="17" r="${R2}" fill="none" stroke="${colWk}" stroke-width="1.6" stroke-opacity="${isWkWarn ? "1" : "0.78"}"
+              stroke-linecap="round" stroke-dasharray="${C2}" stroke-dashoffset="${off2}"
+              transform="rotate(-90 17 17)"/>
+          </svg>
+          <span class="dock-logo">${MONO_LOGOS[s.id] || ""}</span>
+          <span class="dock-work-gem" aria-hidden="true"></span>
+        </div>
+        <div class="dock-pct-dual">
+          <span class="dock-pct-5h" style="color:${pctColCur}">${formatCompactPct(s.cur, curExh)}%</span>
+          <span class="dock-pct-wk ${isWkWarn ? "warn" : ""}" style="color:${pctColWk}">${formatCompactPct(s.wk, wkExh)}%</span>
+        </div>
+      `;
+    } else {
+      const pct = hasVal ? v : 0;
+      const col = barColor(hasVal ? v : 0, acc, exh);
+      const pctCol = hasVal ? pctTextColor(v, exh) : "var(--text-3)";
+      const off = hasVal ? C * (1 - Math.min(100, pct) / 100) : C;
+      const baseTitle = `${s.name}: ${hasVal ? `${v.toFixed(1)}%` : "—"}${s.cur_reset ? ` (重置 ${s.cur_reset})` : ""}`;
+      el.dataset.baseTitle = baseTitle;
+      el.title = baseTitle;
+      el.innerHTML = `
+        <div class="dock-ring">
+          <svg width="34" height="34" viewBox="0 0 34 34" style="position:absolute;inset:0;">
+            <circle cx="17" cy="17" r="${R}" fill="var(--ring-inner)" stroke="var(--track)" stroke-width="2.0"/>
+            <circle cx="17" cy="17" r="${R}" fill="none" stroke="${col}" stroke-width="2.0"
+              stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${off}"
+              transform="rotate(-90 17 17)"/>
+          </svg>
+          <span class="dock-logo">${MONO_LOGOS[s.id] || ""}</span>
+          <span class="dock-work-gem" aria-hidden="true"></span>
+        </div>
+        <span class="dock-pct" style="color:${pctCol}">${hasVal ? `${formatCompactPct(v, exh)}%` : "—"}</span>
+      `;
+    }
+
     bindClickOrDrag(el, () => {
       if (window.__TAURI__) {
         invoke("toggle_source_detail", { sourceId: s.id }).catch(() => {});
@@ -1765,21 +2352,65 @@ function renderDockAndNotch() {
     dockList.appendChild(el);
   }
 
-  // Notch Panel：紧凑灵动岛（完整展示全部启用来源 + 高额微光胶囊）
+  // Notch Panel：纯 LED 信号灯 + 底部 2.5px 淡品牌色底轨四等分进度微条（全胶囊统一）
   const pills = document.getElementById("notchPills");
   pills.innerHTML = "";
   for (const s of SOURCES) {
+    const acc = srcAccent(s);
+    const hasCur = s.has_data && s.cur !== null && s.cur !== undefined;
+    const hasWk = Boolean(s.has_weekly) && s.has_data && s.wk !== null && s.wk !== undefined;
+    const isDual = hasCur && hasWk;
     const v = getSourcePeak(s);
     const hasVal = v !== null;
     const exh = Boolean(s.exhausted);
-    const col = barColor(hasVal ? v : 0, srcAccent(s), exh);
     const p = document.createElement("div");
-    p.className = "notch-pill";
+    p.className = `notch-pill${isDual ? " is-dual" : ""}`;
+    p.dataset.srcId = s.id;
     p.style.cursor = "pointer";
     if (isExhausted(v, exh)) p.classList.add("exhausted");
     else if (hasVal && v >= 90) p.classList.add("crit");
     else if (hasVal && v >= 80) p.classList.add("warn");
-    p.innerHTML = `<span class="notch-dot" style="background:${col}"></span><span class="notch-short">${s.short}</span><b>${hasVal ? `${formatCompactPct(v, exh)}%` : "—"}</b>`;
+
+    if (isDual) {
+      const curExh = Boolean(s.cur_exhausted);
+      const wkExh = Boolean(s.wk_exhausted);
+      const pctColCur = pctTextColor(s.cur, curExh);
+      const wkCol = barColor(s.wk, acc, wkExh);
+      const wkWidth = Math.max(s.wk > 0 ? 3 : 0, Math.min(100, s.wk));
+      const baseTitle = `${s.name}\n5h: ${s.cur.toFixed(1)}% (重置 ${s.cur_reset || "—"})\nWeekly: ${s.wk.toFixed(1)}% (重置 ${s.wk_reset || "—"})`;
+      p.dataset.baseTitle = baseTitle;
+      p.title = baseTitle;
+      p.innerHTML = `
+        <span class="notch-dot"></span>
+        <span class="notch-short">${s.short}</span>
+        <b style="color:${pctColCur}">${formatCompactPct(s.cur, curExh)}%</b>
+        <span class="notch-wk-bar" aria-hidden="true">
+          <span class="notch-wk-fill" style="width:${wkWidth.toFixed(1)}%;background:${wkCol}"></span>
+          <i class="notch-wk-tick" style="left:25%"></i>
+          <i class="notch-wk-tick" style="left:50%"></i>
+          <i class="notch-wk-tick" style="left:75%"></i>
+        </span>
+      `;
+    } else {
+      const pctCol = hasVal ? pctTextColor(v, exh) : "var(--text-3)";
+      const barCol = hasVal ? barColor(v, acc, exh) : acc;
+      const barWidth = hasVal ? Math.max(v > 0 ? 3 : 0, Math.min(100, v)) : 0;
+      const baseTitle = `${s.name}: ${hasVal ? `${v.toFixed(1)}%` : "—"}${s.cur_reset ? ` (重置 ${s.cur_reset})` : ""}`;
+      p.dataset.baseTitle = baseTitle;
+      p.title = baseTitle;
+      p.innerHTML = `
+        <span class="notch-dot"></span>
+        <span class="notch-short">${s.short}</span>
+        <b style="color:${pctCol}">${hasVal ? `${formatCompactPct(v, exh)}%` : "—"}</b>
+        <span class="notch-wk-bar" aria-hidden="true">
+          <span class="notch-wk-fill" style="width:${barWidth.toFixed(1)}%;background:${barCol}"></span>
+          <i class="notch-wk-tick" style="left:25%"></i>
+          <i class="notch-wk-tick" style="left:50%"></i>
+          <i class="notch-wk-tick" style="left:75%"></i>
+        </span>
+      `;
+    }
+
     bindClickOrDrag(p, () => {
       if (window.__TAURI__) {
         invoke("toggle_source_detail", { sourceId: s.id }).catch(() => {});
@@ -1788,9 +2419,58 @@ function renderDockAndNotch() {
     p.addEventListener("dblclick", (e) => e.stopPropagation());
     pills.appendChild(p);
   }
+  applyWorkStateToDockAndNotch();
   if (currentViewMode === "notch") {
     syncNotchWidth();
   }
+}
+
+function renderWorkStatusUI() {
+  const bySource = liveWorkSummary?.by_source || {};
+  for (const s of SOURCES) {
+    const pill = document.getElementById(`work_${s.id}`);
+    if (!pill) continue;
+    const srcLive = bySource[s.id];
+    const st = srcLive?.top_state || "idle";
+    if (!srcLive || (st !== "stalled" && st !== "possibly_stalled" && st !== "waiting_input" && st !== "waiting_approval" && st !== "running")) {
+      pill.style.display = "none";
+      pill.className = "src-work-pill";
+      pill.innerHTML = "";
+      pill.title = "";
+      continue;
+    }
+    const secs = Number(srcLive.top_state_secs || 0);
+    const action = srcLive.top_action || "处理中";
+    const acc = srcAccent(s);
+    const tooltip = (Array.isArray(srcLive.tooltip_lines) && srcLive.tooltip_lines.length > 0)
+      ? srcLive.tooltip_lines.join("\n")
+      : action;
+
+    pill.style.setProperty("--work-acc", acc);
+    if (st === "stalled") {
+      const secTxt = secs > 0 ? ` ${fmtWorkSecsCompact(secs)}` : "";
+      pill.className = "src-work-pill warn";
+      pill.innerHTML = `<span class="wp-dot warn"></span><span class="wp-txt">响应卡顿${secTxt}</span>`;
+    } else if (st === "possibly_stalled" || st === "waiting_input" || st === "waiting_approval") {
+      const secTxt = (st === "possibly_stalled" ? secs > 0 : secs >= 10) ? ` ${fmtWorkSecsCompact(secs)}` : "";
+      pill.className = "src-work-pill wait";
+      pill.innerHTML = `<span class="wp-dot wait"></span><span class="wp-txt">${escWorkHtml(action)}${secTxt}</span>`;
+    } else {
+      const modelPart = srcLive.active_model ? `${srcLive.active_model} · ` : "";
+      const rateStr = fmtWorkRateTpm(srcLive.burn_rate_tpm);
+      const ratePart = rateStr ? ` · ${rateStr}` : "";
+      pill.className = "src-work-pill run";
+      pill.innerHTML = `<span class="wp-dot run"></span><span class="wp-txt">${escWorkHtml(modelPart + action + ratePart)}</span>`;
+    }
+    pill.title = tooltip;
+    pill.style.display = "inline-flex";
+  }
+  applyWorkStateToDockAndNotch();
+}
+
+function applyWorkSummary(summary) {
+  liveWorkSummary = summary || null;
+  renderWorkStatusUI();
 }
 
 function pctTextColor(v, exhausted = false) {
@@ -1999,10 +2679,11 @@ function updateUI(flashIds = [], syncingPulse = false) {
     }
   }
   renderDockAndNotch();
+  renderWorkStatusUI();
 }
 
 function syncFullHeight() {
-  if (!window.__TAURI__ || currentViewMode !== "full") return;
+  if (previewMode || !window.__TAURI__ || currentViewMode !== "full") return;
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (currentViewMode !== "full") return;
     const el = document.querySelector(".full-view");
@@ -2022,7 +2703,7 @@ function syncFullHeight() {
 }
 
 function measureOffscreenFullHeight() {
-  if (!window.__TAURI__ || currentViewMode === "full") return;
+  if (previewMode || !window.__TAURI__ || currentViewMode === "full") return;
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (currentViewMode === "full") return;
     const srcEl = document.querySelector(".full-view");
@@ -2124,6 +2805,10 @@ function applySnapshot(snap, triggerPulse = false) {
 
 buildSources();
 updateUI();
+if (previewMode) {
+  document.body.classList.remove("boot-hidden");
+  applyViewMode(previewMode);
+}
 
 listen("quota-syncing", () => {
   setSyncingUI(true);
@@ -2199,31 +2884,66 @@ listen("login-status", (e) => {
   }
 });
 
+listen("work-status-updated", (e) => {
+  applyWorkSummary(e.payload);
+});
+
+window.addEventListener("lg-theme-changed", () => {
+  updateUI();
+});
+
 if (window.__TAURI__) {
-  invoke("get_config")
-    .then((cfg) => {
-      if (cfg?.screenshot_hotkey?.trim()) {
-        screenshotHotkey = cfg.screenshot_hotkey.trim();
+  if (!previewMode) {
+    setTimeout(() => document.body.classList.remove("boot-hidden"), 800);
+  }
+  (async () => {
+    try {
+      const [cfgRes, snapRes, workRes] = await Promise.allSettled([
+        invoke("get_config"),
+        invoke("get_quota_snapshot"),
+        invoke("get_live_work_summary"),
+      ]);
+      if (cfgRes.status === "fulfilled" && cfgRes.value) {
+        const cfg = cfgRes.value;
+        if (cfg.screenshot_hotkey?.trim()) {
+          screenshotHotkey = cfg.screenshot_hotkey.trim();
+        }
+        if (cfg.window_material) {
+          currentMaterial = cfg.window_material;
+        }
+        currentColorScheme = cfg.color_scheme || "system";
+        glass?.setColorScheme(currentColorScheme);
+        if (cfg.sparkline_window) {
+          sparklineWindow = normalizeSparkWin(cfg.sparkline_window);
+          updateSparkTabs(sparklineWindow);
+        }
+        if (!previewMode && cfg.last_mode && cfg.last_mode !== currentViewMode) {
+          applyViewMode(cfg.last_mode);
+        } else {
+          syncBackdropMaterial();
+        }
       }
-      if (cfg?.window_material) {
-        currentMaterial = cfg.window_material;
+      if (snapRes.status === "fulfilled" && snapRes.value) {
+        applySnapshot(snapRes.value, false);
       }
-      currentColorScheme = cfg?.color_scheme || "system";
-      glass?.setColorScheme(currentColorScheme);
-      if (cfg?.sparkline_window) {
-        sparklineWindow = normalizeSparkWin(cfg.sparkline_window);
-        updateSparkTabs(sparklineWindow);
+      if (workRes.status === "fulfilled" && workRes.value) {
+        applyWorkSummary(workRes.value);
       }
-      if (cfg?.last_mode && cfg.last_mode !== currentViewMode) {
-        applyViewMode(cfg.last_mode);
-      } else {
-        syncBackdropMaterial();
+      if (!previewMode) {
+        if (currentMaterial === "liquid_glass" && glass?.captureBackdropOnce) {
+          await Promise.race([
+            glass.captureBackdropOnce().catch(() => {}),
+            new Promise((r) => setTimeout(r, 350)),
+          ]);
+        }
+        await new Promise((r) => setTimeout(r, 24));
       }
-    })
-    .catch(() => {});
-  invoke("get_quota_snapshot")
-    .then((snap) => { if (snap) applySnapshot(snap, false); })
-    .catch(() => {});
+    } finally {
+      if (!previewMode) {
+        document.body.classList.remove("boot-hidden");
+      }
+    }
+  })();
   setInterval(() => {
     if (!isSyncing) {
       invoke("get_quota_snapshot")
@@ -2231,6 +2951,8 @@ if (window.__TAURI__) {
         .catch(() => {});
     }
   }, 60000);
+} else {
+  document.body.classList.remove("boot-hidden");
 }
 
 // 接收 Rust 磁吸变形事件
@@ -2274,6 +2996,7 @@ listenWin("window-resizing", () => {
   glass?.setInViewTransition(280);
 });
 listenWin("view-mode-start", () => {
+  if (previewMode) return;
   glass?.setInViewTransition(360);
   glass?.commitDirectTexToCanvas();
   shellEl.classList.add("morphing");
@@ -2282,6 +3005,7 @@ listenWin("view-mode-start", () => {
   }
 });
 listenWin("view-mode", (e) => {
+  if (previewMode) return;
   applyViewMode(e.payload);
   requestAnimationFrame(() => {
     void shellEl.offsetWidth;
@@ -2412,7 +3136,10 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-const expandFull = () => invoke("set_view_mode", { mode: "full" });
+const expandFull = () => {
+  if (previewMode) return;
+  invoke("set_view_mode", { mode: "full" });
+};
 document.getElementById("btnDockExpand").addEventListener("click", expandFull);
 document.getElementById("btnNotchExpand").addEventListener("click", expandFull);
 document.getElementById("dockView").addEventListener("dblclick", expandFull);
@@ -2440,6 +3167,12 @@ function bindStarPoke(el) {
 }
 bindStarPoke(document.getElementById("dockStar"));
 bindStarPoke(document.getElementById("notchStar"));
+
+function openInsightsFromWorkBadge() {
+  if (window.__TAURI__) {
+    invoke("open_insights_window").catch(() => {});
+  }
+}
 </script>
 </body>
 </html>

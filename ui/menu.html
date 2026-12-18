@@ -17,7 +17,8 @@
     --danger-hv-bd: rgba(248, 113, 113, 0.38);
     --sep: rgba(255, 255, 255, 0.12);
   }
-  body.native-backdrop.native-light {
+  body.native-backdrop.native-light,
+  body:not(.native-backdrop).lg-light {
     color-scheme: light;
     --text-1: #141821;
     --tshadow: none;
@@ -27,6 +28,13 @@
     --danger-hv: rgba(225, 29, 72, 0.14);
     --danger-hv-bd: rgba(225, 29, 72, 0.32);
     --sep: rgba(15, 23, 42, 0.11);
+  }
+  body:not(.native-backdrop).lg-light {
+    --text-1: rgba(15, 23, 42, 0.95);
+    --text-2: rgba(15, 23, 42, 0.74);
+    --text-3: rgba(15, 23, 42, 0.62);
+    font-weight: 500;
+    -webkit-font-smoothing: antialiased;
   }
 
   * {
@@ -45,7 +53,7 @@
     text-shadow: var(--tshadow);
     font-family: var(--pill-font);
     -webkit-font-smoothing: antialiased;
-    transition: color 0.24s ease;
+    transition: color 0.22s ease, background-color 0.22s ease, border-color 0.22s ease;
   }
 
   .shell {
@@ -132,12 +140,19 @@
   .ctx-item.danger:hover svg {
     color: #FFF1F2;
   }
-  body.native-backdrop.native-light .ctx-item.danger {
+  body.native-backdrop.native-light .ctx-item,
+  body:not(.native-backdrop).lg-light .ctx-item {
+    text-shadow: none;
+  }
+  body.native-backdrop.native-light .ctx-item.danger,
+  body:not(.native-backdrop).lg-light .ctx-item.danger {
     color: var(--danger-fg);
     text-shadow: none;
   }
   body.native-backdrop.native-light .ctx-item.danger:hover,
-  body.native-backdrop.native-light .ctx-item.danger:hover svg {
+  body.native-backdrop.native-light .ctx-item.danger:hover svg,
+  body:not(.native-backdrop).lg-light .ctx-item.danger:hover,
+  body:not(.native-backdrop).lg-light .ctx-item.danger:hover svg {
     color: #9F1239;
   }
   .ctx-sep {
@@ -166,6 +181,12 @@
         <path d="M13.5 2.5v3h-3"/>
       </svg>
       <span>立即刷新</span>
+    </button>
+    <button class="ctx-item" data-action="insights">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">
+        <path d="M8 1.8L9.6 6.4L14.2 8L9.6 9.6L8 14.2L6.4 9.6L1.8 8L6.4 6.4L8 1.8Z"/>
+      </svg>
+      <span>用量洞察...</span>
     </button>
     <button class="ctx-item" data-action="settings">
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">

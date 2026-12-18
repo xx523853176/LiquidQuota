@@ -4,6 +4,9 @@ mod api_client;
 mod bubble;
 mod cdp;
 mod config;
+#[cfg(target_os = "windows")]
+mod dxgi_capture;
+mod local_telemetry;
 
 use config::{AppConfig, ChannelStates, QuotaCache, QuotaSnapshot};
 use serde::Serialize;
@@ -41,8 +44,8 @@ fn enabled_source_count(cfg: &AppConfig) -> usize {
 }
 
 fn compute_dock_height(count: usize, is_native: bool) -> f64 {
-    let base = if is_native { 88.0 } else { 112.0 };
-    base + (count.clamp(1, 4) as f64) * 60.0
+    let base = if is_native { 94.0 } else { 120.0 };
+    base + (count.clamp(1, 4) as f64) * 66.0
 }
 
 fn compute_notch_width(count: usize) -> f64 {
@@ -82,6 +85,7 @@ struct RefreshSchedulerState {
     last_quota_fingerprint: Option<String>,
     unchanged_rounds: u32,
     last_refresh_ts: f64,
+    last_agy_refresh_ts: f64,
     was_away: bool,
     triggered_reset_ts: HashSet<i64>,
     backoff_failures: u32,
@@ -107,6 +111,8 @@ struct AppState {
     login_watching: AtomicBool,
     debug_mock_active: AtomicBool,
     debug_mock_snapshot: Mutex<Option<QuotaSnapshot>>,
+    debug_work_override: Mutex<Option<local_telemetry::LiveWorkSummary>>,
+    debug_glass_tuning: Mutex<Option<serde_json::Value>>,
     refresh_sched: Mutex<RefreshSchedulerState>,
     http_client: Arc<AsyncMutex<reqwest::Client>>,
     cdp_lock: Arc<AsyncMutex<()>>,
@@ -115,9 +121,11 @@ struct AppState {
     bubble_engine: Mutex<bubble::BubbleEngine>,
     toast_state: Mutex<ToastQueueState>,
     tray_topmost: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    hidden_in_tray: AtomicBool,
     temp_unpinned: AtomicBool,
     active_detail_source: Mutex<Option<String>>,
     active_mica_rgb: Mutex<Option<(u8, u8, u8, bool)>>,
+    telemetry: Mutex<local_telemetry::LocalTelemetry>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -687,7 +695,8 @@ async fn capture_backdrop(window: WebviewWindow, force: Option<bool>) -> Respons
 
             if let Ok(bytes) = tauri::async_runtime::spawn_blocking(move || {
                 if let Some((dw, dh, rgba)) =
-                    grab_region_rgba(cx0, cy0, cw, ch, target_dw, target_dh, true)
+                    dxgi_capture::capture_region_rgba(cx0, cy0, cw, ch, target_dw, target_dh, true, true)
+                        .or_else(|| grab_region_rgba(cx0, cy0, cw, ch, target_dw, target_dh, true))
                 {
                     let hash = fnv1a_backdrop_hash(cx0, cy0, cw, ch, dw, dh, &rgba);
                     let same_prev = state_arc
@@ -755,6 +764,7 @@ async fn capture_monitor_snapshot(window: WebviewWindow) -> Response {
             let target_dh = (mh / div).max(8);
 
             if let Ok(bytes) = tauri::async_runtime::spawn_blocking(move || {
+                // 拖动瞬间走 GDI 抓取（不含鼠标光标）；静态刷新仍走 DXGI
                 if let Some((dw, dh, rgba)) =
                     grab_region_rgba(mx, my, mw, mh, target_dw, target_dh, false)
                 {
@@ -1209,7 +1219,7 @@ fn evaluate_edge_snap(window: &WebviewWindow, state: &Arc<AppState>) -> bool {
 fn is_window_capture_excluded(lbl: &str, mat: &str, is_shaped_main: bool) -> bool {
     match lbl {
         "main" => is_shaped_main || mat == "liquid_glass",
-        "toast" | "detail" | "settings" => mat == "liquid_glass",
+        "toast" | "detail" | "settings" | "insights" => mat == "liquid_glass",
         _ => false,
     }
 }
@@ -1539,7 +1549,7 @@ fn set_notch_width(
     if !width.is_finite() {
         return;
     }
-    let new_w = width.clamp(240.0, 760.0);
+    let new_w = width.clamp(240.0, 820.0);
     if let Ok(mut nw) = state.notch_width.lock() {
         *nw = Some(new_w);
     }
@@ -1797,7 +1807,7 @@ fn is_foreground_fullscreen(app: &AppHandle) -> bool {
         if fg.is_null() {
             return false;
         }
-        for lbl in ["main", "settings", "toast", "detail"] {
+        for lbl in ["main", "settings", "toast", "detail", "insights"] {
             if let Some(w) = app.get_webview_window(lbl) {
                 if let Ok(h) = w.hwnd() {
                     if h.0 as *mut core::ffi::c_void == fg {
@@ -2034,6 +2044,140 @@ async fn open_settings_window(app: AppHandle) -> Result<(), String> {
 fn reveal_settings_window(app: AppHandle, height: f64) -> Result<(), String> {
     let _ = height;
     reveal_popup_window(&app, "settings", 468.0, 468.0, 468.0, 468.0, true)
+}
+
+fn compute_centered_window_pos(app: &AppHandle, sw: f64, sh: f64) -> Option<(f64, f64)> {
+    let main_win = app.get_webview_window("main")?;
+    let mon = main_win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| main_win.primary_monitor().ok().flatten())?;
+    let scale = mon.scale_factor();
+    let mx = mon.position().x as f64 / scale;
+    let my = mon.position().y as f64 / scale;
+    let mw = mon.size().width as f64 / scale;
+    let mh = mon.size().height as f64 / scale;
+    let tx = (mx + (mw - sw) * 0.5).clamp(mx + 8.0, (mx + mw - sw - 8.0).max(mx + 8.0));
+    let ty = (my + (mh - sh) * 0.5).clamp(my + 8.0, (my + mh - sh - 44.0).max(my + 8.0));
+    Some((tx, ty))
+}
+
+fn open_insights_window_inner(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("insights") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let mut iw = 1100.0_f64;
+    let mut ih = 740.0_f64;
+    if let Some(mon) = app
+        .get_webview_window("main")
+        .and_then(|w| {
+            w.current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| w.primary_monitor().ok().flatten())
+        })
+        .or_else(|| app.primary_monitor().ok().flatten())
+    {
+        let scale = mon.scale_factor();
+        let wa = mon.work_area();
+        let max_w = ((wa.size.width as f64 / scale) * 0.90).max(900.0);
+        let max_h = ((wa.size.height as f64 / scale) * 0.90).max(640.0);
+        iw = iw.min(max_w);
+        ih = ih.min(max_h);
+    }
+    let pos_opt = compute_centered_window_pos(app, iw, ih);
+
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "insights",
+        tauri::WebviewUrl::App("insights.html".into()),
+    )
+    .title("用量洞察 - Antigravity 本机统计")
+    .inner_size(iw, ih)
+    .min_inner_size(900.0, 640.0)
+    .resizable(true)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .visible(false);
+
+    if let Some((tx, ty)) = pos_opt {
+        builder = builder.position(tx, ty);
+    } else {
+        builder = builder.center();
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("创建用量洞察窗口失败: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let st = app.state::<Arc<AppState>>();
+        let (mat, scheme) = st
+            .config
+            .lock()
+            .map(|c| (c.window_material.clone(), c.color_scheme.clone()))
+            .unwrap_or_else(|_| ("liquid_glass".to_string(), "system".to_string()));
+        apply_window_material(&win, &mat, false, &scheme);
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_insights_window(app: AppHandle) -> Result<(), String> {
+    open_insights_window_inner(&app)
+}
+
+#[tauri::command]
+fn reveal_insights_window(app: AppHandle, height: Option<f64>) -> Result<(), String> {
+    let _ = height;
+    let Some(win) = app.get_webview_window("insights") else {
+        return Ok(());
+    };
+    let win_clone = win.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let _ = app.run_on_main_thread(move || {
+        let _ = win_clone.show();
+        let _ = win_clone.set_focus();
+        let _ = win_clone.emit_to("insights", "backdrop-dirty", ());
+        let _ = done_tx.send(());
+    });
+    let _ = done_rx.recv();
+    Ok(())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://")
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '&' || c == '|')
+    {
+        return Err("仅允许打开安全的 https:// 链接".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("打开外部链接失败: {e}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = trimmed;
+    }
+    Ok(())
 }
 
 fn pct_color_hex(pct: Option<f64>, exhausted: bool) -> String {
@@ -3180,7 +3324,7 @@ fn open_compact_menu(
         .unwrap_or_else(|_| "full".to_string());
     let show_expand = cur_mode != "full";
     let menu_w = 156.0_f64;
-    let menu_h = if show_expand { 148.0_f64 } else { 114.0_f64 };
+    let menu_h = if show_expand { 182.0_f64 } else { 148.0_f64 };
 
     let (mat, scheme) = state
         .config
@@ -3311,8 +3455,11 @@ async fn compact_menu_action(
             let app_r = app.clone();
             let st_r = Arc::clone(&*state);
             tauri::async_runtime::spawn(async move {
-                let _ = run_refresh_inner(&app_r, &st_r).await;
+                let _ = run_refresh_inner(&app_r, &st_r, false).await;
             });
+        }
+        "insights" => {
+            open_insights_window_inner(&app)?;
         }
         "settings" => {
             open_settings_window_inner(&app)?;
@@ -3461,6 +3608,8 @@ fn record_refresh_outcome(
     cfg: &AppConfig,
     cache: &QuotaCache,
     snapshot: &QuotaSnapshot,
+    is_agy_only: bool,
+    included_agy: bool,
 ) {
     let now = api_client::now_unix_secs();
     let has_429 = snapshot.message.contains("429");
@@ -3468,17 +3617,24 @@ fn record_refresh_outcome(
     let fp = quota_fingerprint(cfg, cache);
 
     if let Ok(mut sched) = state.refresh_sched.lock() {
-        sched.last_refresh_ts = now;
-        if let Some(prev_fp) = &sched.last_quota_fingerprint {
-            if prev_fp == &fp {
-                sched.unchanged_rounds = sched.unchanged_rounds.saturating_add(1);
+        if is_agy_only {
+            sched.last_agy_refresh_ts = now;
+        } else {
+            sched.last_refresh_ts = now;
+            if included_agy {
+                sched.last_agy_refresh_ts = now;
+            }
+            if let Some(prev_fp) = &sched.last_quota_fingerprint {
+                if prev_fp == &fp {
+                    sched.unchanged_rounds = sched.unchanged_rounds.saturating_add(1);
+                } else {
+                    sched.unchanged_rounds = 0;
+                }
             } else {
                 sched.unchanged_rounds = 0;
             }
-        } else {
-            sched.unchanged_rounds = 0;
+            sched.last_quota_fingerprint = Some(fp);
         }
-        sched.last_quota_fingerprint = Some(fp);
 
         if is_fail {
             sched.backoff_failures = sched.backoff_failures.saturating_add(1);
@@ -3527,18 +3683,33 @@ fn collect_enabled_reset_ts(cfg: &AppConfig, cache: &QuotaCache) -> Vec<f64> {
     out
 }
 
-fn adaptive_interval_secs(unchanged_rounds: u32, idle_secs: u64, seed: u64) -> f64 {
+fn jitter_hash(seed: u64) -> u64 {
     let mut x = seed.wrapping_add(0x9e3779b97f4a7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
-    x ^= x >> 31;
+    x ^ (x >> 31)
+}
+
+fn fixed_interval_with_jitter(base_secs: i64, seed: u64) -> f64 {
+    let base = base_secs.max(60) as f64;
+    let max_jitter = (base * 0.10).min(60.0).round() as u64;
+    if max_jitter == 0 {
+        return base;
+    }
+    let span = max_jitter * 2 + 1;
+    let offset = (jitter_hash(seed) % span) as f64 - (max_jitter as f64);
+    (base + offset).max(30.0)
+}
+
+fn adaptive_interval_secs(unchanged_rounds: u32, idle_secs: u64, seed: u64) -> f64 {
+    let x = jitter_hash(seed);
 
     if idle_secs >= 300 {
-        (280 + (x % 41)) as f64
+        (555 + (x % 91)) as f64
     } else if unchanged_rounds < 2 {
-        (26 + (x % 9)) as f64
+        (39 + (x % 13)) as f64
     } else {
-        (80 + (x % 21)) as f64
+        (105 + (x % 31)) as f64
     }
 }
 
@@ -3552,8 +3723,104 @@ fn clear_debug_mock_state(app: &AppHandle, state: &Arc<AppState>) {
     }
 }
 
-async fn run_refresh_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSnapshot {
+fn record_telemetry_observations(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    cfg: &AppConfig,
+    cache: &QuotaCache,
+    snapshot: &QuotaSnapshot,
+) {
+    if !cache.agy.ok {
+        return;
+    }
+    let now = api_client::now_unix_secs();
+    let updated_badges = state.telemetry.lock().ok().and_then(|mut tel| {
+        let mut changed = false;
+        if cfg.show_ag_gemini && snapshot.flash_ids.iter().any(|id| id == "ag_gem") {
+            if let Some(pct) = cache.agy.gem_cur_raw_pct.or(cache.agy.gem_cur_pct) {
+                if tel.record_quota_observation(
+                    &state.data_dir,
+                    "ag_gem",
+                    pct,
+                    cache.agy.gem_cur_reset_ts,
+                    now,
+                ) {
+                    changed = true;
+                }
+            }
+            if let Some(wk_pct) = cache.agy.gem_wk_raw_pct.or(cache.agy.gem_wk_pct) {
+                if tel.record_quota_observation(
+                    &state.data_dir,
+                    "ag_gem_wk",
+                    wk_pct,
+                    cache.agy.gem_wk_reset_ts,
+                    now,
+                ) {
+                    changed = true;
+                }
+            }
+        }
+        if cfg.show_ag_cg && snapshot.flash_ids.iter().any(|id| id == "ag_cg") {
+            if let Some(pct) = cache.agy.cg_cur_raw_pct.or(cache.agy.cg_cur_pct) {
+                if tel.record_quota_observation(
+                    &state.data_dir,
+                    "ag_cg",
+                    pct,
+                    cache.agy.cg_cur_reset_ts,
+                    now,
+                ) {
+                    changed = true;
+                }
+            }
+            if let Some(wk_pct) = cache.agy.cg_wk_raw_pct.or(cache.agy.cg_wk_pct) {
+                if tel.record_quota_observation(
+                    &state.data_dir,
+                    "ag_cg_wk",
+                    wk_pct,
+                    cache.agy.cg_wk_reset_ts,
+                    now,
+                ) {
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            Some(tel.build_pool_badges())
+        } else {
+            None
+        }
+    });
+    if let Some(badges) = updated_badges {
+        let _ = app.emit("telemetry-updated", &badges);
+    }
+}
+
+async fn run_refresh_inner(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    allow_skip_recent_agy: bool,
+) -> QuotaSnapshot {
     clear_debug_mock_state(app, state);
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let now = api_client::now_unix_secs();
+    let recent_agy = state
+        .refresh_sched
+        .lock()
+        .map(|s| s.last_agy_refresh_ts > 0.0 && (now - s.last_agy_refresh_ts) < 20.0)
+        .unwrap_or(false);
+    let skip_agy = allow_skip_recent_agy && recent_agy;
+    let has_non_agy = cfg.show_gemini || cfg.show_studio;
+    if skip_agy && !has_non_agy {
+        if let Ok(mut sched) = state.refresh_sched.lock() {
+            sched.last_refresh_ts = now;
+        }
+        return current_snapshot(state, Vec::new());
+    }
+
     if state
         .refreshing
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -3564,11 +3831,6 @@ async fn run_refresh_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSnaps
     let _guard = RefreshGuard(&state.refreshing);
     let _ = app.emit("quota-syncing", ());
 
-    let cfg = state
-        .config
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
     let mut cache = state
         .cache
         .lock()
@@ -3587,11 +3849,233 @@ async fn run_refresh_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSnaps
         &cfg,
         &mut cache,
         &mut history,
+        skip_agy,
     )
     .await;
 
-    record_refresh_outcome(state, &cfg, &cache, &snapshot);
+    record_refresh_outcome(state, &cfg, &cache, &snapshot, false, !skip_agy);
+    if !skip_agy {
+        record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
+    }
     commit_snapshot(app, state, cache, history, snapshot)
+}
+
+async fn run_agy_targeted_refresh(app: &AppHandle, state: &Arc<AppState>) -> QuotaSnapshot {
+    clear_debug_mock_state(app, state);
+    let cfg = state
+        .config
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if cfg.refresh_seconds == 0 {
+        return current_snapshot(state, Vec::new());
+    }
+    if state
+        .refreshing
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return current_snapshot(state, Vec::new());
+    }
+    let _guard = RefreshGuard(&state.refreshing);
+    let _ = app.emit("quota-syncing", ());
+
+    let mut cache = state
+        .cache
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let mut history = state
+        .history
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let snapshot = api_client::refresh_agy_only(
+        &state.http_client,
+        &state.cdp_lock,
+        &state.data_dir,
+        &cfg,
+        &mut cache,
+        &mut history,
+    )
+    .await;
+
+    record_refresh_outcome(state, &cfg, &cache, &snapshot, true, true);
+    record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
+    commit_snapshot(app, state, cache, history, snapshot)
+}
+
+#[tauri::command]
+fn get_local_telemetry(
+    state: tauri::State<'_, Arc<AppState>>,
+    pool: Option<String>,
+    window: Option<String>,
+) -> local_telemetry::TelemetryPayload {
+    let resolved_pool = pool
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| state.active_detail_source.lock().ok().and_then(|g| g.clone()))
+        .unwrap_or_else(|| "ag_gem".to_string());
+    let resolved_window = window
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "5h".to_string());
+    state
+        .telemetry
+        .lock()
+        .map(|tel| tel.build_payload(&resolved_pool, &resolved_window))
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_telemetry_badges(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> HashMap<String, local_telemetry::PoolBadge> {
+    state
+        .telemetry
+        .lock()
+        .map(|tel| tel.build_pool_badges())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_live_work_summary(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> local_telemetry::LiveWorkSummary {
+    if let Ok(g) = state.debug_work_override.lock() {
+        if let Some(ref ov) = *g {
+            return ov.clone();
+        }
+    }
+    state
+        .telemetry
+        .lock()
+        .map(|tel| tel.live_work_summary())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_insights_data(
+    state: tauri::State<'_, Arc<AppState>>,
+    pool: Option<String>,
+    window: Option<String>,
+    granularity: Option<String>,
+) -> local_telemetry::InsightsPayload {
+    let p = pool.unwrap_or_else(|| "all".to_string());
+    let w = window.unwrap_or_else(|| "5h".to_string());
+    let g = granularity.unwrap_or_else(|| "auto".to_string());
+    let pool_resets = state
+        .cache
+        .lock()
+        .map(|c| {
+            HashMap::from([
+                ("ag_gem", (c.agy.gem_cur_reset_ts, c.agy.gem_wk_reset_ts)),
+                ("ag_cg", (c.agy.cg_cur_reset_ts, c.agy.cg_wk_reset_ts)),
+            ])
+        })
+        .unwrap_or_default();
+    let mut payload = state
+        .telemetry
+        .lock()
+        .map(|tel| tel.build_insights_payload(&p, &w, &g, &pool_resets))
+        .unwrap_or_default();
+
+    let ov_opt = state
+        .debug_work_override
+        .lock()
+        .ok()
+        .and_then(|ov| ov.clone());
+    if let Some(ov) = ov_opt {
+        for (pid, p_live) in &ov.by_source {
+            if let Some(badge) = payload.pool_badges.get_mut(pid) {
+                badge.running_count = p_live.running_count;
+                badge.attention_count = p_live.waiting_count.saturating_add(p_live.stalled_count);
+                badge.burn_rate_tpm = p_live.burn_rate_tpm;
+            }
+        }
+        if let Some(gem_live) = ov.by_source.get("ag_gem") {
+            let target_idx = payload
+                .sessions
+                .iter()
+                .position(|s| s.pool == "ag_gem")
+                .or_else(|| (!payload.sessions.is_empty()).then_some(0));
+            if let Some(idx) = target_idx {
+                let s = &mut payload.sessions[idx];
+                let is_run = gem_live.top_state == "running";
+                s.work_state = gem_live.top_state.clone();
+                s.action_label = gem_live.top_action.clone();
+                s.state_secs = gem_live.top_state_secs;
+                s.burn_rate_tpm = gem_live.burn_rate_tpm;
+                s.is_active = is_run;
+                if is_run {
+                    s.last_output_tps = Some(86.0);
+                    if s.context_pct <= 0.0 || s.context_limit == 0 {
+                        s.context_tokens = 184_000;
+                        s.context_limit = 512_000;
+                        s.context_pct = 36.0;
+                    }
+                }
+                if let Some(inst) = s.instances.first_mut() {
+                    inst.work_state = gem_live.top_state.clone();
+                    inst.action_label = gem_live.top_action.clone();
+                    inst.state_secs = gem_live.top_state_secs;
+                    inst.burn_rate_tpm = gem_live.burn_rate_tpm;
+                    inst.is_active = is_run;
+                    if is_run {
+                        inst.last_output_tps = Some(86.0);
+                        if inst.context_pct <= 0.0 || inst.context_limit == 0 {
+                            inst.context_tokens = 184_000;
+                            inst.context_limit = 512_000;
+                            inst.context_pct = 36.0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    payload
+}
+
+#[tauri::command]
+fn get_pricing_info(state: tauri::State<'_, Arc<AppState>>) -> local_telemetry::PricingCache {
+    state
+        .telemetry
+        .lock()
+        .map(|tel| tel.get_pricing_info())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn sync_pricing_now(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<local_telemetry::PricingCache, String> {
+    let client = {
+        let guard = state.http_client.lock().await;
+        guard.clone()
+    };
+    let pricing = local_telemetry::sync_pricing_from_litellm(&client).await?;
+    let badges = state.telemetry.lock().ok().map(|mut tel| {
+        tel.set_pricing(pricing.clone());
+        tel.build_pool_badges()
+    });
+    if let Some(b) = badges {
+        let _ = app.emit("telemetry-updated", &b);
+    }
+    let _ = app.emit("pricing-updated", &pricing);
+    Ok(pricing)
+}
+
+#[tauri::command]
+fn export_telemetry_data(
+    state: tauri::State<'_, Arc<AppState>>,
+    format: String,
+) -> Result<String, String> {
+    let tel = state
+        .telemetry
+        .lock()
+        .map_err(|_| "遥测状态锁定失败".to_string())?;
+    tel.export_data(&format)
 }
 
 #[tauri::command]
@@ -3605,7 +4089,7 @@ async fn refresh_quota(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<QuotaSnapshot, String> {
     reset_refresh_backoff(&state);
-    Ok(run_refresh_inner(&app, &state).await)
+    Ok(run_refresh_inner(&app, &state, false).await)
 }
 
 #[tauri::command]
@@ -3622,12 +4106,390 @@ fn apply_debug_mock_snapshot(
     Ok(())
 }
 
+const DEBUG_PREVIEW_TARGETS: [(&str, &str); 3] = [
+    ("debug_preview_full", "full"),
+    ("debug_preview_dock", "dock-right"),
+    ("debug_preview_notch", "notch"),
+];
+
+fn close_debug_preview_windows(app: &AppHandle) {
+    for (lbl, _) in DEBUG_PREVIEW_TARGETS {
+        if let Some(w) = app.get_webview_window(lbl) {
+            let _ = w.destroy();
+        }
+    }
+}
+
+fn build_debug_work_summary(mode: &str) -> Result<local_telemetry::LiveWorkSummary, String> {
+    let mut by_source = HashMap::new();
+    by_source.insert(
+        "ag_cg".to_string(),
+        local_telemetry::PoolLiveState {
+            pool: "ag_cg".to_string(),
+            top_state: "idle".to_string(),
+            ..Default::default()
+        },
+    );
+
+    let (gem_pool, summary) = match mode {
+        "running" => {
+            let tip = "模拟运行任务 · 思考输出 · 42K/m".to_string();
+            let pool_st = local_telemetry::PoolLiveState {
+                pool: "ag_gem".to_string(),
+                top_state: "running".to_string(),
+                running_count: 1,
+                waiting_count: 0,
+                stalled_count: 0,
+                just_done_count: 0,
+                top_action: "思考输出".to_string(),
+                top_state_secs: 6,
+                active_model: "Neon".to_string(),
+                burn_rate_tpm: 42_000.0,
+                tooltip_lines: vec![tip.clone()],
+            };
+            let sum = local_telemetry::LiveWorkSummary {
+                running_count: 1,
+                attention_count: 0,
+                just_done_count: 0,
+                error_streak_count: 0,
+                total_burn_rate_tpm: 42_000.0,
+                top_state: "running".to_string(),
+                top_action: "思考输出".to_string(),
+                top_state_secs: 6,
+                top_title: "模拟运行任务".to_string(),
+                tooltip_lines: vec![tip],
+                by_source: HashMap::new(),
+            };
+            (pool_st, sum)
+        }
+        "waiting_approval" => {
+            let tip = "模拟审批任务 · 等待审批 25s".to_string();
+            let pool_st = local_telemetry::PoolLiveState {
+                pool: "ag_gem".to_string(),
+                top_state: "waiting_approval".to_string(),
+                running_count: 0,
+                waiting_count: 1,
+                stalled_count: 0,
+                just_done_count: 0,
+                top_action: "等待审批".to_string(),
+                top_state_secs: 25,
+                active_model: "Neon".to_string(),
+                burn_rate_tpm: 0.0,
+                tooltip_lines: vec![tip.clone()],
+            };
+            let sum = local_telemetry::LiveWorkSummary {
+                running_count: 0,
+                attention_count: 1,
+                just_done_count: 0,
+                error_streak_count: 0,
+                total_burn_rate_tpm: 0.0,
+                top_state: "waiting_approval".to_string(),
+                top_action: "等待审批".to_string(),
+                top_state_secs: 25,
+                top_title: "模拟审批任务".to_string(),
+                tooltip_lines: vec![tip],
+                by_source: HashMap::new(),
+            };
+            (pool_st, sum)
+        }
+        "stalled" => {
+            let tip = "模拟卡顿任务 · 响应卡顿 128s".to_string();
+            let pool_st = local_telemetry::PoolLiveState {
+                pool: "ag_gem".to_string(),
+                top_state: "stalled".to_string(),
+                running_count: 0,
+                waiting_count: 0,
+                stalled_count: 1,
+                just_done_count: 0,
+                top_action: "响应卡顿".to_string(),
+                top_state_secs: 128,
+                active_model: "Neon".to_string(),
+                burn_rate_tpm: 0.0,
+                tooltip_lines: vec![tip.clone()],
+            };
+            let sum = local_telemetry::LiveWorkSummary {
+                running_count: 0,
+                attention_count: 1,
+                just_done_count: 0,
+                error_streak_count: 0,
+                total_burn_rate_tpm: 0.0,
+                top_state: "stalled".to_string(),
+                top_action: "响应卡顿".to_string(),
+                top_state_secs: 128,
+                top_title: "模拟卡顿任务".to_string(),
+                tooltip_lines: vec![tip],
+                by_source: HashMap::new(),
+            };
+            (pool_st, sum)
+        }
+        "just_done" => {
+            let tip = "模拟完成任务 · 已完成 (12s前)".to_string();
+            let pool_st = local_telemetry::PoolLiveState {
+                pool: "ag_gem".to_string(),
+                top_state: "just_done".to_string(),
+                running_count: 0,
+                waiting_count: 0,
+                stalled_count: 0,
+                just_done_count: 1,
+                top_action: "已完成".to_string(),
+                top_state_secs: 12,
+                active_model: String::new(),
+                burn_rate_tpm: 0.0,
+                tooltip_lines: vec![tip.clone()],
+            };
+            let sum = local_telemetry::LiveWorkSummary {
+                running_count: 0,
+                attention_count: 0,
+                just_done_count: 1,
+                error_streak_count: 0,
+                total_burn_rate_tpm: 0.0,
+                top_state: "just_done".to_string(),
+                top_action: "已完成".to_string(),
+                top_state_secs: 12,
+                top_title: "模拟完成任务".to_string(),
+                tooltip_lines: vec![tip],
+                by_source: HashMap::new(),
+            };
+            (pool_st, sum)
+        }
+        _ => return Err(format!("不支持的模拟工作态: {mode}")),
+    };
+
+    by_source.insert("ag_gem".to_string(), gem_pool);
+    let mut out = summary;
+    out.by_source = by_source;
+    Ok(out)
+}
+
+#[tauri::command]
+async fn toggle_debug_preview_all(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    enable: bool,
+) -> Result<bool, String> {
+    close_debug_preview_windows(&app);
+    if !enable {
+        return Ok(false);
+    }
+
+    let cur_mode = state
+        .mode
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "full".to_string());
+    let (enabled_count, mat, scheme) = state
+        .config
+        .lock()
+        .map(|cfg| {
+            (
+                enabled_source_count(&cfg),
+                cfg.window_material.clone(),
+                cfg.color_scheme.clone(),
+            )
+        })
+        .unwrap_or_else(|_| (3, "liquid_glass".to_string(), "system".to_string()));
+    let full_h = state
+        .full_height
+        .lock()
+        .map(|h| (*h).clamp(240.0, 520.0))
+        .unwrap_or(340.0);
+    let dock_h = compute_dock_height(enabled_count, mat != "liquid_glass");
+    let notch_w = state
+        .notch_width
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or_else(|| compute_notch_width(enabled_count));
+
+    let mon_opt = app
+        .get_webview_window("main")
+        .and_then(|w| {
+            w.current_monitor()
+                .ok()
+                .flatten()
+                .or_else(|| w.primary_monitor().ok().flatten())
+        })
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let (scale, mx, my, mw, mh) = if let Some(ref mon) = mon_opt {
+        let s = mon.scale_factor();
+        let wa = mon.work_area();
+        (
+            s,
+            wa.position.x as f64 / s,
+            wa.position.y as f64 / s,
+            wa.size.width as f64 / s,
+            wa.size.height as f64 / s,
+        )
+    } else {
+        (1.0, 0.0, 0.0, 1280.0, 800.0)
+    };
+
+    let main_center_x = app
+        .get_webview_window("main")
+        .and_then(|w| {
+            let s = mon_opt.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0);
+            let pos = w.outer_position().ok()?;
+            let sz = w.outer_size().ok()?;
+            Some((pos.x as f64 + sz.width as f64 * 0.5) / s)
+        })
+        .unwrap_or(mx + mw * 0.5);
+
+    let targets: Vec<(&str, &str, f64, f64)> = match cur_mode.as_str() {
+        "full" => vec![
+            ("debug_preview_dock", "dock-right", DOCK_W, dock_h),
+            ("debug_preview_notch", "notch", notch_w, NOTCH_H),
+        ],
+        "dock-right" | "dock-left" => vec![
+            ("debug_preview_full", "full", FULL_W, full_h),
+            ("debug_preview_notch", "notch", notch_w, NOTCH_H),
+        ],
+        _ => vec![
+            ("debug_preview_full", "full", FULL_W, full_h),
+            ("debug_preview_dock", "dock-right", DOCK_W, dock_h),
+        ],
+    };
+
+    let gap = edge_gap_for_material(&mat);
+    for (lbl, pmode, w, h) in targets {
+        let (tx, ty) = match pmode {
+            "notch" => (mx + (mw - w) * 0.5, my + gap),
+            "dock-right" => (mx + mw - w - gap, my + (mh - h) * 0.5),
+            _ => {
+                let raw_x = if main_center_x < mx + mw * 0.5 {
+                    mx + mw * 0.65 - w * 0.5
+                } else {
+                    mx + mw * 0.35 - w * 0.5
+                };
+                let max_x = (mx + mw - w - DOCK_W - gap - 20.0).max(mx + 16.0);
+                let px = raw_x.clamp(mx + 16.0, max_x);
+                let min_y = my + NOTCH_H + gap + 16.0;
+                let max_y = (my + mh - h - 16.0).max(min_y);
+                let py = (my + (mh - h) * 0.5).clamp(min_y, max_y);
+                (px, py)
+            }
+        };
+
+        let win = tauri::WebviewWindowBuilder::new(
+            &app,
+            lbl,
+            tauri::WebviewUrl::App(format!("index.html?preview_mode={pmode}").into()),
+        )
+        .title(format!("同屏预览 - {pmode}"))
+        .inner_size(w, h)
+        .position(tx, ty)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .visible(true)
+        .build()
+        .map_err(|e| format!("创建同屏预览窗口({pmode})失败: {e}"))?;
+
+        #[cfg(target_os = "windows")]
+        {
+            apply_window_material(&win, &mat, shaped_for_mode(&mat, pmode), &scheme);
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
+            };
+            let px = (tx * scale).round() as i32;
+            let py = (ty * scale).round() as i32;
+            let pw = (w * scale).round().max(1.0) as i32;
+            let ph = (h * scale).round().max(1.0) as i32;
+            if let Ok(hwnd) = win.hwnd() {
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd.0 as *mut core::ffi::c_void,
+                        std::ptr::null_mut(),
+                        px,
+                        py,
+                        pw,
+                        ph,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = (&win, scale);
+    }
+
+    Ok(true)
+}
+
+#[tauri::command]
+fn apply_debug_work_state(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    mode: String,
+) -> Result<local_telemetry::LiveWorkSummary, String> {
+    let trimmed = mode.trim();
+    if trimmed.is_empty() || trimmed == "clear" {
+        if let Ok(mut g) = state.debug_work_override.lock() {
+            *g = None;
+        }
+        let real = state
+            .telemetry
+            .lock()
+            .map(|tel| tel.live_work_summary())
+            .unwrap_or_default();
+        let _ = app.emit("work-status-updated", &real);
+        return Ok(real);
+    }
+
+    let summary = build_debug_work_summary(trimmed)?;
+    if let Ok(mut g) = state.debug_work_override.lock() {
+        *g = Some(summary.clone());
+    }
+    let _ = app.emit("work-status-updated", &summary);
+    Ok(summary)
+}
+
+#[tauri::command]
+fn apply_debug_glass_tuning(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    tuning: Option<serde_json::Value>,
+) -> Result<(), String> {
+    if let Ok(mut g) = state.debug_glass_tuning.lock() {
+        *g = tuning.clone();
+    }
+    let _ = app.emit("glass-tuning-updated", &tuning);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_debug_glass_tuning(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Option<serde_json::Value> {
+    state
+        .debug_glass_tuning
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
 #[tauri::command]
 fn clear_debug_mock(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<QuotaSnapshot, String> {
     clear_debug_mock_state(&app, &state);
+    if let Ok(mut g) = state.debug_work_override.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = state.debug_glass_tuning.lock() {
+        *g = None;
+    }
+    let _ = app.emit("glass-tuning-updated", Option::<serde_json::Value>::None);
+    close_debug_preview_windows(&app);
+    let real_work = state
+        .telemetry
+        .lock()
+        .map(|tel| tel.live_work_summary())
+        .unwrap_or_default();
+    let _ = app.emit("work-status-updated", &real_work);
     let real_snap = current_snapshot(&state, Vec::new());
     let _ = app.emit("quota-updated", &real_snap);
     Ok(real_snap)
@@ -3666,10 +4528,14 @@ async fn calibrate_all_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSna
         &cfg,
         &mut cache,
         &mut history,
+        |msg| {
+            let _ = app.emit("calibrate-progress", msg);
+        },
     )
     .await;
 
-    record_refresh_outcome(state, &cfg, &cache, &snapshot);
+    record_refresh_outcome(state, &cfg, &cache, &snapshot, false, true);
+    record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
     commit_snapshot(app, state, cache, history, snapshot)
 }
 
@@ -3724,6 +4590,14 @@ fn open_login_browser(
                 .await
                 .unwrap_or(false);
                 if !running {
+                    if consecutive_ready == 0 {
+                        let dir_prune = data_dir.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            cdp::prune_browser_profile(&dir_prune);
+                        });
+                        let _ = app_bg.emit("login-status", "done");
+                        return;
+                    }
                     tokio::time::sleep(Duration::from_millis(500)).await;
                     let _ = app_bg.emit("login-status", "calibrating");
                     for _ in 0..150 {
@@ -3744,99 +4618,31 @@ fn open_login_browser(
                 consecutive_ready += 1;
                 if consecutive_ready >= 2 {
                     let _ = app_bg.emit("login-status", "calibrating");
+                    let _ = app_bg.emit("quota-syncing", ());
 
-                    let mut acquired = false;
+                    // 登完立刻优雅关闭可视登录窗口，释放 browser_profile 文件锁后转后台无头静默校准
+                    cdp::close_browser_on_port(port).await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    })
+                    .await;
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+
                     for _ in 0..150 {
-                        if state_bg
-                            .refreshing
-                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_ok()
-                        {
-                            acquired = true;
+                        if !state_bg.refreshing.load(Ordering::SeqCst) {
                             break;
                         }
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     }
-                    let _refresh_guard = if acquired {
-                        Some(RefreshGuard(&state_bg.refreshing))
-                    } else {
-                        None
-                    };
-                    let _ = app_bg.emit("quota-syncing", ());
-
-                    let cfg = state_bg
-                        .config
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    let want_gem = cfg.show_gemini;
-                    let want_agy = cfg.show_ag_gemini || cfg.show_ag_cg;
-                    let want_studio = cfg.show_studio;
-
-                    let batch_res = {
-                        let _cdp_guard = state_bg.cdp_lock.lock().await;
-                        cdp::calibrate_on_existing_port(
-                            port,
-                            &data_dir,
-                            want_gem,
-                            want_agy,
-                            want_studio,
-                        )
-                        .await
-                    };
-
-                    match batch_res {
-                        Ok(batch) => {
-                            cdp::close_browser_on_port(port).await;
-                            tokio::time::sleep(Duration::from_millis(250)).await;
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                            })
-                            .await;
-
-                            let mut cache = state_bg
-                                .cache
-                                .lock()
-                                .map(|g| g.clone())
-                                .unwrap_or_default();
-                            let mut history = state_bg
-                                .history
-                                .lock()
-                                .map(|g| g.clone())
-                                .unwrap_or_default();
-                            let snapshot = api_client::snapshot_from_cdp_batch(
-                                &data_dir,
-                                &cfg,
-                                &mut cache,
-                                &mut history,
-                                batch,
-                            );
-                            commit_snapshot(&app_bg, &state_bg, cache, history, snapshot);
-                            let dir_prune = data_dir.clone();
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
-                                cdp::prune_browser_profile(&dir_prune);
-                            });
-                            let _ = app_bg.emit("login-status", "done");
-                            return;
-                        }
-                        Err(_) => {
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                            })
-                            .await;
-                            drop(_refresh_guard);
-                            tokio::time::sleep(Duration::from_millis(300)).await;
-                            let _ = calibrate_all_inner(&app_bg, &state_bg).await;
-                            let dir_prune = data_dir.clone();
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
-                                cdp::prune_browser_profile(&dir_prune);
-                            });
-                            let _ = app_bg.emit("login-status", "done");
-                            return;
-                        }
-                    }
+                    let _ = calibrate_all_inner(&app_bg, &state_bg).await;
+                    let dir_prune = data_dir.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        cdp::prune_browser_profile(&dir_prune);
+                    });
+                    let _ = app_bg.emit("login-status", "done");
+                    return;
                 }
             } else {
                 consecutive_ready = 0;
@@ -3872,7 +4678,7 @@ fn save_config(
     if new_config.refresh_seconds < 0 {
         new_config.refresh_seconds = -1;
     } else if new_config.refresh_seconds > 0 {
-        new_config.refresh_seconds = new_config.refresh_seconds.clamp(15, 3600);
+        new_config.refresh_seconds = new_config.refresh_seconds.clamp(60, 3600);
     }
     if new_config.theme.is_empty() {
         new_config.theme = "charcoal".to_string();
@@ -3984,6 +4790,14 @@ fn save_config(
                 if let Some(wd) = app_m.get_webview_window("detail") {
                     apply_window_material(&wd, &mat_m, false, &scheme_m);
                 }
+                if let Some(wi) = app_m.get_webview_window("insights") {
+                    apply_window_material(&wi, &mat_m, false, &scheme_m);
+                }
+                for (plbl, pmode) in DEBUG_PREVIEW_TARGETS {
+                    if let Some(wp) = app_m.get_webview_window(plbl) {
+                        apply_window_material(&wp, &mat_m, shaped_for_mode(&mat_m, pmode), &scheme_m);
+                    }
+                }
                 if let Some(wt) = app_m.get_webview_window("toast") {
                     if mat_changed {
                         clear_toast_backdrop(&wt);
@@ -4043,7 +4857,7 @@ fn save_config(
         let app_bg = app.clone();
         let state_bg = Arc::clone(&*state);
         tauri::async_runtime::spawn(async move {
-            let _ = run_refresh_inner(&app_bg, &state_bg).await;
+            let _ = run_refresh_inner(&app_bg, &state_bg, false).await;
         });
     }
 
@@ -4079,6 +4893,14 @@ fn sync_system_theme(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) {
             }
             if let Some(wd) = app_m.get_webview_window("detail") {
                 apply_window_material(&wd, &mat, false, &scheme);
+            }
+            if let Some(wi) = app_m.get_webview_window("insights") {
+                apply_window_material(&wi, &mat, false, &scheme);
+            }
+            for (plbl, pmode) in DEBUG_PREVIEW_TARGETS {
+                if let Some(wp) = app_m.get_webview_window(plbl) {
+                    apply_window_material(&wp, &mat, shaped_for_mode(&mat, pmode), &scheme);
+                }
             }
             if let Some(wt) = app_m.get_webview_window("toast") {
                 if wt.is_visible().unwrap_or(false) {
@@ -4273,6 +5095,8 @@ fn main() {
     api_client::seed_history_from_cache(&cfg, &cache, &mut history);
     let init_channels = api_client::default_channel_states(&data_dir, &cache);
     let bubble_engine = bubble::BubbleEngine::new(&data_dir);
+    let mut telemetry = local_telemetry::LocalTelemetry::new(&data_dir);
+    let _ = telemetry.scan_incremental();
 
     let has_cached = (cfg.show_gemini && (cache.current_pct.is_some() || cache.weekly_pct.is_some()))
         || (cfg.show_ag_gemini && (cache.agy.gem_cur_pct.is_some() || cache.agy.gem_wk_pct.is_some()))
@@ -4315,6 +5139,8 @@ fn main() {
         login_watching: AtomicBool::new(false),
         debug_mock_active: AtomicBool::new(false),
         debug_mock_snapshot: Mutex::new(None),
+        debug_work_override: Mutex::new(None),
+        debug_glass_tuning: Mutex::new(None),
         refresh_sched: Mutex::new(RefreshSchedulerState::default()),
         http_client: Arc::new(AsyncMutex::new(http_client)),
         cdp_lock: Arc::new(AsyncMutex::new(())),
@@ -4323,9 +5149,11 @@ fn main() {
         bubble_engine: Mutex::new(bubble_engine),
         toast_state: Mutex::new(ToastQueueState::default()),
         tray_topmost: Mutex::new(None),
+        hidden_in_tray: AtomicBool::new(false),
         temp_unpinned: AtomicBool::new(false),
         active_detail_source: Mutex::new(None),
         active_mica_rgb: Mutex::new(None),
+        telemetry: Mutex::new(telemetry),
     });
 
     let state_for_setup = Arc::clone(&state);
@@ -4378,6 +5206,8 @@ fn main() {
                 init_topmost,
                 None::<&str>,
             )?;
+            let item_insights =
+                MenuItem::with_id(app, "tray_insights", "用量洞察...", true, None::<&str>)?;
             let item_settings =
                 MenuItem::with_id(app, "tray_settings", "偏好设置...", true, None::<&str>)?;
             let item_sep = PredefinedMenuItem::separator(app)?;
@@ -4393,6 +5223,7 @@ fn main() {
                     &item_toggle,
                     &item_refresh,
                     &item_topmost,
+                    &item_insights,
                     &item_settings,
                     &item_sep,
                     &item_exit,
@@ -4412,8 +5243,10 @@ fn main() {
                     "tray_toggle" => {
                         if let Some(w) = app.get_webview_window("main") {
                             if w.is_visible().unwrap_or(true) {
+                                state_for_tray.hidden_in_tray.store(true, Ordering::SeqCst);
                                 let _ = w.hide();
                             } else {
+                                state_for_tray.hidden_in_tray.store(false, Ordering::SeqCst);
                                 let _ = w.show();
                                 let _ = w.emit_to("main", "backdrop-dirty", ());
                             }
@@ -4424,7 +5257,7 @@ fn main() {
                         let app_r = app.clone();
                         let st_r = Arc::clone(&state_for_tray);
                         tauri::async_runtime::spawn(async move {
-                            let _ = run_refresh_inner(&app_r, &st_r).await;
+                            let _ = run_refresh_inner(&app_r, &st_r, false).await;
                         });
                     }
                     "tray_topmost" => {
@@ -4452,6 +5285,9 @@ fn main() {
                             let _ = app.emit("config-updated", &new_cfg);
                         }
                     }
+                    "tray_insights" => {
+                        let _ = open_insights_window_inner(app);
+                    }
                     "tray_settings" => {
                         let _ = open_settings_window_inner(app);
                     }
@@ -4476,7 +5312,7 @@ fn main() {
                 if !state_bg.debug_mock_active.load(Ordering::SeqCst)
                     && !state_bg.login_watching.load(Ordering::SeqCst)
                 {
-                    let _ = run_refresh_inner(&app_bg, &state_bg).await;
+                    let _ = run_refresh_inner(&app_bg, &state_bg, false).await;
                 }
 
                 loop {
@@ -4503,13 +5339,13 @@ fn main() {
                         (cfg_g.refresh_seconds, collect_enabled_reset_ts(&cfg_g, &cache_g))
                     };
 
-                    let should_refresh = {
+                    let (should_refresh, is_reset_due) = {
                         let mut sched = match state_bg.refresh_sched.lock() {
                             Ok(g) => g,
                             Err(_) => continue,
                         };
                         if now < sched.backoff_until_ts {
-                            false
+                            (false, false)
                         } else {
                             let mut reset_due = false;
                             for rts in reset_candidates {
@@ -4525,19 +5361,22 @@ fn main() {
                             }
 
                             if reset_due {
-                                true
+                                (true, true)
                             } else if refresh_seconds == 0 {
-                                false
+                                (false, false)
                             } else if refresh_seconds > 0 {
-                                (now - sched.last_refresh_ts) >= (refresh_seconds as f64)
+                                let seed = (sched.last_refresh_ts as u64)
+                                    ^ ((refresh_seconds as u64) << 12);
+                                let target = fixed_interval_with_jitter(refresh_seconds, seed);
+                                ((now - sched.last_refresh_ts) >= target, false)
                             } else {
                                 let idle_secs = get_user_idle_secs();
                                 if sched.was_away
                                     && idle_secs < 60
-                                    && (now - sched.last_refresh_ts) >= 30.0
+                                    && (now - sched.last_refresh_ts) >= 45.0
                                 {
                                     sched.was_away = false;
-                                    true
+                                    (true, false)
                                 } else {
                                     sched.was_away = idle_secs >= 300;
                                     let seed = (sched.last_refresh_ts as u64)
@@ -4547,15 +5386,181 @@ fn main() {
                                         idle_secs,
                                         seed,
                                     );
-                                    (now - sched.last_refresh_ts) >= target
+                                    ((now - sched.last_refresh_ts) >= target, false)
                                 }
                             }
                         }
                     };
 
                     if should_refresh {
-                        let _ = run_refresh_inner(&app_bg, &state_bg).await;
+                        let _ = run_refresh_inner(&app_bg, &state_bg, !is_reset_due).await;
                     }
+                }
+            });
+
+            // 3b. 事件驱动本机 Token 增量监听 & Antigravity 定向刷新
+            let app_tel = app.handle().clone();
+            let state_tel = Arc::clone(&state_for_setup);
+            tauri::async_runtime::spawn(async move {
+                let mut pending_agy_refresh_at: Option<f64> = None;
+                let mut last_work_key: Option<(
+                    u32,
+                    u32,
+                    u32,
+                    u32,
+                    String,
+                    String,
+                    String,
+                    u64,
+                    Vec<(String, String, u32, u32, u32, u32, String, String, u64)>,
+                )> = None;
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let scan_res = state_tel.telemetry.lock().ok().map(|mut tel| {
+                        let delta = tel.scan_incremental();
+                        let badges = if delta.new_turns > 0 {
+                            Some(tel.build_pool_badges())
+                        } else {
+                            None
+                        };
+                        let summary = tel.live_work_summary();
+                        (delta, badges, summary)
+                    });
+                    if let Some((delta, badges_opt, summary)) = scan_res {
+                        if delta.new_turns > 0 {
+                            if let Some(badges) = badges_opt {
+                                let _ = app_tel.emit("telemetry-updated", &badges);
+                            }
+                            pending_agy_refresh_at =
+                                Some(api_client::now_unix_secs() + 2.5);
+                        }
+                        let mut per_pool_key: Vec<(
+                            String,
+                            String,
+                            u32,
+                            u32,
+                            u32,
+                            u32,
+                            String,
+                            String,
+                            u64,
+                        )> = summary
+                            .by_source
+                            .iter()
+                            .map(|(k, v)| {
+                                (
+                                    k.clone(),
+                                    v.top_state.clone(),
+                                    v.running_count,
+                                    v.waiting_count,
+                                    v.stalled_count,
+                                    v.just_done_count,
+                                    v.top_action.clone(),
+                                    v.active_model.clone(),
+                                    v.burn_rate_tpm.round() as u64,
+                                )
+                            })
+                            .collect();
+                        per_pool_key.sort();
+                        let work_key = (
+                            summary.running_count,
+                            summary.attention_count,
+                            summary.just_done_count,
+                            summary.error_streak_count,
+                            summary.top_state.clone(),
+                            summary.top_action.clone(),
+                            summary.top_title.clone(),
+                            summary.total_burn_rate_tpm.round() as u64,
+                            per_pool_key,
+                        );
+                        let has_work_override = state_tel
+                            .debug_work_override
+                            .lock()
+                            .map(|g| g.is_some())
+                            .unwrap_or(false);
+                        if !has_work_override
+                            && (delta.runtime_changed
+                                || delta.new_turns > 0
+                                || last_work_key.as_ref() != Some(&work_key))
+                        {
+                            last_work_key = Some(work_key);
+                            let _ = app_tel.emit("work-status-updated", &summary);
+                        }
+                    }
+
+                    let Some(due_at) = pending_agy_refresh_at else {
+                        continue;
+                    };
+                    let now = api_client::now_unix_secs();
+                    if now < due_at {
+                        continue;
+                    }
+
+                    if state_tel.debug_mock_active.load(Ordering::SeqCst)
+                        || state_tel.login_watching.load(Ordering::SeqCst)
+                    {
+                        pending_agy_refresh_at = None;
+                        continue;
+                    }
+
+                    let (want_agy, is_manual_only) = state_tel
+                        .config
+                        .lock()
+                        .map(|c| (c.show_ag_gemini || c.show_ag_cg, c.refresh_seconds == 0))
+                        .unwrap_or((false, false));
+                    if !want_agy || is_manual_only {
+                        pending_agy_refresh_at = None;
+                        continue;
+                    }
+
+                    if state_tel.refreshing.load(Ordering::SeqCst) {
+                        continue;
+                    }
+
+                    let sched_state = state_tel
+                        .refresh_sched
+                        .lock()
+                        .map(|s| (s.backoff_until_ts, s.last_agy_refresh_ts))
+                        .unwrap_or((0.0, 0.0));
+                    if now < sched_state.0 {
+                        pending_agy_refresh_at = None;
+                        continue;
+                    }
+                    if sched_state.1 > 0.0 && (now - sched_state.1) < 10.0 {
+                        continue;
+                    }
+
+                    pending_agy_refresh_at = None;
+                    let _ = run_agy_targeted_refresh(&app_tel, &state_tel).await;
+                }
+            });
+
+            // 3c. 启动每日一次静默 LiteLLM 费率同步
+            let app_price = app.handle().clone();
+            let state_price = Arc::clone(&state_for_setup);
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let need_sync = state_price
+                    .telemetry
+                    .lock()
+                    .map(|tel| tel.pricing_needs_sync())
+                    .unwrap_or(false);
+                if !need_sync {
+                    return;
+                }
+                let client = {
+                    let guard = state_price.http_client.lock().await;
+                    guard.clone()
+                };
+                if let Ok(pricing) = local_telemetry::sync_pricing_from_litellm(&client).await {
+                    let badges = state_price.telemetry.lock().ok().map(|mut tel| {
+                        tel.set_pricing(pricing.clone());
+                        tel.build_pool_badges()
+                    });
+                    if let Some(b) = badges {
+                        let _ = app_price.emit("telemetry-updated", &b);
+                    }
+                    let _ = app_price.emit("pricing-updated", &pricing);
                 }
             });
 
@@ -4583,9 +5588,13 @@ fn main() {
 
             // 5. 主窗口恢复位置/形态 + 壳层效果 + 3 秒置顶/全屏避让守护 + 25ms 背景刷新探测
             if let Some(win) = app.get_webview_window("main") {
-                if let Ok(cfg_snap) = state_for_setup.config.lock().map(|g| g.clone()) {
-                    restore_main_window(&win, &cfg_snap);
-                }
+                let init_mode =
+                    if let Ok(cfg_snap) = state_for_setup.config.lock().map(|g| g.clone()) {
+                        restore_main_window(&win, &cfg_snap);
+                        cfg_snap.last_mode
+                    } else {
+                        "full".to_string()
+                    };
 
                 #[cfg(target_os = "windows")]
                 {
@@ -4636,7 +5645,138 @@ fn main() {
                                     set_window_topmost(&wd, !fs);
                                 }
                             }
+                            if let Some(wi) = h_apply.get_webview_window("insights") {
+                                if wi.is_visible().unwrap_or(false) {
+                                    set_window_topmost(&wi, !fs);
+                                }
+                            }
                         });
+                    });
+
+                    // DXGI 事件驱动液态玻璃背景脏区探测（静止 0% CPU，不可用时回退 250ms 前台窗口探测）
+                    let app_glass = app.handle().clone();
+                    let state_glass = Arc::clone(&state_for_setup);
+                    std::thread::spawn(move || {
+                        use windows_sys::Win32::Foundation::RECT;
+                        use windows_sys::Win32::UI::WindowsAndMessaging::{
+                            GetForegroundWindow, GetWindowRect,
+                        };
+                        let mut last_fg_state: Option<(isize, i32, i32, i32, i32)> = None;
+                        let mut last_emit_inst: Option<std::time::Instant> = None;
+                        loop {
+                            if app_glass.get_webview_window("main").is_none() {
+                                break;
+                            }
+                            let is_liquid_glass = state_glass
+                                .config
+                                .lock()
+                                .map(|c| c.window_material == "liquid_glass")
+                                .unwrap_or(false);
+                            if !is_liquid_glass
+                                || state_glass.taking_screenshot.load(Ordering::SeqCst)
+                            {
+                                last_fg_state = None;
+                                std::thread::sleep(Duration::from_millis(250));
+                                continue;
+                            }
+                            let all_wins = app_glass.webview_windows();
+                            let mut visible_wins: Vec<(String, WebviewWindow)> = Vec::new();
+                            let mut win_rects: Vec<(i32, i32, i32, i32)> = Vec::new();
+                            for (lbl, w) in &all_wins {
+                                if w.is_visible().unwrap_or(false) {
+                                    if let (Ok(pos), Ok(sz)) = (w.outer_position(), w.outer_size())
+                                    {
+                                        if sz.width > 0 && sz.height > 0 {
+                                            win_rects.push((
+                                                pos.x,
+                                                pos.y,
+                                                pos.x + sz.width as i32,
+                                                pos.y + sz.height as i32,
+                                            ));
+                                        }
+                                    }
+                                    visible_wins.push((lbl.clone(), w.clone()));
+                                }
+                            }
+                            if visible_wins.is_empty() || win_rects.is_empty() {
+                                last_fg_state = None;
+                                std::thread::sleep(Duration::from_millis(250));
+                                continue;
+                            }
+
+                            match dxgi_capture::wait_desktop_dirty_overlap(400, &win_rects) {
+                                Some(true) => {
+                                    last_fg_state = None;
+                                    let can_emit = last_emit_inst
+                                        .map(|t| t.elapsed() >= Duration::from_millis(40))
+                                        .unwrap_or(true);
+                                    if can_emit {
+                                        last_emit_inst = Some(std::time::Instant::now());
+                                        for (lbl, w) in &visible_wins {
+                                            let _ = w.emit_to(lbl.as_str(), "glass-bg-changed", ());
+                                        }
+                                    }
+                                }
+                                Some(false) => {
+                                    last_fg_state = None;
+                                }
+                                None => {
+                                    std::thread::sleep(Duration::from_millis(250));
+                                    let fg_state = unsafe {
+                                        let fg = GetForegroundWindow();
+                                        if fg.is_null() {
+                                            None
+                                        } else {
+                                            let fg_id = fg as isize;
+                                            let is_own = all_wins.values().any(|w| {
+                                                w.hwnd()
+                                                    .map(|h| h.0 as isize == fg_id)
+                                                    .unwrap_or(false)
+                                            });
+                                            if is_own {
+                                                None
+                                            } else {
+                                                let mut rect: RECT = core::mem::zeroed();
+                                                if GetWindowRect(fg, &mut rect) != 0 {
+                                                    Some((
+                                                        fg_id,
+                                                        rect.left,
+                                                        rect.top,
+                                                        rect.right,
+                                                        rect.bottom,
+                                                    ))
+                                                } else {
+                                                    Some((fg_id, 0, 0, 0, 0))
+                                                }
+                                            }
+                                        }
+                                    };
+                                    let Some(cur) = fg_state else {
+                                        continue;
+                                    };
+                                    if let Some(prev) = last_fg_state {
+                                        if prev != cur {
+                                            last_fg_state = Some(cur);
+                                            let can_emit = last_emit_inst
+                                                .map(|t| t.elapsed() >= Duration::from_millis(40))
+                                                .unwrap_or(true);
+                                            if can_emit {
+                                                last_emit_inst = Some(std::time::Instant::now());
+                                                for (lbl, w) in &visible_wins {
+                                                    let _ = w.emit_to(
+                                                        lbl.as_str(),
+                                                        "glass-bg-changed",
+                                                        (),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        last_fg_state = Some(cur);
+                                    }
+                                }
+                            }
+                        }
                     });
 
                     if let Ok(hwnd) = win.hwnd() {
@@ -4703,6 +5843,7 @@ fn main() {
                         });
                     }
                 }
+                let _ = win.emit_to("main", "view-mode", &init_mode);
             }
             Ok(())
         })
@@ -4714,7 +5855,16 @@ fn main() {
                 }
                 return;
             }
-            if label != "main" && label != "settings" && label != "detail" {
+            if label != "main" && label != "settings" && label != "detail" && label != "insights" {
+                return;
+            }
+            if label == "settings"
+                && matches!(
+                    event,
+                    WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
+                )
+            {
+                close_debug_preview_windows(window.app_handle());
                 return;
             }
             if label == "detail" && matches!(event, WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }) {
@@ -4793,6 +5943,9 @@ fn main() {
             set_full_height,
             open_settings_window,
             reveal_settings_window,
+            open_insights_window,
+            reveal_insights_window,
+            open_external_url,
             get_source_detail,
             toggle_source_detail,
             reveal_detail_window,
@@ -4809,8 +5962,19 @@ fn main() {
             compact_menu_action,
             close_app,
             get_quota_snapshot,
+            get_local_telemetry,
+            get_telemetry_badges,
+            get_live_work_summary,
+            get_insights_data,
+            get_pricing_info,
+            sync_pricing_now,
+            export_telemetry_data,
             refresh_quota,
             apply_debug_mock_snapshot,
+            apply_debug_work_state,
+            apply_debug_glass_tuning,
+            get_debug_glass_tuning,
+            toggle_debug_preview_all,
             clear_debug_mock,
             calibrate_all,
             open_login_browser,
