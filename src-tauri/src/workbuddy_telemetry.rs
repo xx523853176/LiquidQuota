@@ -15,15 +15,22 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::local_telemetry::{lookup_model_rates, PricingCache};
+use crate::turn_log::{self, WbTurnRecord};
 use chrono::{Local, TimeZone};
 
 #[derive(Clone, Debug, Default)]
 struct ReqMeta {
     model: String,
+    session_id: String,
     first_ts_ms: i64,
     last_ts_ms: i64,
     last_type: String,
     terminal: bool,
+    prompt_tokens: u64,
+    cache_hit_tokens: u64,
+    completion_tokens: u64,
+    steps: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -58,6 +65,32 @@ pub struct WbModelStat {
     pub credits: f64,
     pub avg_credits: f64,
     pub share_pct: f64,
+    pub prompt_tokens: u64,
+    pub cache_hit_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub cache_hit_pct: f64,
+    pub steps: u32,
+    pub api_equiv_usd: f64,
+    pub usd_per_credit: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct WbRequestStat {
+    pub request_id: String,
+    pub session_id: String,
+    pub ts: f64,
+    pub model: String,
+    pub display_name: String,
+    pub nominal_multiplier: Option<f64>,
+    pub credits: f64,
+    pub prompt_tokens: u64,
+    pub cache_hit_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub cache_hit_pct: f64,
+    pub steps: u32,
+    pub api_equiv_usd: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -93,16 +126,48 @@ pub struct WorkbuddySummary {
     pub models: Vec<WbModelStat>,
     pub daily: Vec<WbDailyPoint>,
     pub recent: Vec<WbRecentRequest>,
+    pub requests: Vec<WbRequestStat>,
+    pub total_prompt_tokens: u64,
+    pub cache_hit_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub cache_hit_pct: f64,
 }
 
 pub struct WorkbuddyTelemetry {
     root: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     requests: HashMap<String, ReqMeta>,
     file_offsets: HashMap<PathBuf, u64>,
     credits: HashMap<String, CreditEntry>,
     sessions: Vec<SessionRow>,
     model_cfg: HashMap<String, ModelConfigEntry>,
+    persisted_wb_sigs: HashMap<String, String>,
     updated_at: f64,
+}
+
+fn wb_record_sig(ts: f64, sid: &str, credits: f64, pi: u64, ch: u64, po: u64, st: u32) -> String {
+    format!(
+        "{}|{}|{:.4}|{}|{}|{}|{}",
+        (ts * 1000.0).round() as i64,
+        sid,
+        credits,
+        pi,
+        ch,
+        po,
+        st
+    )
+}
+
+fn load_persisted_sigs(data_dir: &Path) -> HashMap<String, String> {
+    turn_log::load_wb_latest(data_dir)
+        .into_iter()
+        .map(|(rid, r)| (rid, wb_record_sig(r.ts, &r.sid, r.cr, r.pi, r.ch, r.po, r.st)))
+        .collect()
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10000.0).round() / 10000.0
 }
 
 fn unix_now_secs() -> f64 {
@@ -137,18 +202,21 @@ fn ts_secs_to_ymd(ts: f64) -> String {
 }
 
 impl WorkbuddyTelemetry {
-    pub fn new() -> Self {
+    pub fn new(data_dir: &Path) -> Self {
         let root = std::env::var_os("USERPROFILE")
             .map(PathBuf::from)
             .map(|p| p.join(".workbuddy"))
             .filter(|p| p.is_dir());
+        let persisted_wb_sigs = load_persisted_sigs(data_dir);
         Self {
             root,
+            data_dir: Some(data_dir.to_path_buf()),
             requests: HashMap::new(),
             file_offsets: HashMap::new(),
             credits: HashMap::new(),
             sessions: Vec::new(),
             model_cfg: HashMap::new(),
+            persisted_wb_sigs,
             updated_at: 0.0,
         }
     }
@@ -156,13 +224,17 @@ impl WorkbuddyTelemetry {
     #[cfg(test)]
     pub fn with_root(root: PathBuf) -> Self {
         let exists = root.is_dir();
+        let data_dir = root.join("_data");
+        let persisted_wb_sigs = load_persisted_sigs(&data_dir);
         Self {
             root: if exists { Some(root) } else { None },
+            data_dir: Some(data_dir),
             requests: HashMap::new(),
             file_offsets: HashMap::new(),
             credits: HashMap::new(),
             sessions: Vec::new(),
             model_cfg: HashMap::new(),
+            persisted_wb_sigs,
             updated_at: 0.0,
         }
     }
@@ -175,7 +247,56 @@ impl WorkbuddyTelemetry {
         self.load_product_config(&root);
         self.scan_jsonl_files(&root);
         self.load_db(&root);
+        self.persist_wb_records();
         self.updated_at = unix_now_secs();
+    }
+
+    /// 把已产生积分消耗的请求追加到月落盘日志（同请求内容变化时才追加，读取时按 requestId 去重）。
+    fn persist_wb_records(&mut self) {
+        let Some(data_dir) = self.data_dir.clone() else {
+            return;
+        };
+        for (rid, ce) in &self.credits {
+            let meta = self.requests.get(rid);
+            let ts_ms = meta
+                .map(|m| if m.first_ts_ms > 0 { m.first_ts_ms } else { m.last_ts_ms })
+                .filter(|t| *t > 0)
+                .unwrap_or(ce.updated_ms);
+            if ts_ms <= 0 {
+                continue;
+            }
+            let ts = ts_ms as f64 / 1000.0;
+            let sid = meta.map(|m| m.session_id.clone()).unwrap_or_default();
+            let pi = meta.map(|m| m.prompt_tokens).unwrap_or(0);
+            let ch = meta.map(|m| m.cache_hit_tokens).unwrap_or(0);
+            let po = meta.map(|m| m.completion_tokens).unwrap_or(0);
+            let st = meta.map(|m| m.steps).unwrap_or(0);
+            let sig = wb_record_sig(ts, &sid, ce.credits, pi, ch, po, st);
+            if self.persisted_wb_sigs.get(rid).map(|old| old == &sig).unwrap_or(false) {
+                continue;
+            }
+            let model = meta
+                .map(|m| m.model.clone())
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            let k = self.model_cfg.get(&model).and_then(|c| c.nominal_multiplier);
+            turn_log::append_wb_turn(
+                &data_dir,
+                &WbTurnRecord {
+                    ts,
+                    rid: rid.clone(),
+                    sid,
+                    m: model,
+                    cr: ce.credits,
+                    pi,
+                    ch,
+                    po,
+                    st,
+                    k,
+                },
+            );
+            self.persisted_wb_sigs.insert(rid.clone(), sig);
+        }
     }
 
     fn load_product_config(&mut self, root: &Path) {
@@ -331,6 +452,7 @@ impl WorkbuddyTelemetry {
             })
             .and_then(|x| x.as_str())
             .unwrap_or("");
+        let session_id = v.get("sessionId").and_then(|x| x.as_str()).unwrap_or("");
         let entry = self.requests.entry(req_id.to_string()).or_default();
         if entry.first_ts_ms == 0 || ts_ms < entry.first_ts_ms {
             entry.first_ts_ms = ts_ms;
@@ -341,11 +463,34 @@ impl WorkbuddyTelemetry {
         if !model.is_empty() {
             entry.model = model.to_string();
         }
+        if !session_id.is_empty() {
+            entry.session_id = session_id.to_string();
+        }
         if !typ.is_empty() {
             entry.last_type = typ.to_string();
         }
         if typ == "acp-terminal-state" {
             entry.terminal = true;
+        }
+        if let Some(ru) = pd
+            .and_then(|p| p.get("rawUsage"))
+            .and_then(|x| x.as_object())
+        {
+            let prompt = ru.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+            let hit = ru
+                .get("prompt_cache_hit_tokens")
+                .and_then(|x| x.as_u64())
+                .or_else(|| ru.get("cached_tokens").and_then(|x| x.as_u64()))
+                .or_else(|| ru.get("cache_read_input_tokens").and_then(|x| x.as_u64()))
+                .unwrap_or(0)
+                .min(prompt);
+            let comp = ru.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+            if prompt > 0 || comp > 0 {
+                entry.prompt_tokens = entry.prompt_tokens.saturating_add(prompt);
+                entry.cache_hit_tokens = entry.cache_hit_tokens.saturating_add(hit);
+                entry.completion_tokens = entry.completion_tokens.saturating_add(comp);
+                entry.steps = entry.steps.saturating_add(1);
+            }
         }
     }
 
@@ -413,14 +558,19 @@ impl WorkbuddyTelemetry {
 
     pub fn summary(&self) -> WorkbuddySummary {
         let today_ymd = Local::now().format("%Y-%m-%d").to_string();
-        let mut models_acc: HashMap<String, (f64, u32)> = HashMap::new();
+        // (credits, requests, prompt_tokens, cache_hit_tokens, completion_tokens, steps)
+        let mut models_acc: HashMap<String, (f64, u32, u64, u64, u64, u32)> = HashMap::new();
         let mut daily_acc: HashMap<String, (f64, u32)> = HashMap::new();
         let mut daily_model_acc: HashMap<String, BTreeMap<String, f64>> = HashMap::new();
         let mut recent: Vec<WbRecentRequest> = Vec::new();
+        let mut requests_out: Vec<WbRequestStat> = Vec::new();
         let mut total_credits = 0.0_f64;
         let mut total_requests = 0_u32;
         let mut today_credits = 0.0_f64;
         let mut today_requests = 0_u32;
+        let mut total_prompt = 0_u64;
+        let mut total_hit = 0_u64;
+        let mut total_comp = 0_u64;
 
         for (rid, ce) in &self.credits {
             let meta = self.requests.get(rid);
@@ -436,12 +586,25 @@ impl WorkbuddyTelemetry {
             let cfg = self.model_cfg.get(&model);
             let display_name = cfg.map(|c| c.display_name.clone()).unwrap_or_else(|| model.clone());
             let nominal_multiplier = cfg.and_then(|c| c.nominal_multiplier);
+            let prompt_tokens = meta.map(|m| m.prompt_tokens).unwrap_or(0);
+            let cache_hit_tokens = meta.map(|m| m.cache_hit_tokens).unwrap_or(0).min(prompt_tokens);
+            let completion_tokens = meta.map(|m| m.completion_tokens).unwrap_or(0);
+            let steps = meta.map(|m| m.steps).unwrap_or(0);
+            let session_id = meta.map(|m| m.session_id.clone()).unwrap_or_default();
 
             total_credits += ce.credits;
             total_requests += 1;
-            let e = models_acc.entry(model.clone()).or_insert((0.0, 0));
+            total_prompt = total_prompt.saturating_add(prompt_tokens);
+            total_hit = total_hit.saturating_add(cache_hit_tokens);
+            total_comp = total_comp.saturating_add(completion_tokens);
+
+            let e = models_acc.entry(model.clone()).or_insert((0.0, 0, 0, 0, 0, 0));
             e.0 += ce.credits;
             e.1 += 1;
+            e.2 = e.2.saturating_add(prompt_tokens);
+            e.3 = e.3.saturating_add(cache_hit_tokens);
+            e.4 = e.4.saturating_add(completion_tokens);
+            e.5 = e.5.saturating_add(steps);
 
             let ymd = ts_secs_to_ymd(ts);
             if !ymd.is_empty() {
@@ -457,17 +620,43 @@ impl WorkbuddyTelemetry {
             }
             recent.push(WbRecentRequest {
                 ts,
-                model,
-                display_name,
+                model: model.clone(),
+                display_name: display_name.clone(),
                 credits: round2(ce.credits),
                 nominal_multiplier,
+            });
+            let hit_pct = if prompt_tokens > 0 {
+                round2(cache_hit_tokens as f64 / prompt_tokens as f64 * 100.0)
+            } else {
+                0.0
+            };
+            requests_out.push(WbRequestStat {
+                request_id: rid.clone(),
+                session_id,
+                ts,
+                model,
+                display_name,
+                nominal_multiplier,
+                credits: round2(ce.credits),
+                prompt_tokens,
+                cache_hit_tokens,
+                completion_tokens,
+                total_tokens: prompt_tokens.saturating_add(completion_tokens),
+                cache_hit_pct: hit_pct,
+                steps,
+                api_equiv_usd: 0.0,
             });
         }
 
         let mut models: Vec<WbModelStat> = models_acc
             .into_iter()
-            .map(|(model, (credits, requests))| {
+            .map(|(model, (credits, requests, prompt, hit, comp, steps))| {
                 let cfg = self.model_cfg.get(&model);
+                let hit_pct = if prompt > 0 {
+                    round2(hit as f64 / prompt as f64 * 100.0)
+                } else {
+                    0.0
+                };
                 WbModelStat {
                     display_name: cfg.map(|c| c.display_name.clone()).unwrap_or_else(|| model.clone()),
                     vendor: cfg.map(|c| c.vendor.clone()).unwrap_or_default(),
@@ -477,6 +666,14 @@ impl WorkbuddyTelemetry {
                     credits: round2(credits),
                     avg_credits: if requests > 0 { round2(credits / requests as f64) } else { 0.0 },
                     share_pct: if total_credits > 0.0 { round2(credits / total_credits * 100.0) } else { 0.0 },
+                    prompt_tokens: prompt,
+                    cache_hit_tokens: hit,
+                    completion_tokens: comp,
+                    total_tokens: prompt.saturating_add(comp),
+                    cache_hit_pct: hit_pct,
+                    steps,
+                    api_equiv_usd: 0.0,
+                    usd_per_credit: None,
                 }
             })
             .collect();
@@ -504,6 +701,8 @@ impl WorkbuddyTelemetry {
 
         recent.sort_by(|a, b| b.ts.partial_cmp(&a.ts).unwrap_or(std::cmp::Ordering::Equal));
         recent.truncate(15);
+        requests_out.sort_by(|a, b| b.ts.partial_cmp(&a.ts).unwrap_or(std::cmp::Ordering::Equal));
+        requests_out.truncate(1000);
 
         let live_sessions: Vec<&SessionRow> = self.sessions.iter().filter(|s| s.deleted_at <= 0).collect();
         let working_sessions = live_sessions.iter().filter(|s| s.status.eq_ignore_ascii_case("working")).count() as u32;
@@ -536,6 +735,12 @@ impl WorkbuddyTelemetry {
             .map(|c| c.display_name.clone())
             .unwrap_or_else(|| latest_model.clone());
 
+        let total_hit_pct = if total_prompt > 0 {
+            round2(total_hit as f64 / total_prompt as f64 * 100.0)
+        } else {
+            0.0
+        };
+
         WorkbuddySummary {
             available: self.root.is_some() && (!self.credits.is_empty() || !self.sessions.is_empty()),
             updated_at: self.updated_at,
@@ -550,6 +755,12 @@ impl WorkbuddyTelemetry {
             models,
             daily,
             recent,
+            requests: requests_out,
+            total_prompt_tokens: total_prompt,
+            cache_hit_tokens: total_hit,
+            completion_tokens: total_comp,
+            total_tokens: total_prompt.saturating_add(total_comp),
+            cache_hit_pct: total_hit_pct,
         }
     }
 
@@ -564,6 +775,44 @@ impl WorkbuddyTelemetry {
             s.latest_status,
             s.models.iter().map(|m| (m.model.clone(), m.requests, m.credits)).collect::<Vec<_>>()
         )
+    }
+}
+
+/// 用公开费率表为 WB 模型/请求补充 API 等值美元与“1 积分 ≈ $X”。
+/// 未匹配到公开单价的模型保持 0 / None，由界面标注“待补全”。
+pub fn apply_pricing(summary: &mut WorkbuddySummary, pricing: &PricingCache) {
+    let mut rates_cache: HashMap<String, Option<(f64, f64, f64)>> = HashMap::new();
+    for m in summary.models.iter_mut() {
+        let rates = *rates_cache
+            .entry(m.model.clone())
+            .or_insert_with(|| lookup_model_rates(pricing, &m.model));
+        if let Some((in_r, cr_r, out_r)) = rates {
+            let miss = m.prompt_tokens.saturating_sub(m.cache_hit_tokens);
+            let usd = (miss as f64 * in_r
+                + m.cache_hit_tokens as f64 * cr_r
+                + m.completion_tokens as f64 * out_r)
+                / 1_000_000.0;
+            m.api_equiv_usd = round4(usd);
+            m.usd_per_credit = if m.credits > 0.0 {
+                Some(round4(usd / m.credits))
+            } else {
+                None
+            };
+        }
+    }
+    for r in summary.requests.iter_mut() {
+        let rates = *rates_cache
+            .entry(r.model.clone())
+            .or_insert_with(|| lookup_model_rates(pricing, &r.model));
+        if let Some((in_r, cr_r, out_r)) = rates {
+            let miss = r.prompt_tokens.saturating_sub(r.cache_hit_tokens);
+            r.api_equiv_usd = round4(
+                (miss as f64 * in_r
+                    + r.cache_hit_tokens as f64 * cr_r
+                    + r.completion_tokens as f64 * out_r)
+                    / 1_000_000.0,
+            );
+        }
     }
 }
 
@@ -605,7 +854,7 @@ mod tests {
             now_ms - 4500
         );
         let line3 = format!(
-            r#"{{"type":"acp-terminal-state","timestamp":{},"providerData":{{"conversationRequestId":"req-a","model":"deepseek-v4.1-flash","finishReason":"end_turn"}}}}"#,
+            r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"sess-1","providerData":{{"conversationRequestId":"req-a","model":"deepseek-v4.1-flash","finishReason":"end_turn","rawUsage":{{"prompt_tokens":1000,"prompt_cache_hit_tokens":800,"completion_tokens":200,"credit":1.18}}}}}}"#,
             now_ms - 1000
         );
         let line4 = format!(
@@ -657,6 +906,36 @@ mod tests {
         assert!((s.models[0].avg_credits - 0.81).abs() < 1e-6);
         assert_eq!(s.daily.len(), 1);
         assert!((s.daily[0].by_model.get("deepseek-v4.1-flash").copied().unwrap_or(0.0) - 1.61).abs() < 1e-6);
+        assert_eq!(s.total_prompt_tokens, 1000);
+        assert_eq!(s.cache_hit_tokens, 800);
+        assert_eq!(s.completion_tokens, 200);
+        assert_eq!(s.total_tokens, 1200);
+        assert!((s.cache_hit_pct - 80.0).abs() < 1e-6);
+        assert_eq!(s.requests.len(), 2);
+        let req_a = s.requests.iter().find(|r| r.request_id == "req-a").unwrap();
+        assert_eq!(req_a.session_id, "sess-1");
+        assert_eq!(req_a.steps, 1);
+        assert_eq!(req_a.cache_hit_tokens, 800);
+        assert_eq!(s.models[0].steps, 1);
+        assert_eq!(s.models[0].cache_hit_tokens, 800);
+
+        // 公开单价换算：800 命中 / 200 未命中 / 200 输出
+        let pricing = crate::local_telemetry::PricingCache {
+            prices: vec![crate::local_telemetry::ModelPriceEntry {
+                model_key: "deepseek-v4.1-flash".to_string(),
+                display_name: "DeepSeek-V4.1-Flash".to_string(),
+                pool: "ag_cg".to_string(),
+                input_per_m: 1.0,
+                cache_read_per_m: 0.1,
+                output_per_m: 4.0,
+                max_input_tokens: None,
+            }],
+            ..Default::default()
+        };
+        let mut s_priced = s.clone();
+        apply_pricing(&mut s_priced, &pricing);
+        assert!(s_priced.models[0].usd_per_credit.unwrap() > 0.0);
+        assert!(s_priced.models[0].api_equiv_usd > 0.0);
 
         // 增量追加：只读取新增行
         let extra = format!(

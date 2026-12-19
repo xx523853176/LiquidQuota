@@ -453,17 +453,11 @@
     color: var(--text-3);
   }
 
-  /* 账号与同步：可折叠卡片（复用现有字号与配色变量） */
-  .acct-details > .acct-summary {
-    cursor: pointer;
-    user-select: none;
-    list-style: none;
+  /* 账号与同步：显式展开/折叠卡片（复用现有字号与配色变量） */
+  .acct-head {
     display: flex;
     align-items: center;
     gap: 6px;
-  }
-  .acct-summary::-webkit-details-marker {
-    display: none;
   }
   .acct-title {
     font-size: 10.2px;
@@ -484,14 +478,26 @@
   body:not(.native-backdrop).lg-light .acct-health.warn {
     color: #B45309;
   }
-  .acct-summary::after {
-    content: "▾";
-    font-size: 10px;
-    color: var(--text-3);
-    transition: transform 0.16s ease;
+  .acct-toggle {
+    flex: 0 0 auto;
+    border: 1px solid var(--pill-bd);
+    background: var(--pill-bg);
+    color: var(--text-2);
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-family: inherit;
+    font-size: 9.5px;
+    line-height: 1.5;
+    cursor: pointer;
   }
-  .acct-details:not([open]) .acct-summary::after {
-    transform: rotate(-90deg);
+  .acct-toggle:hover {
+    background: var(--pill-act-bg);
+  }
+  .acct-body {
+    margin-top: 2px;
+  }
+  .acct-body[hidden] {
+    display: none;
   }
 
   /* 2×2 网格开关 */
@@ -1336,17 +1342,15 @@
             <span class="switch"><input type="checkbox" id="swStudio"><span class="slider"></span></span>
           </label>
         </div>
-        <div class="field-label" style="margin-top:2px;">WorkBuddy（本机只读）</div>
-        <div class="src-grid" style="grid-template-columns:1fr;">
+        <div class="src-grid" style="grid-template-columns:1fr;margin-top:7px;">
           <label class="src-tile">
             <span class="src-meta">
               <span class="src-dot" style="background:#9b7bff"></span>
-              <span class="src-name">WorkBuddy（本机）</span>
+              <span class="src-name">WorkBuddy</span>
             </span>
             <span class="switch"><input type="checkbox" id="swWorkbuddy"><span class="slider"></span></span>
           </label>
         </div>
-        <div class="field-hint" id="wbSummaryHint">开启后只读统计本机 WorkBuddy 的会话消耗积分与模型倍率，不上传任何内容</div>
       </section>
 
       <section class="card">
@@ -1367,36 +1371,35 @@
         </div>
       </section>
 
-      <details class="card acct-details" id="acctDetails" open>
-        <summary class="acct-summary">
+      <section class="card">
+        <div class="acct-head">
           <span class="acct-title">账号与同步</span>
           <span class="acct-health" id="acctHealth"></span>
-        </summary>
-        <div class="ch-list">
-          <div class="ch-row">
-            <span>Gemini Web</span>
-            <span class="ch-badge" id="chGem"><span>—</span></span>
-          </div>
-          <div class="ch-row">
-            <span>Antigravity（两池共用登录）</span>
-            <span class="ch-badge" id="chAgy"><span>—</span></span>
-          </div>
-          <div class="ch-row">
-            <span>AI Studio</span>
-            <span class="ch-badge" id="chStudio"><span>—</span></span>
-          </div>
-          <div class="ch-row">
-            <span>WorkBuddy（本机）</span>
-            <span class="field-hint">本机只读 · 无需登录</span>
-          </div>
+          <button type="button" class="acct-toggle" id="btnAcctToggle">展开</button>
         </div>
+        <div class="acct-body" id="acctBody">
+          <div class="ch-list">
+            <div class="ch-row">
+              <span>Gemini Web</span>
+              <span class="ch-badge" id="chGem"><span>—</span></span>
+            </div>
+            <div class="ch-row">
+              <span>Antigravity（两池共用登录）</span>
+              <span class="ch-badge" id="chAgy"><span>—</span></span>
+            </div>
+            <div class="ch-row">
+              <span>AI Studio</span>
+              <span class="ch-badge" id="chStudio"><span>—</span></span>
+            </div>
+          </div>
 
-        <div class="btn-row">
-          <button class="btn primary" id="btnOpenLogin">登录 / 切换账号</button>
-          <button class="btn" id="btnCalibrateAll">强制校准</button>
+          <div class="btn-row">
+            <button class="btn primary" id="btnOpenLogin">登录 / 切换账号</button>
+            <button class="btn" id="btnCalibrateAll">强制校准</button>
+          </div>
+          <div class="status-msg" id="statusMsg">就绪</div>
         </div>
-        <div class="status-msg" id="statusMsg">就绪</div>
-      </details>
+      </section>
     </div>
 
     <!-- Tab 3：提醒与语录 -->
@@ -1833,10 +1836,20 @@ function renderChannels() {
 }
 
 let acctInitDone = false;
+let acctExpanded = false;
+let acctUserToggled = false;
+
+function applyAcctExpanded(expanded, fromUser) {
+  acctExpanded = Boolean(expanded);
+  const body = document.getElementById("acctBody");
+  const btn = document.getElementById("btnAcctToggle");
+  if (body) body.hidden = !acctExpanded;
+  if (btn) btn.textContent = acctExpanded ? "折叠" : "展开";
+  if (fromUser) acctUserToggled = true;
+}
 
 function updateAcctHealth() {
   const el = document.getElementById("acctHealth");
-  const det = document.getElementById("acctDetails");
   if (!el) return;
   const chans = [
     { on: Boolean(currentConfig.show_gemini), s: lastChannels.gemini },
@@ -1846,6 +1859,7 @@ function updateAcctHealth() {
   if (!chans.length) {
     el.textContent = "未启用 Google 来源";
     el.className = "acct-health";
+    if (!acctUserToggled) applyAcctExpanded(false);
     return;
   }
   const known = chans.some((x) => x.s && x.s !== "需登录" && x.s !== "—");
@@ -1853,14 +1867,14 @@ function updateAcctHealth() {
   if (bad > 0) {
     el.textContent = `${bad} 个通道需登录`;
     el.className = "acct-health warn";
-    if (det) det.open = true;
     if (known) acctInitDone = true;
+    if (!acctUserToggled) applyAcctExpanded(true);
   } else {
     el.textContent = `已登录 · ${chans.length} 个通道正常`;
     el.className = "acct-health";
     if (known && !acctInitDone) {
       acctInitDone = true;
-      if (det) det.open = false;
+      if (!acctUserToggled) applyAcctExpanded(false);
     }
   }
 }
@@ -2036,54 +2050,6 @@ async function pollRefreshSchedStatus() {
 setInterval(pollRefreshSchedStatus, 2000);
 pollRefreshSchedStatus();
 
-let lastWbSummary = null;
-
-function updateWorkbuddyHint(summary) {
-  const el = document.getElementById("wbSummaryHint");
-  if (!el) return;
-  const sw = document.getElementById("swWorkbuddy");
-  const enabled = sw ? Boolean(sw.checked) : Boolean(currentConfig && currentConfig.show_workbuddy);
-  if (!enabled) {
-    el.textContent = "开启后只读统计本机 WorkBuddy 的会话消耗积分与模型倍率，不上传任何内容";
-    return;
-  }
-  const s = summary || lastWbSummary;
-  if (!s || !s.available) {
-    el.textContent = s && Number(s.updated_at) > 0 ? "暂未读取到 WorkBuddy 本机记录" : "正在读取本机 WorkBuddy 记录…";
-    return;
-  }
-  const total = Number(s.total_credits || 0);
-  const today = Number(s.today_credits || 0);
-  let txt = `本机已记录 ${s.total_requests || 0} 次请求 · 累计 ${total.toFixed(2)} 积分（今日 ${today.toFixed(2)} 积分）`;
-  const top = Array.isArray(s.models) && s.models.length ? s.models[0] : null;
-  if (top) {
-    const mult = top.nominal_multiplier != null ? ` · 倍率 x${Number(top.nominal_multiplier).toFixed(2)}` : "";
-    txt += ` · 主要模型 ${top.display_name || top.model}${mult}`;
-  }
-  txt += " · 仅本机消耗流水，余额与到期批次待联网同步";
-  el.textContent = txt;
-}
-
-async function pollWorkbuddySummary() {
-  try {
-    const sw = document.getElementById("swWorkbuddy");
-    if (!sw || !sw.checked) {
-      updateWorkbuddyHint(null);
-      return;
-    }
-    const s = await invoke("get_workbuddy_summary");
-    if (s && typeof s === "object") {
-      lastWbSummary = s;
-      updateWorkbuddyHint(s);
-    }
-  } catch (_) {
-    /* 忽略瞬时调用失败 */
-  }
-}
-
-setInterval(pollWorkbuddySummary, 3000);
-pollWorkbuddySummary();
-
 function syncConfigControls(cfg) {
   if (!cfg) return;
   currentConfig = { ...currentConfig, ...cfg };
@@ -2092,8 +2058,6 @@ function syncConfigControls(cfg) {
   document.getElementById("swAgCg").checked = Boolean(currentConfig.show_ag_cg);
   document.getElementById("swStudio").checked = Boolean(currentConfig.show_studio);
   document.getElementById("swWorkbuddy").checked = Boolean(currentConfig.show_workbuddy);
-  updateWorkbuddyHint(lastWbSummary);
-  if (currentConfig.show_workbuddy) pollWorkbuddySummary();
   updateAcctHealth();
   const normRefresh = normalizeRefreshSecOption(currentConfig.refresh_seconds ?? -1);
   document.getElementById("selRefreshSec").value = String(normRefresh);
@@ -2135,8 +2099,11 @@ document.getElementById("swAgCg").addEventListener("change", (e) => persistConfi
 document.getElementById("swStudio").addEventListener("change", (e) => persistConfigPatch({ show_studio: e.target.checked }));
 document.getElementById("swWorkbuddy").addEventListener("change", (e) => {
   persistConfigPatch({ show_workbuddy: e.target.checked });
-  updateWorkbuddyHint(lastWbSummary);
 });
+document.getElementById("btnAcctToggle").addEventListener("click", () => {
+  applyAcctExpanded(!acctExpanded, true);
+});
+applyAcctExpanded(false, false);
 
 // 绑定周期下拉框
 document.getElementById("selRefreshSec").addEventListener("change", (e) => {

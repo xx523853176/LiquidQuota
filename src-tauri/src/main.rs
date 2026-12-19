@@ -9,6 +9,7 @@ mod dxgi_capture;
 mod foreground;
 mod local_telemetry;
 mod scheduler;
+mod turn_log;
 mod workbuddy_telemetry;
 
 use config::{AppConfig, ChannelStates, QuotaCache, QuotaSnapshot};
@@ -4211,12 +4212,18 @@ fn get_workbuddy_summary(
     if !enabled {
         return workbuddy_telemetry::WorkbuddySummary::default();
     }
+    let pricing = state
+        .telemetry
+        .lock()
+        .map(|t| t.get_pricing_info())
+        .unwrap_or_default();
     if let Ok(mut wb) = state.workbuddy.lock() {
-        let s = wb.summary();
+        let mut s = wb.summary();
         if s.updated_at <= 0.0 {
             wb.scan();
-            return wb.summary();
+            s = wb.summary();
         }
+        workbuddy_telemetry::apply_pricing(&mut s, &pricing);
         return s;
     }
     workbuddy_telemetry::WorkbuddySummary::default()
@@ -5247,7 +5254,7 @@ fn main() {
     let bubble_engine = bubble::BubbleEngine::new(&data_dir);
     let mut telemetry = local_telemetry::LocalTelemetry::new(&data_dir);
     let _ = telemetry.scan_incremental();
-    let wb_telemetry = workbuddy_telemetry::WorkbuddyTelemetry::new();
+    let wb_telemetry = workbuddy_telemetry::WorkbuddyTelemetry::new(&data_dir);
 
     let has_cached = (cfg.show_gemini && (cache.current_pct.is_some() || cache.weekly_pct.is_some()))
         || (cfg.show_ag_gemini && (cache.agy.gem_cur_pct.is_some() || cache.agy.gem_wk_pct.is_some()))
@@ -5697,10 +5704,17 @@ fn main() {
                     if !enabled {
                         continue;
                     }
+                    let pricing = state_wb
+                        .telemetry
+                        .lock()
+                        .map(|t| t.get_pricing_info())
+                        .unwrap_or_default();
                     let res = match state_wb.workbuddy.lock() {
                         Ok(mut wb) => {
                             wb.scan();
-                            (wb.signature(), wb.summary())
+                            let mut summary = wb.summary();
+                            workbuddy_telemetry::apply_pricing(&mut summary, &pricing);
+                            (wb.signature(), summary)
                         }
                         Err(_) => continue,
                     };

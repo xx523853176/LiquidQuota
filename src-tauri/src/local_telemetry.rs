@@ -1,11 +1,13 @@
 use crate::api_client::{now_unix_secs, parse_any_ts};
 use crate::config::atomic_write_json;
+use crate::turn_log::{self, AgTurnRecord};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
 use reqwest::Client;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -384,6 +386,21 @@ pub struct PoolCapacitySummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
+pub struct InsightTurnRow {
+    pub ts: f64,
+    pub model_id: String,
+    pub pool: String,
+    pub session_short: String,
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_hit_pct: f64,
+    pub equiv_usd: f64,
+    pub is_cache_drop: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct InsightsPayload {
     pub pool: String,
     pub window: String,
@@ -406,6 +423,8 @@ pub struct InsightsPayload {
     pub pool_caps: HashMap<String, PoolCapacitySummary>,
     pub pool_caps_weekly: HashMap<String, PoolCapacitySummary>,
     pub pool_badges: HashMap<String, PoolBadge>,
+    /// 近 365 天逐轮明细（按模型展开用；已按当前窗口与池过滤并截断）
+    pub turn_details: Vec<InsightTurnRow>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -559,6 +578,7 @@ pub struct LocalTelemetry {
     child_to_parent: HashMap<String, String>,
     session_last_hist_ts: HashMap<(String, String, String, String), f64>,
     summary_cache: SummaryMetaCache,
+    turn_cache: RefCell<Option<Vec<AgTurnRecord>>>,
 }
 
 pub fn classify_model_pool(model: &str) -> &'static str {
@@ -732,6 +752,24 @@ fn default_model_rates(model: &str) -> (f64, f64, f64) {
     } else {
         (1.25, 0.125, 10.0)
     }
+}
+
+/// 按公开费率表匹配模型单价；未匹配返回 None（不套用内置兜底价，避免伪造换算）。
+pub(crate) fn lookup_model_rates(pricing: &PricingCache, model: &str) -> Option<(f64, f64, f64)> {
+    let lower = model.to_ascii_lowercase();
+    if lower.trim().is_empty() {
+        return None;
+    }
+    let mut matched: Option<&ModelPriceEntry> = None;
+    let mut best_len = 0usize;
+    for entry in &pricing.prices {
+        let ek = entry.model_key.to_ascii_lowercase();
+        if !ek.is_empty() && lower.contains(&ek) && ek.len() > best_len {
+            best_len = ek.len();
+            matched = Some(entry);
+        }
+    }
+    matched.map(|m| (m.input_per_m, m.cache_read_per_m, m.output_per_m))
 }
 
 fn model_rates_with_pricing(pricing: &PricingCache, model: &str) -> (f64, f64, f64) {
@@ -1411,6 +1449,7 @@ impl LocalTelemetry {
     pub fn new(data_dir: &Path) -> Self {
         let history = load_history(data_dir);
         let child_to_parent = history.child_to_parent.clone();
+        turn_log::prune_old(data_dir);
         Self {
             data_dir: data_dir.to_path_buf(),
             brain_dir: resolve_brain_dir(),
@@ -1430,6 +1469,7 @@ impl LocalTelemetry {
             child_to_parent,
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::new(resolve_antigravity_root()),
+            turn_cache: RefCell::new(None),
         }
     }
 
@@ -1456,6 +1496,7 @@ impl LocalTelemetry {
             child_to_parent,
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::default(),
+            turn_cache: RefCell::new(None),
         }
     }
 
@@ -1892,6 +1933,25 @@ impl LocalTelemetry {
                 }
 
                 if ts >= cutoff_14d {
+                    let root_id = self
+                        .child_to_parent
+                        .get(&session_id)
+                        .cloned()
+                        .unwrap_or_else(|| session_id.clone());
+                    let rec = AgTurnRecord {
+                        ts,
+                        m: model.clone(),
+                        p: pool.clone(),
+                        s: root_id.chars().take(4).collect(),
+                        i: input_tokens,
+                        c: cache_read_tokens,
+                        o: output_tokens,
+                        d: is_cache_drop,
+                    };
+                    turn_log::append_ag_turn(&self.data_dir, &rec);
+                    if let Some(v) = self.turn_cache.borrow_mut().as_mut() {
+                        v.push(rec);
+                    }
                     self.events.push(TokenEvent {
                         ts,
                         model,
@@ -4223,6 +4283,39 @@ impl LocalTelemetry {
             None
         };
 
+        let turn_details = {
+            let cache = self.turn_records();
+            let mut rows: Vec<InsightTurnRow> = cache
+                .iter()
+                .filter(|r| event_cutoff.map(|c| r.ts >= c).unwrap_or(true))
+                .filter(|r| norm_pool == "all" || r.p == norm_pool)
+                .map(|r| {
+                    let hit_den = r.i.saturating_add(r.c);
+                    let hit_pct = if hit_den > 0 {
+                        (r.c as f64 / hit_den as f64) * 100.0
+                    } else {
+                        0.0
+                    };
+                    let usd = estimate_event_usd_with_pricing(&self.pricing, &r.m, r.i, r.c, r.o);
+                    InsightTurnRow {
+                        ts: r.ts,
+                        model_id: r.m.clone(),
+                        pool: r.p.clone(),
+                        session_short: if r.s.is_empty() { String::new() } else { format!("#{}", r.s) },
+                        input_tokens: r.i,
+                        cache_read_tokens: r.c,
+                        output_tokens: r.o,
+                        cache_hit_pct: (hit_pct * 100.0).round() / 100.0,
+                        equiv_usd: (usd * 10000.0).round() / 10000.0,
+                        is_cache_drop: r.d,
+                    }
+                })
+                .collect();
+            rows.sort_by(|a, b| b.ts.partial_cmp(&a.ts).unwrap_or(std::cmp::Ordering::Equal));
+            rows.truncate(600);
+            rows
+        };
+
         InsightsPayload {
             pool: norm_pool.to_string(),
             window: norm_win.to_string(),
@@ -4245,7 +4338,19 @@ impl LocalTelemetry {
             pool_caps,
             pool_caps_weekly,
             pool_badges: self.build_pool_badges_for_window_with_override(norm_win, badge_override),
+            turn_details,
         }
+    }
+
+    fn turn_records(&self) -> std::cell::Ref<'_, Vec<AgTurnRecord>> {
+        if self.turn_cache.borrow().is_none() {
+            let since = now_unix_secs() - (turn_log::TURN_LOG_KEEP_DAYS as f64) * 86_400.0;
+            let recs = turn_log::load_ag_turns(&self.data_dir, Some(since));
+            *self.turn_cache.borrow_mut() = Some(recs);
+        }
+        std::cell::Ref::map(self.turn_cache.borrow(), |opt| {
+            opt.as_ref().expect("turn cache initialized")
+        })
     }
 
     fn build_trend_series(
@@ -4475,6 +4580,15 @@ pub async fn sync_pricing_from_litellm(client: &Client) -> Result<PricingCache, 
         "gpt-4.1",
         "o3",
         "o4-mini",
+        "deepseek",
+        "qwen",
+        "kimi",
+        "moonshot",
+        "glm",
+        "minimax",
+        "grok",
+        "llama",
+        "mistral",
     ];
 
     let mut by_key: HashMap<String, (bool, ModelPriceEntry)> = HashMap::new();
