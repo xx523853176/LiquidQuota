@@ -2056,6 +2056,9 @@ function renderRatioAndLineChart(d) {
   const svg = document.getElementById("chartSvg");
   const tooltip = document.getElementById("chartTooltip");
   const wrap = document.getElementById("chartWrap");
+  // 清理 WB 积分视图遗留在 svg 上的事件处理器（否则回到额度池后悬停提示会被旧处理器立刻隐藏）
+  svg.onmousemove = null;
+  svg.onmouseleave = null;
   tooltip.classList.remove("show");
 
   const series = Array.isArray(d?.series) ? d.series : [];
