@@ -14,7 +14,6 @@ pub const WB_ORIGIN: &str = "https://www.workbuddy.cn";
 const WB_LOGIN_URL: &str = "https://www.workbuddy.cn/profile/plans-usage";
 const SESSION_FILE: &str = "wb_billing_session.json";
 const CACHE_FILE: &str = "wb_billing.json";
-const EXPIRING_SOON_SECS: f64 = 7.0 * 86_400.0;
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 
 const PROBE_JS: &str = r#"(async()=>{try{const r=await fetch('/billing/meter/get-user-resource-summary',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json','X-Client-Platform':'web','Language':'zh-CN','Accept-Language':'zh'},credentials:'include',body:'{}'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}const d=j&&j.data;const ok=r.status===200&&!!d&&Array.isArray(d.Packages);return JSON.stringify({status:r.status,ok,code:j&&j.code,packages:ok?d.Packages.length:-1});}catch(e){return JSON.stringify({status:0,ok:false,err:String(e)})}})()"#;
@@ -75,7 +74,6 @@ pub struct WbBilling {
     pub used: f64,
     pub packages: Vec<WbPackage>,
     pub nearest_expire_at: Option<f64>,
-    pub expiring_soon: Vec<WbPackage>,
     pub error: Option<String>,
 }
 
@@ -528,17 +526,6 @@ fn build_billing(
         .filter(|t| *t > now - 300.0)
         .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |a| a.min(t))));
 
-    let expiring_soon: Vec<WbPackage> = display_pkgs
-        .iter()
-        .filter(|p| p.remaining > 0.01)
-        .filter(|p| {
-            p.expire_at
-                .map(|t| t > now - 300.0 && t - now <= EXPIRING_SOON_SECS)
-                .unwrap_or(false)
-        })
-        .cloned()
-        .collect();
-
     WbBilling {
         updated_at: now,
         logged_in: true,
@@ -561,7 +548,6 @@ fn build_billing(
         used: (total - remaining).max(0.0),
         packages: display_pkgs,
         nearest_expire_at,
-        expiring_soon,
         error: None,
     }
 }
@@ -655,45 +641,6 @@ pub async fn fetch_billing(client: &reqwest::Client, data_dir: &Path) -> Result<
     let billing = build_billing(&summary, &paid, &free, now);
     save_billing(data_dir, &billing);
     Ok(billing)
-}
-
-const ALERT_FILE: &str = "wb_billing_alerted.json";
-
-/// 返回本次新进入提醒窗口的到期批次：7 天内提醒一次，最后 1 天再提醒一次。
-pub fn take_new_expiry_alerts(data_dir: &Path, billing: &WbBilling, now: f64) -> Vec<WbPackage> {
-    if !billing.logged_in || billing.expiring_soon.is_empty() {
-        return Vec::new();
-    }
-    let path = data_dir.join(ALERT_FILE);
-    let mut seen: std::collections::BTreeMap<String, f64> = fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
-    seen.retain(|_, ts| now - *ts < 45.0 * 86_400.0);
-
-    let mut fresh = Vec::new();
-    for p in &billing.expiring_soon {
-        let Some(exp) = p.expire_at else { continue };
-        let days = ((exp - now) / 86_400.0).ceil().max(0.0) as i64;
-        let bucket = if days <= 1 { "1d" } else { "7d" };
-        let key = format!(
-            "{}|{}|{}|{}",
-            p.package_code,
-            p.name,
-            exp.round() as i64,
-            bucket
-        );
-        if !seen.contains_key(&key) {
-            seen.insert(key, now);
-            fresh.push(p.clone());
-        }
-    }
-    if !fresh.is_empty() {
-        if let Ok(text) = serde_json::to_string_pretty(&seen) {
-            let _ = fs::write(path, text);
-        }
-    }
-    fresh
 }
 
 pub fn save_error_billing(data_dir: &Path, prev: &WbBilling, msg: &str) -> WbBilling {
@@ -841,8 +788,6 @@ mod tests {
         assert_eq!(b.packages.len(), 2);
         let near = b.nearest_expire_at.unwrap();
         assert!((near - (now + 3.0 * 86400.0)).abs() < 2.0);
-        assert_eq!(b.expiring_soon.len(), 1);
-        assert_eq!(b.expiring_soon[0].name, "专业版月卡");
         assert!(b.packages[0].auto_renew);
     }
 

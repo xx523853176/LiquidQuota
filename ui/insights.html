@@ -3300,9 +3300,10 @@ function renderCapacityTab(d) {
   let anyQualifiedInData = false;
   seriesDefs.forEach((sd) => {
     const qualified = isCapQualified(sd.capObj);
-    if (qualified) anyQualifiedInData = true;
+    const hasHist = qualified || (Array.isArray(sd.capObj.daily_series) && sd.capObj.daily_series.length > 0);
+    if (hasHist) anyQualifiedInData = true;
     const m = new Map();
-    if (qualified && isSeriesVisible(sd.key)) {
+    if (hasHist && isSeriesVisible(sd.key)) {
       (sd.capObj.daily_series || []).forEach((p) => {
         if ((!cutoffDateStr || p.date_ymd >= cutoffDateStr) && p.est_capacity_tokens) {
           allDatesSet.add(p.date_ymd);
@@ -3310,7 +3311,7 @@ function renderCapacityTab(d) {
         }
       });
     }
-    seriesMaps.set(sd.key, { qualified, map: m });
+    seriesMaps.set(sd.key, { qualified, hasHist, map: m });
   });
   const dates = Array.from(allDatesSet).sort();
 
@@ -3397,7 +3398,7 @@ function renderCapacityTab(d) {
   const allVals = [];
   seriesDefs.forEach((sd) => {
     const info = seriesMaps.get(sd.key);
-    if (isSeriesVisible(sd.key) && info?.qualified) {
+    if (isSeriesVisible(sd.key) && info?.hasHist) {
       info.map.forEach((e) => allVals.push(e.v));
     }
   });
@@ -3439,7 +3440,7 @@ function renderCapacityTab(d) {
         const plan = entry.plan || "";
         const pt = { x, y, i, v, dt, plan };
         validPts.push(pt);
-        const planChanged = Boolean(prevValid && prevValid.i === i - 1 && plan && prevValid.plan && plan !== prevValid.plan);
+        const planChanged = Boolean(prevValid && plan && prevValid.plan && plan !== prevValid.plan);
         if (planChanged) {
           planBoundaries.set(`${i}|${plan}`, { i, from: prevValid.plan, to: plan });
         }
@@ -3448,7 +3449,7 @@ function renderCapacityTab(d) {
         } else {
           if (curRun.length > 0) contiguousRuns.push(curRun);
           curRun = [pt];
-          if (prevValid && prevValid.i < i - 1) {
+          if (!planChanged && prevValid && prevValid.i < i - 1) {
             missingSegments.push([prevValid, pt]);
           }
         }
@@ -3487,7 +3488,7 @@ function renderCapacityTab(d) {
 
   seriesDefs.forEach((sd) => {
     const info = seriesMaps.get(sd.key);
-    if (isSeriesVisible(sd.key) && info?.qualified) {
+    if (isSeriesVisible(sd.key) && info?.hasHist) {
       drawSeries(sd, info.map);
     }
   });
@@ -3495,7 +3496,7 @@ function renderCapacityTab(d) {
   planBoundaries.forEach((b) => {
     const x = dates.length === 1
       ? padL + plotW / 2
-      : padL + (plotW * (b.i - 0.5)) / (dates.length - 1);
+      : padL + (plotW * b.i) / (dates.length - 1);
     svgHtml += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="3 3" opacity="0.55"/>`;
     svgHtml += `<text x="${(x + 3).toFixed(1)}" y="${(padT + 9).toFixed(1)}" class="chart-x-txt" style="font-weight:600;">${esc(b.to)}</text>`;
   });
@@ -3546,7 +3547,7 @@ function renderCapacityTab(d) {
         if (dotEl) dotEl.style.display = "none";
         return;
       }
-      if (!info?.qualified) {
+      if (!info?.hasHist) {
         if (dotEl) dotEl.style.display = "none";
         ttRows += `<div class="tt-row"><span>${sd.symbol} ${sd.label}</span><b style="color:var(--text-muted)">采集中 (${sd.capObj.total_samples || 0} 次)</b></div>`;
         return;
@@ -3961,14 +3962,13 @@ function wbBillingDaysLeft(ts) {
 function wbBillingSlotHtml() {
   const b = latestWbBilling;
   if (b && b.logged_in) {
-    const soon = Array.isArray(b.expiring_soon) && b.expiring_soon.length > 0;
     const sub = [];
     if (b.plan_name) sub.push(b.plan_name);
     if (b.nearest_expire_at) sub.push(`${wbBillingDate(b.nearest_expire_at)} 到期（${wbBillingDaysLeft(b.nearest_expire_at)}）`);
     return `
       <div class="cap-slot">
-        <div class="cap-slot-top"><span class="cap-slot-lbl">积分余额 / 到期</span><span class="cap-slot-val"${soon ? ' style="color:#e5a34b;"' : ""}>${Number(b.remaining || 0).toFixed(1)} 积分</span></div>
-        <div class="cap-slot-sub">${esc(sub.join(" · ") || "暂无到期批次")}${soon ? " · 7 天内到期" : ""}</div>
+        <div class="cap-slot-top"><span class="cap-slot-lbl">积分余额 / 到期</span><span class="cap-slot-val">${Number(b.remaining || 0).toFixed(1)} 积分</span></div>
+        <div class="cap-slot-sub">${esc(sub.join(" · ") || "暂无到期批次")}</div>
       </div>`;
   }
   return `
@@ -3984,12 +3984,11 @@ function wbBillingBatchesHtml() {
   const rows = b.packages.map((p) => {
     const rem = Number(p.remaining || 0);
     const total = Number(p.total || 0);
-    const soon = p.expire_at && p.expire_at * 1000 - Date.now() <= 7 * 86400000 && p.expire_at * 1000 > Date.now() - 300000;
     const exp = p.expire_at ? `${wbBillingDate(p.expire_at)} 到期 · ${wbBillingDaysLeft(p.expire_at)}` : "长期有效";
     const tag = p.source === "paid" ? "付费" : p.source === "free" ? "免费/赠送" : "套餐";
     return `<div class="wb-batch-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;font-size:11px;color:var(--text-2);">
       <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name || "积分包")} <span style="color:var(--text-3);">· ${tag}</span>${p.auto_renew ? ' <span style="color:var(--c-gem);">自动续</span>' : ""}</span>
-      <span style="white-space:nowrap;${soon ? "color:#e5a34b;" : ""}">${rem.toFixed(1)} / ${total.toFixed(1)} · ${esc(exp)}</span>
+      <span style="white-space:nowrap;">${rem.toFixed(1)} / ${total.toFixed(1)} · ${esc(exp)}</span>
     </div>`;
   }).join("");
   return `<div class="wb-batch-card" style="margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--bg-soft,rgba(127,127,127,.08));">

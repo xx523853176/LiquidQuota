@@ -4274,68 +4274,6 @@ fn get_workbuddy_summary(
     workbuddy_telemetry::WorkbuddySummary::default()
 }
 
-fn notify_wb_expiry(app: &AppHandle, state: &Arc<AppState>, billing: &workbuddy_billing::WbBilling) {
-    if !billing.logged_in {
-        return;
-    }
-    let cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
-    if !cfg.show_workbuddy || !cfg.bubble_enabled || !cfg.bubble_on_warn {
-        return;
-    }
-    let now = api_client::now_unix_secs();
-    let fresh = workbuddy_billing::take_new_expiry_alerts(&state.data_dir, billing, now);
-    if fresh.is_empty() {
-        return;
-    }
-    let first = &fresh[0];
-    let days = first
-        .expire_at
-        .map(|t| ((t - now) / 86_400.0).ceil().max(0.0) as i64)
-        .unwrap_or(0);
-    let text = if fresh.len() > 1 {
-        format!(
-            "{} 等 {} 个积分批次将在 7 天内到期（最近批次剩余 {:.0} 分）",
-            first.name,
-            fresh.len(),
-            first.remaining
-        )
-    } else if days <= 1 {
-        format!(
-            "{} 积分今天到期，剩余 {:.0} 分，请尽快使用",
-            first.name, first.remaining
-        )
-    } else {
-        format!(
-            "{} 积分将在 {} 天后到期，剩余 {:.0} 分",
-            first.name, days, first.remaining
-        )
-    };
-    let items = fresh
-        .iter()
-        .take(3)
-        .map(|p| bubble::ToastItem {
-            label: p.name.clone(),
-            accent: "#9b7bff".to_string(),
-            pct: format!("{:.1}", p.remaining),
-            delta: p
-                .expire_at
-                .map(|t| format!("{} 天后到期", ((t - now) / 86_400.0).ceil().max(0.0) as i64))
-                .unwrap_or_default(),
-        })
-        .collect();
-    let payload = bubble::ToastPayload {
-        source_label: "WorkBuddy".to_string(),
-        badge_text: "积分到期".to_string(),
-        text,
-        accent: "#9b7bff".to_string(),
-        duration_ms: 10000,
-        anchor: "top".to_string(),
-        pointer_offset: 0.0,
-        items,
-    };
-    enqueue_toast(app, state, payload, false);
-}
-
 #[tauri::command]
 fn get_wb_billing(state: tauri::State<'_, Arc<AppState>>) -> workbuddy_billing::WbBilling {
     state
@@ -4358,7 +4296,6 @@ async fn refresh_wb_billing(
                 *g = b.clone();
             }
             let _ = app.emit("wb-billing-updated", &b);
-            notify_wb_expiry(&app, &state, &b);
             Ok(b)
         }
         Err(e) => {
@@ -4427,7 +4364,6 @@ fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Resu
                                 *g = b.clone();
                             }
                             let _ = app_bg.emit("wb-billing-updated", &b);
-                            notify_wb_expiry(&app_bg, &state_bg, &b);
                             let _ = app_bg.emit("wb-login-status", "done");
                         }
                         Err(e) => {
@@ -5996,7 +5932,6 @@ fn main() {
                                     *g = b.clone();
                                 }
                                 let _ = app_wbb.emit("wb-billing-updated", &b);
-                                notify_wb_expiry(&app_wbb, &state_wbb, &b);
                             }
                             Err(e) => {
                                 let prev = state_wbb

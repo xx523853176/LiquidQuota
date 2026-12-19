@@ -664,7 +664,6 @@
     white-space: nowrap;
     color: var(--text-3);
   }
-  .wb-mini-val.warn { color: #e5a34b; }
 
   /* 竖向额度列表（无框通透 + 光学玻璃刻痕分割线，纯净双击聚焦） */
   .sources {
@@ -2138,16 +2137,10 @@ function renderWbMini() {
   const b = wbBillingCache;
   const sum = wbSummaryCache;
   let text = "";
-  let warn = false;
   if (b && b.logged_in) {
     text = `余额 ${Number(b.remaining || 0).toFixed(1)} 分`;
     if (b.nearest_expire_at) {
-      const days = Math.ceil((b.nearest_expire_at * 1000 - Date.now()) / 86400000);
       text += ` · ${fmtWbMiniDate(b.nearest_expire_at)} 到期`;
-      if (days <= 7) {
-        warn = true;
-        text += "（7 天内）";
-      }
     }
   } else if (sum && (Number(sum.total_credits || 0) > 0 || Number(sum.total_requests || 0) > 0)) {
     text = `累计 ${Number(sum.total_credits || 0).toFixed(1)} 分`;
@@ -2156,7 +2149,6 @@ function renderWbMini() {
     text = "登录同步余额与到期";
   }
   val.textContent = text;
-  val.classList.toggle("warn", warn);
   const wasHidden = el.style.display === "none";
   if (wasHidden || text !== wbMiniLastText) {
     el.style.display = "flex";

@@ -1985,14 +1985,10 @@ function renderWbBilling() {
   const rem = Number(b.remaining || 0);
   const near = b.nearest_expire_at ? `${fmtWbDate(b.nearest_expire_at)} ${wbExpireDayText(b.nearest_expire_at)}` : "";
   stEl.textContent = `余额 ${rem.toFixed(1)} 积分`;
-  stEl.className = b.expiring_soon && b.expiring_soon.length ? "wb-acct-status warn" : "wb-acct-status ok";
+  stEl.className = "wb-acct-status ok";
   const parts = [];
   if (b.plan_name) parts.push(`套餐 ${b.plan_name}`);
   if (b.nearest_expire_at) parts.push(`最近到期 ${near}`);
-  if (b.expiring_soon && b.expiring_soon.length) {
-    const names = b.expiring_soon.slice(0, 2).map((p) => `${p.name} ${Number(p.remaining || 0).toFixed(1)} 分`).join("、");
-    parts.push(`7 天内到期：${names}`);
-  }
   if (b.updated_at) parts.push(`更新于 ${fmtWbDate(b.updated_at).slice(6)}`);
   hintEl.textContent = parts.length ? parts.join(" · ") : "已登录，暂无积分批次";
   if (btnLogin) btnLogin.textContent = "重新登录 WorkBuddy";

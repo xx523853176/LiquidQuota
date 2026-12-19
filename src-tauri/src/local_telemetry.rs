@@ -2109,17 +2109,11 @@ impl LocalTelemetry {
                         history,
                     },
                 );
-                // 新套餐纪元：旧套餐下的锚点、容量样本与模型倍率校准不再混用
+                // 新套餐纪元：只重置额度锚点与容量样本；模型倍率校准保留（历史倍率继续展示）
                 for key in [base_pool.to_string(), format!("{base_pool}_wk")] {
                     self.calib.pool_anchors.remove(&key);
                     self.calib.recent_samples.remove(&key);
                 }
-                self.calib
-                    .models
-                    .retain(|mid, _| classify_model_pool(mid) != base_pool);
-                self.calib
-                    .weekly_models
-                    .retain(|mid, _| classify_model_pool(mid) != base_pool);
             }
         }
         let active_plan = self
@@ -3842,7 +3836,24 @@ impl LocalTelemetry {
                 pool.to_string()
             };
             let recent_all = self.calib.recent_samples.get(&cap_pool_key);
-            if let Some(rs) = recent_all {
+            let sample_in_plan = |s: &PoolCapSample| -> bool {
+                (plan_state.plan.is_empty()
+                    || s.plan.is_empty()
+                    || s.plan.eq_ignore_ascii_case(&plan_state.plan))
+                    && (plan_state.epoch < 2
+                        || plan_state.since_ts <= 0.0
+                        || s.ts >= plan_state.since_ts - 1.0)
+            };
+            if plan_state.epoch >= 2 && !plan_state.plan.is_empty() {
+                // 新纪元：容量校准只看本纪元样本，不混入旧套餐的模型校准总量
+                let rs = recent_all.map(|v| v.as_slice()).unwrap_or(&[]);
+                let epoch_samples: Vec<&PoolCapSample> = rs
+                    .iter()
+                    .filter(|s| s.delta_pct > 0.0 && sample_in_plan(s))
+                    .collect();
+                total_samples = epoch_samples.len() as u32;
+                total_sum_pct = epoch_samples.iter().map(|s| s.delta_pct).sum();
+            } else if let Some(rs) = recent_all {
                 let r_cnt = rs.len() as u32;
                 let r_pct: f64 = rs.iter().map(|s| s.delta_pct.max(0.0)).sum();
                 total_samples = total_samples.max(r_cnt);
@@ -3862,16 +3873,7 @@ impl LocalTelemetry {
                                 s.delta_pct > 0.0 && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
                             })
                             .filter(|s| s.ts >= cutoff_14d)
-                            .filter(|s| {
-                                plan_state.plan.is_empty()
-                                    || s.plan.is_empty()
-                                    || s.plan.eq_ignore_ascii_case(&plan_state.plan)
-                            })
-                            .filter(|s| {
-                                plan_state.epoch < 2
-                                    || plan_state.since_ts <= 0.0
-                                    || s.ts >= plan_state.since_ts - 1.0
-                            })
+                            .filter(|s| sample_in_plan(s))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -3880,7 +3882,9 @@ impl LocalTelemetry {
                         active_samples = rs
                             .iter()
                             .filter(|s| {
-                                s.delta_pct > 0.0 && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
+                                s.delta_pct > 0.0
+                                    && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
+                                    && sample_in_plan(s)
                             })
                             .collect();
                     }
@@ -3938,13 +3942,16 @@ impl LocalTelemetry {
                     if w_pct > 0.0 && w_usd > 0.0 {
                         est_capacity_usd = Some((w_usd / w_pct) * 100.0);
                     }
-                    baseline_model = base
-                        .as_ref()
-                        .map(|(_, mid)| format_model_display_name(mid))
-                        .or_else(|| Some("多模型综合估算".to_string()));
+                    baseline_model = if plan_state.epoch >= 2 {
+                        Some("多模型综合估算".to_string())
+                    } else {
+                        base.as_ref()
+                            .map(|(_, mid)| format_model_display_name(mid))
+                            .or_else(|| Some("多模型综合估算".to_string()))
+                    };
                 }
 
-                if est_capacity_tokens.is_none() {
+                if est_capacity_tokens.is_none() && plan_state.epoch < 2 {
                     let (legacy_tok, legacy_disp, legacy_raw) = if let Some((tpp, mid)) = base {
                         (
                             Some(tpp * 100.0),
@@ -4017,9 +4024,8 @@ impl LocalTelemetry {
                 }
             }
 
-            let qualified = est_capacity_tokens.is_some();
             let today_ymd = unix_secs_to_ymd(now);
-            let mut daily_series: Vec<DailyCapPoint> = if qualified {
+            let mut daily_series: Vec<DailyCapPoint> = {
                 let mut daily_map: BTreeMap<String, &DailyPoolCap> = BTreeMap::new();
                 for cap in &self.history.daily_pool_caps {
                     if cap.pool == cap_pool_key {
@@ -4105,8 +4111,6 @@ impl LocalTelemetry {
                     }
                 }
                 by_date.into_values().collect()
-            } else {
-                Vec::new()
             };
 
             if let (Some(last), Some(top_tok)) =
@@ -6015,8 +6019,20 @@ mod tests {
         assert_eq!(pro_epoch.epoch, 1);
         assert!(!tel.calib.recent_samples.get("ag_gem").unwrap().is_empty());
         assert!(tel.calib.pool_anchors.contains_key("ag_gem"));
+        // 预置一份模型倍率校准，验证套餐切换后历史倍率仍保留展示
+        tel.calib.models.insert(
+            "gemini-2.5-pro".to_string(),
+            ModelCalibEntry {
+                sum_weighted: 100_000.0,
+                sum_usd: 0.125,
+                sum_pct: 1.0,
+                sum_pct_usd: 1.0,
+                samples: 3,
+                raw_obs: Vec::new(),
+            },
+        );
 
-        // 切到 Ultra：开启新纪元并清空旧套餐校准，避免 Pro 的容量口径污染 Ultra
+        // 切到 Ultra：开启新纪元，清空额度锚点与容量样本；模型倍率校准保留
         assert!(!tel.record_quota_observation_with_plan(
             &data_dir, "ag_gem", 5.0, Some(reset), now - 300.0, "Ultra"
         ));
@@ -6025,8 +6041,15 @@ mod tests {
         assert_eq!(ultra_epoch.epoch, 2);
         assert!(ultra_epoch.history.len() == 1);
         assert!(tel.calib.recent_samples.get("ag_gem").is_none());
-        assert!(!tel.calib.models.keys().any(|m| classify_model_pool(m) == "ag_gem"));
+        assert!(tel.calib.models.contains_key("gemini-2.5-pro"));
+        assert_eq!(tel.calib.models["gemini-2.5-pro"].samples, 3);
         assert!(tel.calib.pool_anchors.get("ag_gem").unwrap().cold_anchor);
+        // 新纪元尚未采够样本时：当前容量显示采集中，但旧套餐历史额度线必须仍然返回并可绘制
+        let caps_mid = tel.build_pool_caps_map(false);
+        let cap_mid = caps_mid.get("ag_gem").unwrap();
+        assert!(cap_mid.est_capacity_tokens.is_none());
+        assert_eq!(cap_mid.plan, "ULTRA");
+        assert!(cap_mid.daily_series.iter().any(|p| p.plan == "PRO"));
         push_pro_ev(&mut tel, now - 250.0);
         // 新纪元首跳为整数跳变，按冷启动过滤仅推进锚点
         assert!(!tel.record_quota_observation_with_plan(
