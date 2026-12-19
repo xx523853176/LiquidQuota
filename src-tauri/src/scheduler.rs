@@ -36,6 +36,8 @@ pub struct RefreshSchedulerState {
     pub backoff_until_ts: f64,
     /// 遇锁时排队的手动刷新掩码（结束后补刷一次）。
     pub pending_targets: u8,
+    /// 最近一次采样的前台匹配掩码（仅供设置页状态展示）。
+    pub last_fg_mask: u8,
 }
 
 impl RefreshSchedulerState {
@@ -54,6 +56,18 @@ impl RefreshSchedulerState {
             TARGET_AGY => Some(&mut self.agy),
             TARGET_STUDIO => Some(&mut self.studio),
             _ => None,
+        }
+    }
+
+    /// 记录匹配前台的 W 组池子最近可见时间（用于离开前台后的粘滞宽限）。
+    pub fn note_foreground(&mut self, now: f64, fg_mask: u8) {
+        self.last_fg_mask = fg_mask;
+        for target in [TARGET_GEM, TARGET_AGY, TARGET_STUDIO] {
+            if fg_mask & target != 0 {
+                if let Some(pool) = self.pool_mut(target) {
+                    pool.last_fg_seen_ts = now;
+                }
+            }
         }
     }
 
@@ -164,6 +178,8 @@ pub fn compute_due_mask(
         if cfg_enabled_mask & target == 0 {
             continue;
         }
+        // W 组（Gemini Web / AI Studio）与 L 组（Antigravity 网页端补充触发）在命中前台时均可提速；
+        // Antigravity 桌面端本地落盘遥测仍独立按 1s 扫描驱动，二者取最早到期。
         let fg_matched = fg_mask & target != 0;
         let Some(pool) = sched.pool(target) else {
             continue;
@@ -201,7 +217,8 @@ pub fn compute_due_mask(
     if due != 0 && sched.was_away && idle_secs < 60 {
         sched.was_away = false;
     }
-    sched.was_away = idle_secs >= AWAY_IDLE_SECS && fg_mask == 0;
+    let any_fg = fg_mask & (TARGET_GEM | TARGET_AGY | TARGET_STUDIO) != 0;
+    sched.was_away = idle_secs >= AWAY_IDLE_SECS && !any_fg;
     due
 }
 
@@ -351,5 +368,63 @@ mod tests {
     #[test]
     fn mask_smoke() {
         assert_eq!(TARGET_GEM | TARGET_AGY | TARGET_STUDIO, ALL);
+    }
+
+    #[test]
+    fn foreground_fast_only_accelerates_matched_pool() {
+        let mut s = RefreshSchedulerState::default();
+        s.gem.last_refresh_ts = 100.0;
+        s.gem.unchanged_rounds = 5;
+        s.agy.last_refresh_ts = 100.0;
+        s.agy.unchanged_rounds = 5;
+        s.studio.last_refresh_ts = 100.0;
+        s.studio.unchanged_rounds = 5;
+        // 前台匹配 Gemini 且已过快速档上限（45s）：只有 Gemini 到期
+        let due = compute_due_mask(&mut s, 145.0, ALL, -1, false, 0, TARGET_GEM);
+        assert!(due & TARGET_GEM != 0);
+        assert!(due & TARGET_AGY == 0);
+        assert!(due & TARGET_STUDIO == 0);
+        // Antigravity 网页命中前台时（作为补充触发）同样可进入 33–45s 档
+        let mut s2 = RefreshSchedulerState::default();
+        s2.agy.last_refresh_ts = 100.0;
+        s2.agy.unchanged_rounds = 5;
+        let due2 = compute_due_mask(&mut s2, 145.0, TARGET_AGY, -1, false, 0, TARGET_AGY);
+        assert!(due2 & TARGET_AGY != 0);
+    }
+
+    #[test]
+    fn foreground_sticky_grace_after_leaving() {
+        let mut s = RefreshSchedulerState::default();
+        s.studio.last_refresh_ts = 100.0;
+        s.studio.unchanged_rounds = 5;
+        s.note_foreground(130.0, TARGET_STUDIO);
+        // 离开前台 15s 仍在粘滞期：到快速档上限 45s 时进入 33–45s 档
+        let due = compute_due_mask(&mut s, 145.0, TARGET_STUDIO, -1, false, 0, 0);
+        assert!(due & TARGET_STUDIO != 0);
+        // 离开超过粘滞期（>90s）：距上次刷新 50s 时既不在快速档也不在平稳档，不应触发
+        let mut s2 = RefreshSchedulerState::default();
+        s2.studio.last_refresh_ts = 100.0;
+        s2.studio.unchanged_rounds = 5;
+        s2.note_foreground(30.0, TARGET_STUDIO);
+        let due2 = compute_due_mask(&mut s2, 150.0, TARGET_STUDIO, -1, false, 0, 0);
+        assert_eq!(due2, 0);
+    }
+
+    #[test]
+    fn foreground_match_exempts_away_downgrade() {
+        let mut s = RefreshSchedulerState::default();
+        s.gem.last_refresh_ts = 100.0;
+        s.gem.unchanged_rounds = 5;
+        // 人在 Gemini 前台但 400s 无键鼠输入：保持平稳档（105–135s），而不是离席档（555–645s）
+        let due = compute_due_mask(&mut s, 240.0, TARGET_GEM, -1, false, 400, TARGET_GEM);
+        assert!(due & TARGET_GEM != 0);
+        assert!(!s.was_away);
+        // 不在匹配前台且离席：555–645s 内不触发
+        let mut s2 = RefreshSchedulerState::default();
+        s2.gem.last_refresh_ts = 100.0;
+        s2.gem.unchanged_rounds = 5;
+        let due2 = compute_due_mask(&mut s2, 400.0, TARGET_GEM, -1, false, 400, 0);
+        assert_eq!(due2, 0);
+        assert!(s2.was_away);
     }
 }

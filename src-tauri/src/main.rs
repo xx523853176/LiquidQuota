@@ -6,8 +6,10 @@ mod cdp;
 mod config;
 #[cfg(target_os = "windows")]
 mod dxgi_capture;
+mod foreground;
 mod local_telemetry;
 mod scheduler;
+mod workbuddy_telemetry;
 
 use config::{AppConfig, ChannelStates, QuotaCache, QuotaSnapshot};
 use scheduler::{
@@ -119,6 +121,7 @@ struct AppState {
     active_detail_source: Mutex<Option<String>>,
     active_mica_rgb: Mutex<Option<(u8, u8, u8, bool)>>,
     telemetry: Mutex<local_telemetry::LocalTelemetry>,
+    workbuddy: Mutex<workbuddy_telemetry::WorkbuddyTelemetry>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3617,6 +3620,26 @@ fn target_fingerprint(target: u8, cfg: &AppConfig, cache: &QuotaCache) -> String
     }
 }
 
+/// 子集刷新只更新本次涉及的来源通道状态；未涉及的来源保留上一次状态，避免单池提速刷新把其它来源闪成“缓存”。
+fn preserve_untargeted_channel_states(
+    state: &Arc<AppState>,
+    snapshot: &mut QuotaSnapshot,
+    targets: u8,
+) {
+    let Ok(prev) = state.last_channels.lock() else {
+        return;
+    };
+    if targets & TARGET_GEM == 0 {
+        snapshot.channels.gemini = prev.gemini.clone();
+    }
+    if targets & TARGET_AGY == 0 {
+        snapshot.channels.agy = prev.agy.clone();
+    }
+    if targets & TARGET_STUDIO == 0 {
+        snapshot.channels.studio = prev.studio.clone();
+    }
+}
+
 fn reset_refresh_backoff(state: &Arc<AppState>) {
     if let Ok(mut sched) = state.refresh_sched.lock() {
         sched.reset_backoff();
@@ -3807,7 +3830,7 @@ async fn run_refresh_inner(
             .map(|g| g.clone())
             .unwrap_or_default();
 
-        let snapshot = api_client::refresh_direct_subset(
+        let mut snapshot = api_client::refresh_direct_subset(
             &state.http_client,
             &state.cdp_lock,
             &state.data_dir,
@@ -3817,6 +3840,7 @@ async fn run_refresh_inner(
             mask,
         )
         .await;
+        preserve_untargeted_channel_states(state, &mut snapshot, mask);
 
         record_refresh_outcome(state, &cfg, &cache, &snapshot, mask, true);
         record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
@@ -3886,7 +3910,7 @@ async fn run_agy_targeted_refresh(app: &AppHandle, state: &Arc<AppState>) -> Quo
         .map(|g| g.clone())
         .unwrap_or_default();
 
-    let snapshot = api_client::refresh_agy_only(
+    let mut snapshot = api_client::refresh_agy_only(
         &state.http_client,
         &state.cdp_lock,
         &state.data_dir,
@@ -3895,6 +3919,7 @@ async fn run_agy_targeted_refresh(app: &AppHandle, state: &Arc<AppState>) -> Quo
         &mut history,
     )
     .await;
+    preserve_untargeted_channel_states(state, &mut snapshot, TARGET_AGY);
 
     record_refresh_outcome(state, &cfg, &cache, &snapshot, TARGET_AGY, false);
     record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
@@ -4079,6 +4104,122 @@ fn export_telemetry_data(
 #[tauri::command]
 fn get_quota_snapshot(state: tauri::State<'_, Arc<AppState>>) -> QuotaSnapshot {
     current_snapshot(&state, Vec::new())
+}
+
+#[derive(Clone, Serialize)]
+struct PoolRefreshStatus {
+    id: String,
+    family: String,
+    state: String,
+    last_refresh_ts: f64,
+}
+
+#[derive(Clone, Serialize)]
+struct RefreshSchedStatus {
+    mode: String,
+    refresh_seconds: i64,
+    pools: Vec<PoolRefreshStatus>,
+}
+
+#[tauri::command]
+fn get_refresh_sched_status(state: tauri::State<'_, Arc<AppState>>) -> RefreshSchedStatus {
+    let (refresh_seconds, enabled_mask) = {
+        let cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+        (cfg.refresh_seconds, enabled_refresh_mask(&cfg))
+    };
+    let now = api_client::now_unix_secs();
+    let idle = get_user_idle_secs();
+
+    let mut pools = Vec::new();
+    if let Ok(sched) = state.refresh_sched.lock() {
+        let fg_mask = sched.last_fg_mask;
+        for (target, id, family) in [
+            (TARGET_GEM, "gem", "W"),
+            (TARGET_AGY, "agy", "L"),
+            (TARGET_STUDIO, "studio", "W"),
+        ] {
+            if enabled_mask & target == 0 {
+                continue;
+            }
+            let (last_refresh_ts, fg_seen_ts) = sched
+                .pool(target)
+                .map(|p| (p.last_refresh_ts, p.last_fg_seen_ts))
+                .unwrap_or((0.0, 0.0));
+            let matched = fg_mask & target != 0;
+            let sticky = !matched
+                && fg_seen_ts > 0.0
+                && (now - fg_seen_ts) <= scheduler::FOREGROUND_STICKY_SECS;
+
+            let pool_state = if refresh_seconds == 0 {
+                "manual"
+            } else if refresh_seconds > 0 {
+                "fixed"
+            } else if family == "W" {
+                if matched && idle < scheduler::FOREGROUND_ACTIVE_IDLE_SECS {
+                    "fast"
+                } else if matched {
+                    "hold"
+                } else if sticky {
+                    "sticky"
+                } else if idle >= scheduler::AWAY_IDLE_SECS {
+                    "away"
+                } else {
+                    "steady"
+                }
+            } else if matched && idle < scheduler::FOREGROUND_ACTIVE_IDLE_SECS {
+                "fg_fast"
+            } else if matched {
+                "hold"
+            } else if idle >= scheduler::AWAY_IDLE_SECS {
+                "local_away"
+            } else {
+                "local"
+            };
+
+            pools.push(PoolRefreshStatus {
+                id: id.to_string(),
+                family: family.to_string(),
+                state: pool_state.to_string(),
+                last_refresh_ts,
+            });
+        }
+    }
+
+    let mode = if refresh_seconds == 0 {
+        "manual"
+    } else if refresh_seconds > 0 {
+        "fixed"
+    } else {
+        "adaptive"
+    };
+    RefreshSchedStatus {
+        mode: mode.to_string(),
+        refresh_seconds,
+        pools,
+    }
+}
+
+#[tauri::command]
+fn get_workbuddy_summary(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> workbuddy_telemetry::WorkbuddySummary {
+    let enabled = state
+        .config
+        .lock()
+        .map(|c| c.show_workbuddy)
+        .unwrap_or(false);
+    if !enabled {
+        return workbuddy_telemetry::WorkbuddySummary::default();
+    }
+    if let Ok(mut wb) = state.workbuddy.lock() {
+        let s = wb.summary();
+        if s.updated_at <= 0.0 {
+            wb.scan();
+            return wb.summary();
+        }
+        return s;
+    }
+    workbuddy_telemetry::WorkbuddySummary::default()
 }
 
 #[tauri::command]
@@ -4525,7 +4666,7 @@ async fn calibrate_all_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSna
         .map(|g| g.clone())
         .unwrap_or_default();
 
-    let snapshot = api_client::calibrate_all_cdp(
+    let mut snapshot = api_client::calibrate_all_cdp(
         &state.cdp_lock,
         &state.data_dir,
         &cfg,
@@ -4538,6 +4679,7 @@ async fn calibrate_all_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSna
     .await;
 
     let targets = enabled_refresh_mask(&cfg);
+    preserve_untargeted_channel_states(state, &mut snapshot, targets);
     record_refresh_outcome(state, &cfg, &cache, &snapshot, targets, true);
     record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
     let committed = commit_snapshot(app, state, cache, history, snapshot);
@@ -5105,6 +5247,7 @@ fn main() {
     let bubble_engine = bubble::BubbleEngine::new(&data_dir);
     let mut telemetry = local_telemetry::LocalTelemetry::new(&data_dir);
     let _ = telemetry.scan_incremental();
+    let wb_telemetry = workbuddy_telemetry::WorkbuddyTelemetry::new();
 
     let has_cached = (cfg.show_gemini && (cache.current_pct.is_some() || cache.weekly_pct.is_some()))
         || (cfg.show_ag_gemini && (cache.agy.gem_cur_pct.is_some() || cache.agy.gem_wk_pct.is_some()))
@@ -5162,6 +5305,7 @@ fn main() {
         active_detail_source: Mutex::new(None),
         active_mica_rgb: Mutex::new(None),
         telemetry: Mutex::new(telemetry),
+        workbuddy: Mutex::new(wb_telemetry),
     });
 
     let state_for_setup = Arc::clone(&state);
@@ -5377,6 +5521,13 @@ fn main() {
                             }
                         }
                         let idle_secs = get_user_idle_secs();
+                        // 仅智能自适应模式采样前台窗口；固定间隔与仅手动不套用前台规则
+                        let fg_mask = if cfg_g.refresh_seconds < 0 {
+                            foreground::current_match_mask() & enabled_mask
+                        } else {
+                            0
+                        };
+                        sched.note_foreground(now, fg_mask);
                         compute_due_mask(
                             &mut sched,
                             now,
@@ -5384,7 +5535,7 @@ fn main() {
                             cfg_g.refresh_seconds,
                             reset_due,
                             idle_secs,
-                            0,
+                            fg_mask,
                         )
                     };
 
@@ -5528,6 +5679,36 @@ fn main() {
 
                     pending_agy_refresh_at = None;
                     let _ = run_agy_targeted_refresh(&app_tel, &state_tel).await;
+                }
+            });
+
+            // 3b2. WorkBuddy 本机只读遥测（3s 轻量增量）
+            let app_wb = app.handle().clone();
+            let state_wb = Arc::clone(&state_for_setup);
+            tauri::async_runtime::spawn(async move {
+                let mut last_sig = String::new();
+                loop {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let enabled = state_wb
+                        .config
+                        .lock()
+                        .map(|c| c.show_workbuddy)
+                        .unwrap_or(false);
+                    if !enabled {
+                        continue;
+                    }
+                    let res = match state_wb.workbuddy.lock() {
+                        Ok(mut wb) => {
+                            wb.scan();
+                            (wb.signature(), wb.summary())
+                        }
+                        Err(_) => continue,
+                    };
+                    let (sig, summary) = res;
+                    if sig != last_sig {
+                        last_sig = sig;
+                        let _ = app_wb.emit("workbuddy-updated", &summary);
+                    }
                 }
             });
 
@@ -5958,6 +6139,8 @@ fn main() {
             compact_menu_action,
             close_app,
             get_quota_snapshot,
+            get_refresh_sched_status,
+            get_workbuddy_summary,
             get_local_telemetry,
             get_telemetry_badges,
             get_live_work_summary,

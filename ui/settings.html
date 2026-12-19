@@ -685,6 +685,31 @@
     line-break: strict;
     color: var(--text-3);
   }
+  .sched-status {
+    display: none;
+    margin-top: 4px;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sched-row {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+    font-size: 9.5px;
+    line-height: 1.45;
+    color: var(--text-2);
+  }
+  .sched-pool {
+    flex: 0 0 auto;
+    color: var(--text-3);
+  }
+  .sched-last {
+    flex: 0 0 auto;
+    color: var(--text-3);
+  }
+  .sched-row {
+    flex-wrap: wrap;
+  }
   .select {
     width: 100%;
     height: 27px;
@@ -1268,7 +1293,15 @@
             </span>
             <span class="switch"><input type="checkbox" id="swStudio"><span class="slider"></span></span>
           </label>
+          <label class="src-tile">
+            <span class="src-meta">
+              <span class="src-dot" style="background:#9b7bff"></span>
+              <span class="src-name">WorkBuddy（本机）</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="swWorkbuddy"><span class="slider"></span></span>
+          </label>
         </div>
+        <div class="field-hint" id="wbSummaryHint" style="margin-top:6px;">开启后只读统计本机 WorkBuddy 的会话消耗积分与模型倍率，不上传任何内容</div>
       </section>
 
       <section class="card">
@@ -1304,7 +1337,8 @@
               <option value="1200">20 分钟</option>
               <option value="0">仅手动</option>
             </select>
-            <span class="field-hint" id="refreshHint">本机对话落盘 2.5s 定向同步反重力；在席活跃 45s、平稳 2 分钟，离席 5 分钟后降为 10 分钟（全带随机抖动，归来或重置归零自动补刷）</span>
+            <span class="field-hint" id="refreshHint">本机对话落盘 2.5s 定向同步反重力；前台使用 Gemini / AI Studio 时约 33–45 秒，平稳 2 分钟，离席 5 分钟后降为 10 分钟（全带随机抖动，归来或重置归零自动补刷）</span>
+            <div class="sched-status" id="refreshSchedStatus"></div>
           </div>
         </div>
       </section>
@@ -1776,7 +1810,7 @@ function applyMaterialUI(mat) {
 }
 
 const REFRESH_HINTS = {
-  "-1": "本机对话落盘 2.5s 定向同步反重力；在席活跃 45s、平稳 2 分钟，离席 5 分钟后降为 10 分钟（全带随机抖动，归来或重置归零自动补刷）",
+  "-1": "本机对话落盘 2.5s 定向同步反重力；前台使用 Gemini / AI Studio 时约 33–45 秒，平稳 2 分钟，离席 5 分钟后降为 10 分钟（全带随机抖动，归来或重置归零自动补刷）",
   "60": "每 1 分钟自动刷新全部已启用来源（自带约 ±6 秒随机抖动，避免机械规律请求）",
   "300": "每 5 分钟自动刷新全部已启用来源（自带约 ±30 秒随机抖动，兼顾时效与稳健）",
   "1200": "每 20 分钟低频刷新全部已启用来源（自带约 ±60 秒随机抖动，极致省流）",
@@ -1800,12 +1834,166 @@ function normalizeRefreshSecOption(raw) {
   return best;
 }
 
+const SCHED_POOL_META = {
+  gem: { label: "Gemini 网页", family: "W" },
+  agy: { label: "Antigravity", family: "L" },
+  studio: { label: "AI Studio", family: "W" },
+};
+let lastSchedStatus = null;
+
 function updateRefreshHint(secVal) {
   const hintEl = document.getElementById("refreshHint");
   if (!hintEl) return;
   const key = String(normalizeRefreshSecOption(secVal));
   hintEl.textContent = REFRESH_HINTS[key] || REFRESH_HINTS["-1"];
+  renderRefreshSchedStatus(lastSchedStatus);
 }
+
+function fmtFixedInterval(sec) {
+  const n = Number(sec);
+  if (n === 60) return "1 分钟";
+  if (n === 300) return "5 分钟";
+  if (n === 1200) return "20 分钟";
+  if (n > 0) return `${Math.max(1, Math.round(n / 60))} 分钟`;
+  return "";
+}
+
+function fmtSchedClock(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n * 1000);
+  const p2 = (x) => String(x).padStart(2, "0");
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+}
+
+function schedPoolStateText(st, meta, pool) {
+  const fixedLabel = fmtFixedInterval(st.refresh_seconds);
+  if (meta.family === "L") {
+    switch (pool.state) {
+      case "manual":
+        return "仅手动 · 本机遥测仍实时记录";
+      case "fixed":
+        return `本地实时同步（新对话约 3–4 秒内）· 兜底每 ${fixedLabel}刷新`;
+      case "fg_fast":
+        return "本地实时同步（新对话约 3–4 秒内）· Antigravity 网页前台加速约 33–45 秒";
+      case "hold":
+        return "本地实时同步 · 网页停留保持约 2 分钟兜底";
+      case "local_away":
+        return "本地实时同步（新对话约 3–4 秒内）· 兜底约 10 分钟";
+      default:
+        return "本地实时同步（新对话约 3–4 秒内）· 兜底约 2 分钟";
+    }
+  }
+  switch (pool.state) {
+    case "manual":
+      return "仅手动 · 不自动刷新";
+    case "fixed":
+      return `固定间隔 · 每 ${fixedLabel}刷新`;
+    case "fast":
+      return "前台加速中 · 约 33–45 秒刷新";
+    case "hold":
+      return "前台停留 · 保持约 2 分钟刷新";
+    case "sticky":
+      return "刚离开前台 · 约 90 秒内继续 33–45 秒刷新";
+    case "away":
+      return "离席 · 约 10 分钟刷新一次";
+    default:
+      return "平稳档 · 约 2 分钟刷新一次";
+  }
+}
+
+function renderRefreshSchedStatus(st) {
+  const el = document.getElementById("refreshSchedStatus");
+  if (!el) return;
+  if (!st || !Array.isArray(st.pools)) {
+    el.style.display = "none";
+    el.innerHTML = "";
+    return;
+  }
+  const rows = [];
+  for (const pool of st.pools) {
+    const meta = SCHED_POOL_META[pool && pool.id];
+    if (!meta) continue;
+    const stateTxt = schedPoolStateText(st, meta, pool);
+    if (!stateTxt) continue;
+    const clock = fmtSchedClock(pool.last_refresh_ts);
+    const lastTxt = clock ? `上次刷新 ${clock}` : "尚未刷新";
+    rows.push(
+      `<div class="sched-row"><span class="sched-pool">${meta.label}</span><span class="sched-last">${lastTxt}</span><span class="sched-state">${stateTxt}</span></div>`
+    );
+  }
+  if (!rows.length) {
+    el.style.display = "none";
+    el.innerHTML = "";
+    return;
+  }
+  el.innerHTML = rows.join("");
+  el.style.display = "flex";
+}
+
+async function pollRefreshSchedStatus() {
+  try {
+    if (document.hidden) return;
+    const st = await invoke("get_refresh_sched_status");
+    if (st && typeof st === "object") {
+      lastSchedStatus = st;
+      renderRefreshSchedStatus(st);
+    }
+  } catch (_) {
+    /* 忽略瞬时调用失败 */
+  }
+}
+
+setInterval(pollRefreshSchedStatus, 2000);
+pollRefreshSchedStatus();
+
+let lastWbSummary = null;
+
+function updateWorkbuddyHint(summary) {
+  const el = document.getElementById("wbSummaryHint");
+  if (!el) return;
+  const sw = document.getElementById("swWorkbuddy");
+  const enabled = sw ? Boolean(sw.checked) : Boolean(currentConfig && currentConfig.show_workbuddy);
+  if (!enabled) {
+    el.textContent = "开启后只读统计本机 WorkBuddy 的会话消耗积分与模型倍率，不上传任何内容";
+    return;
+  }
+  const s = summary || lastWbSummary;
+  if (!s || !s.available) {
+    el.textContent = s && Number(s.updated_at) > 0 ? "暂未读取到 WorkBuddy 本机记录" : "正在读取本机 WorkBuddy 记录…";
+    return;
+  }
+  const total = Number(s.total_credits || 0);
+  const today = Number(s.today_credits || 0);
+  let txt = `本机已记录 ${s.total_requests || 0} 次请求 · 累计 ${total.toFixed(2)} 积分（今日 ${today.toFixed(2)} 积分）`;
+  const top = Array.isArray(s.models) && s.models.length ? s.models[0] : null;
+  if (top) {
+    const mult = top.nominal_multiplier != null ? ` · 倍率 x${Number(top.nominal_multiplier).toFixed(2)}` : "";
+    txt += ` · 主要模型 ${top.display_name || top.model}${mult}`;
+  }
+  txt += " · 仅本机消耗流水，余额与到期批次待联网同步";
+  el.textContent = txt;
+}
+
+async function pollWorkbuddySummary() {
+  try {
+    const sw = document.getElementById("swWorkbuddy");
+    if (!sw || !sw.checked) {
+      updateWorkbuddyHint(null);
+      return;
+    }
+    const s = await invoke("get_workbuddy_summary");
+    if (s && typeof s === "object") {
+      lastWbSummary = s;
+      updateWorkbuddyHint(s);
+    }
+  } catch (_) {
+    /* 忽略瞬时调用失败 */
+  }
+}
+
+setInterval(pollWorkbuddySummary, 3000);
+pollWorkbuddySummary();
 
 function syncConfigControls(cfg) {
   if (!cfg) return;
@@ -1814,6 +2002,9 @@ function syncConfigControls(cfg) {
   document.getElementById("swAgGem").checked = Boolean(currentConfig.show_ag_gemini);
   document.getElementById("swAgCg").checked = Boolean(currentConfig.show_ag_cg);
   document.getElementById("swStudio").checked = Boolean(currentConfig.show_studio);
+  document.getElementById("swWorkbuddy").checked = Boolean(currentConfig.show_workbuddy);
+  updateWorkbuddyHint(lastWbSummary);
+  if (currentConfig.show_workbuddy) pollWorkbuddySummary();
   const normRefresh = normalizeRefreshSecOption(currentConfig.refresh_seconds ?? -1);
   document.getElementById("selRefreshSec").value = String(normRefresh);
   updateRefreshHint(normRefresh);
@@ -1852,6 +2043,10 @@ document.getElementById("swGem").addEventListener("change", (e) => persistConfig
 document.getElementById("swAgGem").addEventListener("change", (e) => persistConfigPatch({ show_ag_gemini: e.target.checked }));
 document.getElementById("swAgCg").addEventListener("change", (e) => persistConfigPatch({ show_ag_cg: e.target.checked }));
 document.getElementById("swStudio").addEventListener("change", (e) => persistConfigPatch({ show_studio: e.target.checked }));
+document.getElementById("swWorkbuddy").addEventListener("change", (e) => {
+  persistConfigPatch({ show_workbuddy: e.target.checked });
+  updateWorkbuddyHint(lastWbSummary);
+});
 
 // 绑定周期下拉框
 document.getElementById("selRefreshSec").addEventListener("change", (e) => {
