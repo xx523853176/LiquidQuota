@@ -1478,7 +1478,7 @@ impl LocalTelemetry {
         let history = load_history(data_dir);
         let child_to_parent = history.child_to_parent.clone();
         turn_log::prune_old(data_dir);
-        Self {
+        let mut tel = Self {
             data_dir: data_dir.to_path_buf(),
             brain_dir: resolve_brain_dir(),
             file_offsets: HashMap::new(),
@@ -1498,14 +1498,16 @@ impl LocalTelemetry {
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::new(resolve_antigravity_root()),
             turn_cache: RefCell::new(None),
-        }
+        };
+        tel.backfill_initial_pool_plans(data_dir);
+        tel
     }
 
     #[cfg(test)]
     pub fn with_brain_dir(data_dir: &Path, brain_dir: Option<PathBuf>) -> Self {
         let history = load_history(data_dir);
         let child_to_parent = history.child_to_parent.clone();
-        Self {
+        let mut tel = Self {
             data_dir: data_dir.to_path_buf(),
             brain_dir,
             file_offsets: HashMap::new(),
@@ -1525,7 +1527,93 @@ impl LocalTelemetry {
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::default(),
             turn_cache: RefCell::new(None),
+        };
+        tel.backfill_initial_pool_plans(data_dir);
+        tel
+    }
+
+    /// 启动加载时对仍处于首个套餐纪元的池子执行存量空套餐标签回填与同日合并落盘。
+    fn backfill_initial_pool_plans(&mut self, data_dir: &Path) {
+        let candidates: Vec<(String, String)> = self
+            .calib
+            .pool_plans
+            .iter()
+            .filter(|(_, ep)| ep.epoch <= 1 && ep.history.is_empty() && !ep.plan.trim().is_empty())
+            .map(|(pool, ep)| (pool.clone(), ep.plan.trim().to_ascii_uppercase()))
+            .collect();
+        for (pool, norm_plan) in candidates {
+            self.backfill_empty_plan_for_pool(data_dir, &pool, &norm_plan);
         }
+    }
+
+    /// 首个纪元内把空 `plan` 的样本与日容量点无条件回填为当前套餐，并累加合并同日同池同套餐记录后同时落盘。
+    fn backfill_empty_plan_for_pool(
+        &mut self,
+        data_dir: &Path,
+        event_pool: &str,
+        norm_plan: &str,
+    ) -> bool {
+        let norm_plan = norm_plan.trim().to_ascii_uppercase();
+        if norm_plan.is_empty() {
+            return false;
+        }
+        let is_first_epoch = self
+            .calib
+            .pool_plans
+            .get(event_pool)
+            .map_or(true, |ep| ep.epoch <= 1 && ep.history.is_empty());
+        if !is_first_epoch {
+            return false;
+        }
+
+        let wk_pool = format!("{event_pool}_wk");
+        let mut changed = false;
+
+        for key in [event_pool, wk_pool.as_str()] {
+            if let Some(samples) = self.calib.recent_samples.get_mut(key) {
+                for sample in samples.iter_mut() {
+                    if sample.plan.trim().is_empty() {
+                        sample.plan = norm_plan.clone();
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        let mut merged_caps: Vec<DailyPoolCap> =
+            Vec::with_capacity(self.history.daily_pool_caps.len());
+        let mut target_idx: HashMap<(String, String, String), usize> = HashMap::new();
+        for mut cap in self.history.daily_pool_caps.drain(..) {
+            if cap.pool == event_pool || cap.pool == wk_pool {
+                if cap.plan.trim().is_empty() {
+                    cap.plan = norm_plan.clone();
+                    changed = true;
+                }
+                let norm_cap_plan = cap.plan.trim().to_ascii_uppercase();
+                let key = (cap.date_ymd.clone(), cap.pool.clone(), norm_cap_plan);
+                if let Some(&idx) = target_idx.get(&key) {
+                    let dst = &mut merged_caps[idx];
+                    dst.sum_weighted += cap.sum_weighted;
+                    dst.sum_usd += cap.sum_usd;
+                    dst.sum_pct += cap.sum_pct;
+                    dst.samples = dst.samples.saturating_add(cap.samples);
+                    changed = true;
+                } else {
+                    let idx = merged_caps.len();
+                    target_idx.insert(key, idx);
+                    merged_caps.push(cap);
+                }
+            } else {
+                merged_caps.push(cap);
+            }
+        }
+        self.history.daily_pool_caps = merged_caps;
+
+        if changed {
+            let _ = atomic_write_json(&data_dir.join("telemetry_calib.json"), &self.calib);
+            let _ = atomic_write_json(&data_dir.join("telemetry_history.json"), &self.history);
+        }
+        changed
     }
 
     fn sync_summary_db_into_state(&mut self, history_dirty: &mut bool) -> bool {
@@ -2075,7 +2163,7 @@ impl LocalTelemetry {
                 .get(base_pool)
                 .cloned()
                 .unwrap_or_default();
-            if existing.plan.is_empty() {
+            if existing.plan.trim().is_empty() {
                 self.calib.pool_plans.insert(
                     base_pool.to_string(),
                     PoolPlanEpoch {
@@ -2089,32 +2177,14 @@ impl LocalTelemetry {
                         history: existing.history,
                     },
                 );
-                // 升级前落盘的历史样本与日容量点没有套餐标签：首次识别到套餐时统一归入当前套餐，
-                // 避免旧日容量曲线因 plan 为空被前端过滤掉。
-                let wk_pool = format!("{base_pool}_wk");
-                let mut migrated = false;
-                for cap in &mut self.history.daily_pool_caps {
-                    if (cap.pool == base_pool || cap.pool == wk_pool) && cap.plan.is_empty() {
-                        cap.plan = norm_plan.clone();
-                        migrated = true;
-                    }
+                // 升级前落盘的历史样本与日容量点没有套餐标签：首次识别到套餐时立即回填并落盘，
+                // 避免后续 delta_pct / dt 提前返回导致档案或迁移未持久化。
+                if !self.backfill_empty_plan_for_pool(data_dir, base_pool, &norm_plan) {
+                    save_calib(&self.calib);
                 }
-                for key in [base_pool.to_string(), wk_pool] {
-                    if let Some(rs) = self.calib.recent_samples.get_mut(&key) {
-                        for sample in rs.iter_mut() {
-                            if sample.plan.is_empty() {
-                                sample.plan = norm_plan.clone();
-                            }
-                        }
-                    }
-                }
-                if migrated {
-                    let _ = atomic_write_json(
-                        &data_dir.join("telemetry_history.json"),
-                        &self.history,
-                    );
-                }
-            } else if !existing.plan.eq_ignore_ascii_case(&norm_plan) {
+            } else if existing.plan.trim().eq_ignore_ascii_case(&norm_plan) {
+                self.backfill_empty_plan_for_pool(data_dir, base_pool, &norm_plan);
+            } else {
                 let epoch = existing.epoch.saturating_add(1).max(2);
                 let mut history = existing.history.clone();
                 history.push(PlanChangePoint {
@@ -3861,11 +3931,19 @@ impl LocalTelemetry {
                 pool.to_string()
             };
             let recent_all = self.calib.recent_samples.get(&cap_pool_key);
+            let is_first_epoch = plan_state.epoch <= 1;
             let sample_in_plan = |s: &PoolCapSample| -> bool {
-                (plan_state.plan.is_empty()
-                    || s.plan.is_empty()
-                    || s.plan.eq_ignore_ascii_case(&plan_state.plan))
-                    && (plan_state.epoch < 2
+                let s_plan = s.plan.trim();
+                let cur_plan = plan_state.plan.trim();
+                let plan_matches = if cur_plan.is_empty() {
+                    is_first_epoch
+                } else if is_first_epoch {
+                    s_plan.is_empty() || s_plan.eq_ignore_ascii_case(cur_plan)
+                } else {
+                    !s_plan.is_empty() && s_plan.eq_ignore_ascii_case(cur_plan)
+                };
+                plan_matches
+                    && (is_first_epoch
                         || plan_state.since_ts <= 0.0
                         || s.ts >= plan_state.since_ts - 1.0)
             };
@@ -4051,16 +4129,44 @@ impl LocalTelemetry {
 
             let today_ymd = unix_secs_to_ymd(now);
             let mut daily_series: Vec<DailyCapPoint> = {
-                let mut daily_map: BTreeMap<String, &DailyPoolCap> = BTreeMap::new();
+                let fallback_hist_plan = plan_state
+                    .history
+                    .first()
+                    .map(|p| p.plan.trim().to_ascii_uppercase())
+                    .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(&plan_state.plan))
+                    .unwrap_or_else(|| "历史".to_string());
+                let mut daily_map: BTreeMap<(String, String), DailyPoolCap> = BTreeMap::new();
                 for cap in &self.history.daily_pool_caps {
-                    if cap.pool == cap_pool_key {
-                        daily_map.insert(format!("{}|{}", cap.date_ymd, cap.plan), cap);
+                    if cap.pool != cap_pool_key {
+                        continue;
                     }
+                    let trimmed_plan = cap.plan.trim();
+                    let resolved_plan = if !trimmed_plan.is_empty() {
+                        trimmed_plan.to_ascii_uppercase()
+                    } else if is_first_epoch {
+                        plan_state.plan.trim().to_ascii_uppercase()
+                    } else {
+                        fallback_hist_plan.clone()
+                    };
+                    let key = (cap.date_ymd.clone(), resolved_plan.clone());
+                    let agg = daily_map.entry(key).or_insert_with(|| DailyPoolCap {
+                        date_ymd: cap.date_ymd.clone(),
+                        pool: cap.pool.clone(),
+                        sum_weighted: 0.0,
+                        sum_usd: 0.0,
+                        sum_pct: 0.0,
+                        samples: 0,
+                        plan: resolved_plan,
+                    });
+                    agg.sum_weighted += cap.sum_weighted;
+                    agg.sum_usd += cap.sum_usd;
+                    agg.sum_pct += cap.sum_pct;
+                    agg.samples = agg.samples.saturating_add(cap.samples);
                 }
-                let days: Vec<(String, &DailyPoolCap)> = daily_map.into_iter().collect();
+                let days: Vec<((String, String), DailyPoolCap)> = daily_map.into_iter().collect();
                 let mut pts = Vec::with_capacity(days.len());
                 for i in 0..days.len() {
-                    let cap = days[i].1;
+                    let cap = &days[i].1;
                     let date_ymd = &cap.date_ymd;
                     if cap.samples == 0 || cap.sum_pct <= 0.0 || cap.sum_weighted <= 0.0 {
                         continue;
@@ -4078,10 +4184,10 @@ impl LocalTelemetry {
                         let mut m_w = 0.0_f64;
                         let mut m_pct = 0.0_f64;
                         let mut m_samples = 0u32;
-                        for (prev_ymd, prev_cap) in &days[start..=i] {
+                        for (_, prev_cap) in &days[start..=i] {
                             let within_3d = match (
                                 cur_date,
-                                NaiveDate::parse_from_str(prev_ymd, "%Y-%m-%d").ok(),
+                                NaiveDate::parse_from_str(&prev_cap.date_ymd, "%Y-%m-%d").ok(),
                             ) {
                                 (Some(cd), Some(pd)) => (cd - pd).num_days().abs() <= 3,
                                 _ => true,
@@ -4114,8 +4220,9 @@ impl LocalTelemetry {
                         plan: cap.plan.clone(),
                     });
                 }
-                // 同一天跨套餐切换时只保留一个点：优先当前套餐，其次较晚纪元
+                // 同一天跨套餐切换时只保留一个点：优先当前套餐，其次非占位历史套餐
                 let current_plan = plan_state.plan.clone();
+                let is_placeholder = |pl: &str| pl.trim().is_empty() || pl.trim() == "历史";
                 let mut by_date: BTreeMap<String, DailyCapPoint> = BTreeMap::new();
                 for p in pts {
                     let keep_new = match by_date.get(&p.date_ymd) {
@@ -4125,6 +4232,8 @@ impl LocalTelemetry {
                                 && existing.plan.eq_ignore_ascii_case(&current_plan)
                                 && !p.plan.eq_ignore_ascii_case(&current_plan)
                             {
+                                false
+                            } else if !is_placeholder(&existing.plan) && is_placeholder(&p.plan) {
                                 false
                             } else {
                                 true
@@ -4141,7 +4250,11 @@ impl LocalTelemetry {
             if let (Some(last), Some(top_tok)) =
                 (daily_series.last_mut(), est_capacity_tokens)
             {
-                if last.date_ymd == today_ymd {
+                if last.date_ymd == today_ymd
+                    && (plan_state.plan.is_empty()
+                        || last.plan.is_empty()
+                        || last.plan.eq_ignore_ascii_case(&plan_state.plan))
+                {
                     last.est_capacity_tokens = Some(top_tok);
                 }
             }
@@ -6100,6 +6213,334 @@ mod tests {
         assert_eq!(cap.plan_history.len(), 1);
         let last = cap.daily_series.last().unwrap();
         assert_eq!(last.plan, "ULTRA");
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn test_startup_backfills_empty_plan_records_to_disk() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_startup_backfill_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let data_dir = tmp_root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let now = now_unix_secs();
+        let d1 = unix_secs_to_ymd(now - 2.0 * 86_400.0);
+
+        let mut calib = TelemetryCalib::default();
+        calib.pool_plans.insert(
+            "ag_gem".to_string(),
+            PoolPlanEpoch {
+                plan: "PRO".to_string(),
+                epoch: 1,
+                since_ts: now - 10_000.0,
+                history: Vec::new(),
+            },
+        );
+        calib.recent_samples.insert(
+            "ag_gem".to_string(),
+            vec![PoolCapSample {
+                ts: now - 500.0,
+                date_ymd: d1.clone(),
+                delta_pct: 1.0,
+                delta_usd: 0.1,
+                delta_weighted: 100_000.0,
+                plan: String::new(),
+            }],
+        );
+        calib.recent_samples.insert(
+            "ag_gem_wk".to_string(),
+            vec![PoolCapSample {
+                ts: now - 500.0,
+                date_ymd: d1.clone(),
+                delta_pct: 0.5,
+                delta_usd: 0.1,
+                delta_weighted: 100_000.0,
+                plan: " ".to_string(),
+            }],
+        );
+        calib.recent_samples.insert(
+            "ag_cg".to_string(),
+            vec![PoolCapSample {
+                ts: now - 500.0,
+                date_ymd: d1.clone(),
+                delta_pct: 1.0,
+                delta_usd: 0.1,
+                delta_weighted: 100_000.0,
+                plan: String::new(),
+            }],
+        );
+        atomic_write_json(&data_dir.join("telemetry_calib.json"), &calib).unwrap();
+
+        let history = TelemetryHistory {
+            daily_pool_caps: vec![
+                DailyPoolCap {
+                    date_ymd: d1.clone(),
+                    pool: "ag_gem".to_string(),
+                    sum_weighted: 100_000.0,
+                    sum_usd: 0.1,
+                    sum_pct: 1.0,
+                    samples: 1,
+                    plan: String::new(),
+                },
+                DailyPoolCap {
+                    date_ymd: d1.clone(),
+                    pool: "ag_gem_wk".to_string(),
+                    sum_weighted: 100_000.0,
+                    sum_usd: 0.1,
+                    sum_pct: 0.5,
+                    samples: 1,
+                    plan: String::new(),
+                },
+                DailyPoolCap {
+                    date_ymd: d1.clone(),
+                    pool: "ag_cg".to_string(),
+                    sum_weighted: 50_000.0,
+                    sum_usd: 0.15,
+                    sum_pct: 1.0,
+                    samples: 1,
+                    plan: String::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        atomic_write_json(&data_dir.join("telemetry_history.json"), &history).unwrap();
+
+        // 启动加载即自清洗并落盘
+        let mut tel = LocalTelemetry::new(&data_dir);
+        assert_eq!(tel.calib.recent_samples["ag_gem"][0].plan, "PRO");
+        assert_eq!(tel.calib.recent_samples["ag_gem_wk"][0].plan, "PRO");
+        assert_eq!(tel.calib.recent_samples["ag_cg"][0].plan, "");
+        assert_eq!(tel.history.daily_pool_caps[0].plan, "PRO");
+        assert_eq!(tel.history.daily_pool_caps[1].plan, "PRO");
+        assert_eq!(tel.history.daily_pool_caps[2].plan, "");
+
+        let disk_calib = load_calib(&data_dir);
+        let disk_hist = load_history(&data_dir);
+        assert_eq!(disk_calib.recent_samples["ag_gem"][0].plan, "PRO");
+        assert_eq!(disk_calib.recent_samples["ag_gem_wk"][0].plan, "PRO");
+        assert_eq!(disk_hist.daily_pool_caps[0].plan, "PRO");
+        assert_eq!(disk_hist.daily_pool_caps[1].plan, "PRO");
+        assert_eq!(disk_hist.daily_pool_caps[2].plan, "");
+
+        // 即使 ag_cg 首次观测在冷锚点提前返回，也必须把档案与历史空 plan 回填落盘
+        assert!(!tel.record_quota_observation_with_plan(
+            &data_dir,
+            "ag_cg",
+            10.0,
+            None,
+            now - 10.0,
+            "Pro"
+        ));
+        let disk_calib2 = load_calib(&data_dir);
+        let disk_hist2 = load_history(&data_dir);
+        assert_eq!(disk_calib2.pool_plans["ag_cg"].plan, "PRO");
+        assert_eq!(disk_calib2.pool_plans["ag_cg"].epoch, 1);
+        assert_eq!(disk_calib2.recent_samples["ag_cg"][0].plan, "PRO");
+        assert_eq!(disk_hist2.daily_pool_caps[2].plan, "PRO");
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn test_backfill_merges_same_day_empty_and_pro_caps_without_loss() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_merge_backfill_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let data_dir = tmp_root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let now = now_unix_secs();
+        let d_same = unix_secs_to_ymd(now - 86_400.0);
+        let d_old = unix_secs_to_ymd(now - 2.0 * 86_400.0);
+
+        let history = TelemetryHistory {
+            daily_pool_caps: vec![
+                DailyPoolCap {
+                    date_ymd: d_old.clone(),
+                    pool: "ag_gem".to_string(),
+                    sum_weighted: 80_000.0,
+                    sum_usd: 0.10,
+                    sum_pct: 1.0,
+                    samples: 1,
+                    plan: String::new(),
+                },
+                DailyPoolCap {
+                    date_ymd: d_same.clone(),
+                    pool: "ag_gem".to_string(),
+                    sum_weighted: 100_000.0,
+                    sum_usd: 0.12,
+                    sum_pct: 1.0,
+                    samples: 2,
+                    plan: String::new(),
+                },
+                DailyPoolCap {
+                    date_ymd: d_same.clone(),
+                    pool: "ag_gem".to_string(),
+                    sum_weighted: 200_000.0,
+                    sum_usd: 0.24,
+                    sum_pct: 2.0,
+                    samples: 3,
+                    plan: "PRO".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        atomic_write_json(&data_dir.join("telemetry_history.json"), &history).unwrap();
+
+        let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+        // 先建立冷锚点再紧接着以 dt < 5s 触发提前返回，仍应触发同日合并与落盘
+        assert!(!tel.record_quota_observation_with_plan(
+            &data_dir,
+            "ag_gem",
+            10.0,
+            None,
+            now - 10.0,
+            "PRO"
+        ));
+        let disk_hist = load_history(&data_dir);
+        let same_day_caps: Vec<&DailyPoolCap> = disk_hist
+            .daily_pool_caps
+            .iter()
+            .filter(|c| c.pool == "ag_gem" && c.date_ymd == d_same)
+            .collect();
+        assert_eq!(same_day_caps.len(), 1);
+        assert_eq!(same_day_caps[0].plan, "PRO");
+        assert_eq!(same_day_caps[0].samples, 5);
+        assert!((same_day_caps[0].sum_weighted - 300_000.0).abs() < 1e-6);
+        assert!((same_day_caps[0].sum_usd - 0.36).abs() < 1e-6);
+        assert!((same_day_caps[0].sum_pct - 3.0).abs() < 1e-6);
+
+        let caps = tel.build_pool_caps_map(false);
+        let pt_same = caps["ag_gem"]
+            .daily_series
+            .iter()
+            .find(|p| p.date_ymd == d_same)
+            .unwrap();
+        assert_eq!(pt_same.plan, "PRO");
+        assert_eq!(pt_same.samples, 5);
+        assert!((pt_same.est_capacity_tokens.unwrap() - 10_000_000.0).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn test_epoch2_ultra_never_absorbs_legacy_empty_plan_samples_or_days() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_epoch2_guard_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let data_dir = tmp_root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let now = now_unix_secs();
+        let d_legacy = unix_secs_to_ymd(now - 3.0 * 86_400.0);
+        let d_pro = unix_secs_to_ymd(now - 2.0 * 86_400.0);
+
+        let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+        tel.calib.pool_plans.insert(
+            "ag_gem".to_string(),
+            PoolPlanEpoch {
+                plan: "ULTRA".to_string(),
+                epoch: 2,
+                since_ts: now - 500.0,
+                history: vec![PlanChangePoint {
+                    ts: now - 500.0,
+                    plan: "ULTRA".to_string(),
+                }],
+            },
+        );
+        // 故意注入残余空 plan 样本（甚至时间戳在 since_ts 之后）与 2 条 ULTRA 样本（不足 3 条）
+        tel.calib.recent_samples.insert(
+            "ag_gem".to_string(),
+            vec![
+                PoolCapSample {
+                    ts: now - 300.0,
+                    date_ymd: d_legacy.clone(),
+                    delta_pct: 2.0,
+                    delta_usd: 0.2,
+                    delta_weighted: 200_000.0,
+                    plan: String::new(),
+                },
+                PoolCapSample {
+                    ts: now - 200.0,
+                    date_ymd: unix_secs_to_ymd(now),
+                    delta_pct: 1.0,
+                    delta_usd: 0.5,
+                    delta_weighted: 500_000.0,
+                    plan: "ULTRA".to_string(),
+                },
+                PoolCapSample {
+                    ts: now - 100.0,
+                    date_ymd: unix_secs_to_ymd(now),
+                    delta_pct: 1.0,
+                    delta_usd: 0.5,
+                    delta_weighted: 500_000.0,
+                    plan: "ULTRA".to_string(),
+                },
+            ],
+        );
+        // 历史日点中意外残留的空 plan 与旧 PRO 记录（且 d_legacy 有两条同日空 plan 应累加）
+        tel.history.daily_pool_caps = vec![
+            DailyPoolCap {
+                date_ymd: d_legacy.clone(),
+                pool: "ag_gem".to_string(),
+                sum_weighted: 100_000.0,
+                sum_usd: 0.1,
+                sum_pct: 1.0,
+                samples: 1,
+                plan: String::new(),
+            },
+            DailyPoolCap {
+                date_ymd: d_legacy.clone(),
+                pool: "ag_gem".to_string(),
+                sum_weighted: 200_000.0,
+                sum_usd: 0.2,
+                sum_pct: 2.0,
+                samples: 2,
+                plan: String::new(),
+            },
+            DailyPoolCap {
+                date_ymd: d_pro.clone(),
+                pool: "ag_gem".to_string(),
+                sum_weighted: 150_000.0,
+                sum_usd: 0.15,
+                sum_pct: 1.5,
+                samples: 2,
+                plan: "PRO".to_string(),
+            },
+        ];
+
+        // epoch >= 2 时 backfill_empty_plan_for_pool 绝不把空 plan 改成 ULTRA
+        assert!(!tel.backfill_empty_plan_for_pool(&data_dir, "ag_gem", "ULTRA"));
+        assert_eq!(tel.calib.recent_samples["ag_gem"][0].plan, "");
+
+        let caps = tel.build_pool_caps_map(false);
+        let cap = &caps["ag_gem"];
+        // 空 plan 样本被排除，仅 2 条 ULTRA 样本 -> 采集中（None），绝不混入空 plan 凑满 3 条
+        assert_eq!(cap.total_samples, 2);
+        assert!(cap.est_capacity_tokens.is_none());
+
+        // 历史日点中的空 plan 归为 "历史" 且同日累加，绝不归入 "ULTRA"
+        assert!(cap.daily_series.iter().all(|p| p.plan != "ULTRA"));
+        let legacy_pt = cap
+            .daily_series
+            .iter()
+            .find(|p| p.date_ymd == d_legacy)
+            .unwrap();
+        assert_eq!(legacy_pt.plan, "历史");
+        assert_eq!(legacy_pt.samples, 3);
+        assert!((legacy_pt.est_capacity_tokens.unwrap() - 10_000_000.0).abs() < 1e-6);
+
+        let pro_pt = cap
+            .daily_series
+            .iter()
+            .find(|p| p.date_ymd == d_pro)
+            .unwrap();
+        assert_eq!(pro_pt.plan, "PRO");
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

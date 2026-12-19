@@ -4288,9 +4288,8 @@ async fn refresh_wb_billing(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<workbuddy_billing::WbBilling, String> {
-    let client = { state.http_client.lock().await.clone() };
     let data_dir = state.data_dir.clone();
-    match workbuddy_billing::fetch_billing(&client, &data_dir).await {
+    match workbuddy_billing::fetch_billing(&state.http_client, &data_dir).await {
         Ok(b) => {
             if let Ok(mut g) = state.wb_billing.lock() {
                 *g = b.clone();
@@ -4324,7 +4323,7 @@ fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Resu
     {
         return Ok(wait_msg);
     }
-    let (mut child, port) = match workbuddy_billing::open_login_window(&state.data_dir) {
+    let (child, port) = match workbuddy_billing::open_login_window(&state.data_dir) {
         Ok(v) => v,
         Err(e) => {
             state.wb_login_watching.store(false, Ordering::SeqCst);
@@ -4337,63 +4336,41 @@ fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Resu
     tauri::async_runtime::spawn(async move {
         let _guard = RefreshGuard(&state_bg.wb_login_watching);
         let data_dir = state_bg.data_dir.clone();
-        let mut consecutive: u8 = 0;
-        for _ in 0..600 {
-            if matches!(child.try_wait(), Ok(Some(_))) {
+        let app_status = app_bg.clone();
+        match workbuddy_billing::watch_and_capture_billing(
+            child,
+            port,
+            &data_dir,
+            move |st| {
+                let _ = app_status.emit("wb-login-status", st);
+            },
+        )
+        .await
+        {
+            Ok(workbuddy_billing::WbLoginOutcome::Cancelled) => {
                 let _ = app_bg.emit("wb-login-status", "done");
-                return;
             }
-            if workbuddy_billing::probe_login(port).await {
-                consecutive += 1;
-                if consecutive >= 2 {
-                    let _ = app_bg.emit("wb-login-status", "calibrating");
-                    let captured = workbuddy_billing::capture_cookies(port).await;
-                    cdp::close_browser_on_port(port).await;
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    })
-                    .await;
-                    let client = { state_bg.http_client.lock().await.clone() };
-                    let fetch_res = match captured {
-                        Ok(cookies) => match workbuddy_billing::save_captured_cookies(&data_dir, &cookies) {
-                            Ok(()) => workbuddy_billing::fetch_billing(&client, &data_dir).await,
-                            Err(e) => Err(e),
-                        },
-                        Err(e) => Err(e),
-                    };
-                    match fetch_res {
-                        Ok(b) => {
-                            if let Ok(mut g) = state_bg.wb_billing.lock() {
-                                *g = b.clone();
-                            }
-                            let _ = app_bg.emit("wb-billing-updated", &b);
-                            let _ = app_bg.emit("wb-login-status", "done");
-                        }
-                        Err(e) => {
-                            let prev = state_bg
-                                .wb_billing
-                                .lock()
-                                .map(|g| g.clone())
-                                .unwrap_or_default();
-                            let next =
-                                workbuddy_billing::save_error_billing(&data_dir, &prev, &e);
-                            if let Ok(mut g) = state_bg.wb_billing.lock() {
-                                *g = next.clone();
-                            }
-                            let _ = app_bg.emit("wb-billing-updated", &next);
-                            let _ = app_bg.emit("wb-login-status", "error");
-                        }
-                    }
-                    return;
+            Ok(workbuddy_billing::WbLoginOutcome::Captured(b)) => {
+                if let Ok(mut g) = state_bg.wb_billing.lock() {
+                    *g = b.clone();
                 }
-            } else {
-                consecutive = 0;
+                let _ = app_bg.emit("wb-billing-updated", &b);
+                let _ = app_bg.emit("wb-login-status", "done");
             }
-            tokio::time::sleep(Duration::from_millis(1400)).await;
+            Err(e) => {
+                let prev = state_bg
+                    .wb_billing
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let next = workbuddy_billing::save_error_billing(&data_dir, &prev, &e);
+                if let Ok(mut g) = state_bg.wb_billing.lock() {
+                    *g = next.clone();
+                }
+                let _ = app_bg.emit("wb-billing-updated", &next);
+                let _ = app_bg.emit("wb-login-status", "error");
+            }
         }
-        let _ = app_bg.emit("wb-login-status", "done");
     });
     Ok(wait_msg)
 }
@@ -5930,8 +5907,7 @@ fn main() {
                         .map(|c| c.show_workbuddy)
                         .unwrap_or(false);
                     if enabled && workbuddy_billing::has_saved_session(&state_wbb.data_dir) {
-                        let client = { state_wbb.http_client.lock().await.clone() };
-                        match workbuddy_billing::fetch_billing(&client, &state_wbb.data_dir).await {
+                        match workbuddy_billing::fetch_billing(&state_wbb.http_client, &state_wbb.data_dir).await {
                             Ok(b) => {
                                 if let Ok(mut g) = state_wbb.wb_billing.lock() {
                                     *g = b.clone();

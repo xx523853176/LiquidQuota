@@ -1,22 +1,25 @@
 //! WorkBuddy 云端账单（路线 A）：通过网页账号 Cookie 重放只读账单接口，
 //! 获取积分余额与各批次到期时间。仅读取，不进行任何购买/领取/修改操作。
 
+use crate::api_client;
 use crate::cdp;
+use crate::config::atomic_write_json;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex as AsyncMutex;
 
 pub const WB_ORIGIN: &str = "https://www.workbuddy.cn";
 const WB_LOGIN_URL: &str = "https://www.workbuddy.cn/profile/plans-usage";
 const SESSION_FILE: &str = "wb_billing_session.json";
 const CACHE_FILE: &str = "wb_billing.json";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
-
-const PROBE_JS: &str = r#"(async()=>{try{const r=await fetch('/billing/meter/get-user-resource-summary',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json, text/plain, */*','X-Client-Platform':'web','Language':'zh-CN','Accept-Language':'zh'},credentials:'include',body:'{}'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}const d=j&&j.data;const ok=r.status===200&&!!d&&typeof d==='object'&&!j.error&&(j.code===0||j.code===undefined);return JSON.stringify({status:r.status,ok,code:j&&j.code});}catch(e){return JSON.stringify({status:0,ok:false,err:String(e)})}})()"#;
 
 const PAID_CODES: &[&str] = &[
     "TCACA_code_002_AkiJS3ZHF5",
@@ -79,6 +82,15 @@ pub struct WbBilling {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
+pub struct SavedWbReq {
+    pub url: String,
+    pub method: String,
+    pub headers: Value,
+    pub post_data: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct WbCookie {
     pub name: String,
     pub value: String,
@@ -88,11 +100,46 @@ pub struct WbCookie {
     pub domain: String,
 }
 
+fn deserialize_cookies_flex<'de, D>(deserializer: D) -> Result<HashMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Value::deserialize(deserializer)?;
+    match &val {
+        Value::Object(_) => Ok(api_client::read_cookies_map(Some(&val))),
+        Value::Array(arr) => {
+            let mut list: Vec<WbCookie> = arr
+                .iter()
+                .filter_map(|item| serde_json::from_value::<WbCookie>(item.clone()).ok())
+                .filter(|c| !c.name.is_empty() && !c.value.is_empty())
+                .collect();
+            // Path 较浅的先写入，较深的覆盖，保证受限 Path Cookie 在 Map 中优先
+            list.sort_by_key(|c| c.path.len());
+            let mut map = HashMap::new();
+            for c in list {
+                map.insert(c.name, c.value);
+            }
+            Ok(map)
+        }
+        _ => Ok(HashMap::new()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
-struct WbSession {
-    saved_at: f64,
-    cookies: Vec<WbCookie>,
+pub struct WbSession {
+    pub saved_at: f64,
+    pub summary_req: Option<SavedWbReq>,
+    pub paid_req: Option<SavedWbReq>,
+    pub free_req: Option<SavedWbReq>,
+    #[serde(deserialize_with = "deserialize_cookies_flex")]
+    pub cookies: HashMap<String, String>,
+    pub cookie_header: String,
+}
+
+pub enum WbLoginOutcome {
+    Captured(WbBilling),
+    Cancelled,
 }
 
 fn now_secs() -> f64 {
@@ -118,55 +165,123 @@ pub fn load_cached_billing(data_dir: &Path) -> WbBilling {
 }
 
 pub fn has_saved_session(data_dir: &Path) -> bool {
-    fs::read_to_string(session_path(data_dir))
-        .ok()
-        .and_then(|t| serde_json::from_str::<WbSession>(&t).ok())
-        .map(|s| !s.cookies.is_empty())
-        .unwrap_or(false)
+    load_session(data_dir).is_some()
 }
 
 fn save_billing(data_dir: &Path, billing: &WbBilling) {
-    if let Ok(text) = serde_json::to_string_pretty(billing) {
-        let _ = fs::write(cache_path(data_dir), text);
-    }
+    let _ = atomic_write_json(&cache_path(data_dir), billing);
 }
 
 fn load_session(data_dir: &Path) -> Option<WbSession> {
     let text = fs::read_to_string(session_path(data_dir)).ok()?;
-    let sess = serde_json::from_str::<WbSession>(&text).ok()?;
-    if sess.cookies.is_empty() {
+    let mut sess = serde_json::from_str::<WbSession>(&text).ok()?;
+    if sess.cookies.is_empty() && !sess.cookie_header.trim().is_empty() {
+        sess.cookies = parse_cookie_header_to_map(&sess.cookie_header);
+    }
+    if sess.cookies.is_empty()
+        && sess.cookie_header.trim().is_empty()
+        && sess.summary_req.is_none()
+    {
         None
     } else {
         Some(sess)
     }
 }
 
-fn save_session(data_dir: &Path, cookies: &[WbCookie]) -> Result<(), String> {
-    let sess = WbSession {
-        saved_at: now_secs(),
-        cookies: cookies.to_vec(),
-    };
-    let text = serde_json::to_string_pretty(&sess).map_err(|e| format!("序列化会话失败: {e}"))?;
-    fs::write(session_path(data_dir), text).map_err(|e| format!("写入会话失败: {e}"))
+fn save_session_struct(data_dir: &Path, sess: &WbSession) -> Result<(), String> {
+    atomic_write_json(&session_path(data_dir), sess)
 }
 
 pub fn clear_session(data_dir: &Path) {
     let _ = fs::remove_file(session_path(data_dir));
 }
 
-fn cookie_header(sess: &WbSession) -> String {
-    let mut items: Vec<&WbCookie> = sess
-        .cookies
+fn parse_cookie_header_to_map(header: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    // 倒序解析：cookie_header 中靠前的是更深 Path，最后覆盖进 HashMap
+    for part in header.split(';').rev() {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            let name = k.trim();
+            let val = v.trim();
+            if !name.is_empty() && !val.is_empty() {
+                map.insert(name.to_string(), val.to_string());
+            }
+        }
+    }
+    map
+}
+
+fn count_cookie_pairs(header: &str) -> usize {
+    header
+        .split(';')
+        .filter(|part| {
+            part.trim()
+                .split_once('=')
+                .map(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+                .unwrap_or(false)
+        })
+        .count()
+}
+
+fn build_cookies_from_list(list: &[WbCookie]) -> (HashMap<String, String>, String) {
+    let mut valid: Vec<&WbCookie> = list
         .iter()
         .filter(|c| !c.name.is_empty() && !c.value.is_empty())
         .collect();
-    // 模拟浏览器顺序：Path 更深的 Cookie 排在前面
-    items.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
-    let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+    // 1) cookie_header：Path 更深的排在前面，按 (name, value) 去重，保留同名不同 Path
+    valid.sort_by(|a, b| {
+        b.path
+            .len()
+            .cmp(&a.path.len())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     let mut parts = Vec::new();
-    for c in items {
+    for c in &valid {
         if seen.insert((c.name.as_str(), c.value.as_str())) {
             parts.push(format!("{}={}", c.name, c.value));
+        }
+    }
+    let header = parts.join("; ");
+
+    // 2) HashMap：Path 浅的先插、深的覆盖，供 exec_saved_req 与 Set-Cookie 续期使用
+    valid.sort_by_key(|c| c.path.len());
+    let mut map = HashMap::new();
+    for c in valid {
+        map.insert(c.name.clone(), c.value.clone());
+    }
+    (map, header)
+}
+
+fn refresh_cookie_header_from_map(existing: &str, cookies: &HashMap<String, String>) -> String {
+    if existing.trim().is_empty() {
+        return cookies
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+    }
+    let mut seen = HashSet::new();
+    let mut parts = Vec::new();
+    for part in existing.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            let name = k.trim();
+            let val = v.trim();
+            if name.is_empty() || val.is_empty() {
+                continue;
+            }
+            let next_val = if !seen.contains(name) {
+                cookies.get(name).map(|s| s.as_str()).unwrap_or(val)
+            } else {
+                val
+            };
+            seen.insert(name.to_string());
+            parts.push(format!("{name}={next_val}"));
+        }
+    }
+    for (k, v) in cookies {
+        if !seen.contains(k) && !k.is_empty() && !v.is_empty() {
+            parts.push(format!("{k}={v}"));
         }
     }
     parts.join("; ")
@@ -559,13 +674,34 @@ fn build_billing(
     }
 }
 
+fn is_invalid_token_value(v: &Value) -> bool {
+    if v.get("error").is_some() {
+        return true;
+    }
+    let code_str = v.get("code").and_then(|c| c.as_str()).unwrap_or("");
+    let msg_str = v
+        .get("msg")
+        .or_else(|| v.get("message"))
+        .or_else(|| v.get("data").and_then(|d| d.get("msg")))
+        .and_then(|m| m.as_str())
+        .unwrap_or("");
+    let combined = format!("{code_str} {msg_str}").to_ascii_lowercase();
+    combined.contains("invalid_token")
+        || combined.contains("unauthorized")
+        || combined.contains("token expired")
+        || combined.contains("登录态已失效")
+        || combined.contains("未登录")
+}
+
 fn auth_error(status: u16, v: &Value) -> Option<String> {
     let server_msg = v
         .get("data")
         .and_then(|d| d.get("msg"))
+        .or_else(|| v.get("msg"))
+        .or_else(|| v.get("message"))
         .and_then(|m| m.as_str())
         .filter(|s| !s.trim().is_empty());
-    if status == 401 || status == 403 || v.get("error").is_some() {
+    if status == 401 || status == 403 || is_invalid_token_value(v) {
         let detail = server_msg
             .map(|m| format!("：{m}"))
             .unwrap_or_default();
@@ -576,80 +712,203 @@ fn auth_error(status: u16, v: &Value) -> Option<String> {
     None
 }
 
-async fn wb_post(client: &reqwest::Client, cookie: &str, path: &str, body: Value) -> Result<Value, String> {
-    let url = format!("{WB_ORIGIN}{path}");
-    let resp = client
-        .post(&url)
-        .timeout(Duration::from_secs(12))
-        .header("Cookie", cookie)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/plain, */*")
-        .header("X-Client-Platform", "web")
-        .header("Language", "zh-CN")
-        .header("Accept-Language", "zh")
-        .header("Origin", WB_ORIGIN)
-        .header("Referer", format!("{WB_ORIGIN}/profile/plans-usage"))
-        .header("User-Agent", UA)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("请求 WorkBuddy 账单失败: {e}"))?;
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
-    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+fn validate_wb_response(
+    status: u16,
+    body: &str,
+    require_data_field: bool,
+) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(body)
+        .map_err(|e| format!("WorkBuddy 账单响应非有效 JSON (HTTP {status}): {e}"))?;
     if let Some(msg) = auth_error(status, &v) {
         return Err(msg);
     }
     if !(200..300).contains(&status) {
         return Err(format!("WorkBuddy 账单接口 HTTP {status}"));
     }
-    if let Some(code) = v.get("code").and_then(|c| c.as_i64()) {
-        if code != 0 {
-            let msg = v
-                .get("msg")
-                .or_else(|| v.get("message"))
-                .and_then(|m| m.as_str())
-                .unwrap_or("");
-            return Err(format!("WorkBuddy 账单接口返回 code={code} {msg}").trim().to_string());
+    if let Some(code_val) = v.get("code") {
+        if let Some(code) = code_val.as_i64() {
+            if code != 0 {
+                let msg = v
+                    .get("msg")
+                    .or_else(|| v.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("");
+                return Err(format!("WorkBuddy 账单接口返回 code={code} {msg}").trim().to_string());
+            }
+        } else if let Some(cs) = code_val.as_str() {
+            let low = cs.trim().to_ascii_lowercase();
+            if !low.is_empty() && low != "0" && low != "ok" && low != "success" {
+                let msg = v
+                    .get("msg")
+                    .or_else(|| v.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("");
+                return Err(format!("WorkBuddy 账单接口返回 code={cs} {msg}").trim().to_string());
+            }
         }
     }
-    Ok(v.get("data").cloned().unwrap_or(Value::Null))
+    if let Some(data) = v.get("data").filter(|d| d.is_object()) {
+        return Ok(data.clone());
+    }
+    if !require_data_field && (v.get("Packages").is_some() || v.get("Accounts").is_some()) {
+        return Ok(v);
+    }
+    Err("WorkBuddy 账单响应缺少 data 对象".to_string())
 }
 
-pub async fn fetch_billing(client: &reqwest::Client, data_dir: &Path) -> Result<WbBilling, String> {
-    let Some(sess) = load_session(data_dir) else {
+fn default_wb_req(path: &str, body: Value) -> Value {
+    json!({
+        "url": format!("{WB_ORIGIN}{path}"),
+        "method": "POST",
+        "headers": {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/plain, */*",
+            "X-Client-Platform": "web",
+            "Language": "zh-CN",
+            "Accept-Language": "zh",
+            "Origin": WB_ORIGIN,
+            "Referer": WB_LOGIN_URL,
+            "User-Agent": UA
+        },
+        "post_data": body.to_string()
+    })
+}
+
+async fn exec_wb_req_with_fallback(
+    client_lock: &Arc<AsyncMutex<reqwest::Client>>,
+    req_val: &Value,
+    cookies: &mut HashMap<String, String>,
+    cookie_header_fallback: &str,
+) -> Result<(u16, String, bool), String> {
+    let (status, text, changed) =
+        api_client::exec_saved_req(client_lock, req_val, cookies, WB_ORIGIN).await?;
+    if (status == 401 || status == 403)
+        && !cookie_header_fallback.trim().is_empty()
+        && count_cookie_pairs(cookie_header_fallback) > cookies.len()
+    {
+        let mut req_with_header = req_val.clone();
+        if let Some(obj) = req_with_header.as_object_mut() {
+            let headers = obj.entry("headers").or_insert_with(|| json!({}));
+            if let Some(hobj) = headers.as_object_mut() {
+                hobj.insert(
+                    "Cookie".to_string(),
+                    Value::String(cookie_header_fallback.to_string()),
+                );
+            }
+        }
+        let mut empty_map = HashMap::new();
+        if let Ok((st2, txt2, _)) =
+            api_client::exec_saved_req(client_lock, &req_with_header, &mut empty_map, WB_ORIGIN)
+                .await
+        {
+            return Ok((st2, txt2, changed));
+        }
+    }
+    Ok((status, text, changed))
+}
+
+pub async fn fetch_billing(
+    client_lock: &Arc<AsyncMutex<reqwest::Client>>,
+    data_dir: &Path,
+) -> Result<WbBilling, String> {
+    let Some(mut sess) = load_session(data_dir) else {
         return Err("尚未登录 WorkBuddy 账号".to_string());
     };
-    let cookie = cookie_header(&sess);
-    if cookie.is_empty() {
+    let mut cookies = sess.cookies.clone();
+    if cookies.is_empty() && !sess.cookie_header.trim().is_empty() {
+        cookies = parse_cookie_header_to_map(&sess.cookie_header);
+    }
+    if cookies.is_empty() && sess.summary_req.is_none() {
         return Err("WorkBuddy 登录会话为空".to_string());
     }
-    let summary = wb_post(client, &cookie, "/billing/meter/get-user-resource-summary", json!({}))
-        .await
-        .map_err(|e| e)?;
 
-    let paid_body = json!({
-        "PageNumber": 1,
-        "PageSize": 100,
-        "PackageCodes": PAID_CODES,
-        "Status": [0, 3],
-        "IsDisplayTotalInfo": true,
-        "NeedRenewInfo": true
-    });
-    let free_body = json!({
-        "PageNumber": 1,
-        "PageSize": 100,
-        "PackageCodes": FREE_CODES,
-        "Status": [0, 3],
-        "IsDisplayTotalInfo": true,
-        "OnlyValidPeriod": true
-    });
-    let paid = wb_post(client, &cookie, "/billing/meter/get-user-resource-paid-packages", paid_body)
+    let summary_req_val = match sess.summary_req.as_ref() {
+        Some(r) => serde_json::to_value(r).map_err(|e| format!("序列化 summary 请求失败: {e}"))?,
+        None => default_wb_req("/billing/meter/get-user-resource-summary", json!({})),
+    };
+    let paid_req_val = match sess.paid_req.as_ref() {
+        Some(r) => serde_json::to_value(r).unwrap_or_else(|_| Value::Null),
+        None => default_wb_req(
+            "/billing/meter/get-user-resource-paid-packages",
+            json!({
+                "PageNumber": 1,
+                "PageSize": 100,
+                "PackageCodes": PAID_CODES,
+                "Status": [0, 3],
+                "IsDisplayTotalInfo": true,
+                "NeedRenewInfo": true
+            }),
+        ),
+    };
+    let free_req_val = match sess.free_req.as_ref() {
+        Some(r) => serde_json::to_value(r).unwrap_or_else(|_| Value::Null),
+        None => default_wb_req(
+            "/billing/meter/get-user-resource-free-packages",
+            json!({
+                "PageNumber": 1,
+                "PageSize": 100,
+                "PackageCodes": FREE_CODES,
+                "Status": [0, 3],
+                "IsDisplayTotalInfo": true,
+                "OnlyValidPeriod": true
+            }),
+        ),
+    };
+
+    let (sum_status, sum_text, mut any_cookies_changed) = exec_wb_req_with_fallback(
+        client_lock,
+        &summary_req_val,
+        &mut cookies,
+        &sess.cookie_header,
+    )
+    .await
+    .map_err(|e| format!("请求 WorkBuddy 账单失败: {e}"))?;
+    let summary = validate_wb_response(sum_status, &sum_text, false)?;
+
+    let paid = if paid_req_val.is_object() {
+        match exec_wb_req_with_fallback(
+            client_lock,
+            &paid_req_val,
+            &mut cookies,
+            &sess.cookie_header,
+        )
         .await
-        .unwrap_or(Value::Null);
-    let free = wb_post(client, &cookie, "/billing/meter/get-user-resource-free-packages", free_body)
+        {
+            Ok((st, txt, changed)) => {
+                any_cookies_changed |= changed;
+                validate_wb_response(st, &txt, false).unwrap_or(Value::Null)
+            }
+            Err(_) => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
+
+    let free = if free_req_val.is_object() {
+        match exec_wb_req_with_fallback(
+            client_lock,
+            &free_req_val,
+            &mut cookies,
+            &sess.cookie_header,
+        )
         .await
-        .unwrap_or(Value::Null);
+        {
+            Ok((st, txt, changed)) => {
+                any_cookies_changed |= changed;
+                validate_wb_response(st, &txt, false).unwrap_or(Value::Null)
+            }
+            Err(_) => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
+
+    if any_cookies_changed {
+        sess.cookie_header = refresh_cookie_header_from_map(&sess.cookie_header, &cookies);
+        sess.cookies = cookies;
+        sess.saved_at = now_secs();
+        let _ = save_session_struct(data_dir, &sess);
+    }
 
     let now = now_secs();
     let billing = build_billing(&summary, &paid, &free, now);
@@ -660,7 +919,7 @@ pub async fn fetch_billing(client: &reqwest::Client, data_dir: &Path) -> Result<
 pub fn save_error_billing(data_dir: &Path, prev: &WbBilling, msg: &str) -> WbBilling {
     let mut next = prev.clone();
     next.error = Some(msg.to_string());
-    if msg.contains("登录态已失效") || msg.contains("尚未登录") {
+    if msg.contains("登录态已失效") || msg.contains("尚未登录") || msg.contains("会话为空") {
         next.logged_in = false;
         clear_session(data_dir);
     }
@@ -668,7 +927,35 @@ pub fn save_error_billing(data_dir: &Path, prev: &WbBilling, msg: &str) -> WbBil
     next
 }
 
-// ================= 登录窗口（复用 CDP 浏览器） =================
+// ================= 登录窗口（复用 CDP 浏览器 + 真抓包） =================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WbEndpointKind {
+    Summary,
+    Paid,
+    Free,
+}
+
+#[derive(Debug, Clone)]
+struct PendingWbReq {
+    kind: WbEndpointKind,
+    req: SavedWbReq,
+    has_post_data: bool,
+    status: Option<u16>,
+    finished: bool,
+}
+
+fn classify_wb_endpoint(url: &str) -> Option<WbEndpointKind> {
+    if url.contains("get-user-resource-summary") {
+        Some(WbEndpointKind::Summary)
+    } else if url.contains("get-user-resource-paid-packages") {
+        Some(WbEndpointKind::Paid)
+    } else if url.contains("get-user-resource-free-packages") {
+        Some(WbEndpointKind::Free)
+    } else {
+        None
+    }
+}
 
 pub fn open_login_window(data_dir: &Path) -> Result<(Child, u16), String> {
     let exe = cdp::find_browser_exe()
@@ -698,42 +985,8 @@ pub fn open_login_window(data_dir: &Path) -> Result<(Child, u16), String> {
     Ok((child, port))
 }
 
-pub async fn probe_login(port: u16) -> bool {
-    let Ok(ws) = cdp::find_page_ws_on_port(port, &["www.workbuddy.cn", "workbuddy.cn"]).await else {
-        return false;
-    };
-    let Ok(mut client) = cdp::MiniCdpClient::connect(&ws).await else {
-        return false;
-    };
-    let res = client
-        .call(
-            "Runtime.evaluate",
-            json!({
-                "expression": PROBE_JS,
-                "awaitPromise": true,
-                "returnByValue": true
-            }),
-            Duration::from_secs(8),
-        )
-        .await;
-    client.close().await;
-    let Ok(res) = res else { return false };
-    let raw = res
-        .get("result")
-        .and_then(|r| r.get("result"))
-        .and_then(|r| r.get("value"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return false;
-    };
-    v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false)
-}
-
-pub async fn capture_cookies(port: u16) -> Result<Vec<WbCookie>, String> {
-    let ws = cdp::find_page_ws_on_port(port, &["www.workbuddy.cn", "workbuddy.cn"]).await?;
-    let mut client = cdp::MiniCdpClient::connect(&ws).await?;
-    let all = cdp::get_all_cookie_objects(&mut client).await;
+async fn capture_cookies_from_cdp(cdp: &mut cdp::MiniCdpClient) -> (HashMap<String, String>, String) {
+    let all = cdp::get_all_cookie_objects(cdp).await;
     let mut cookies: Vec<WbCookie> = Vec::new();
     for ck in &all {
         let name = ck.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -757,10 +1010,9 @@ pub async fn capture_cookies(port: u16) -> Result<Vec<WbCookie>, String> {
             domain: dom,
         });
     }
-    // 兜底：若全量接口无结果，按常见路径再取一次（包含 /billing，避免漏掉 Path 受限的 session）
     if cookies.is_empty() {
         let map = cdp::get_cookies_map(
-            &mut client,
+            cdp,
             &[
                 "https://www.workbuddy.cn/",
                 "https://www.workbuddy.cn/profile/plans-usage",
@@ -781,15 +1033,289 @@ pub async fn capture_cookies(port: u16) -> Result<Vec<WbCookie>, String> {
             }
         }
     }
-    client.close().await;
-    if cookies.is_empty() {
-        return Err("未捕获到 WorkBuddy 登录 Cookie，请在登录窗口完成登录后再关闭".to_string());
-    }
-    Ok(cookies)
+    build_cookies_from_list(&cookies)
 }
 
-pub fn save_captured_cookies(data_dir: &Path, cookies: &[WbCookie]) -> Result<(), String> {
-    save_session(data_dir, cookies)
+fn pick_wb_target(pages: &[(String, String)]) -> Option<(String, String)> {
+    pages
+        .iter()
+        .find(|(u, _)| u.contains("workbuddy.cn/profile/plans-usage"))
+        .or_else(|| pages.iter().find(|(u, _)| u.contains("workbuddy.cn")))
+        .cloned()
+}
+
+pub async fn watch_and_capture_billing<F>(
+    mut child: Child,
+    port: u16,
+    data_dir: &Path,
+    on_status: F,
+) -> Result<WbLoginOutcome, String>
+where
+    F: Fn(&str),
+{
+    let overall_deadline = Instant::now() + Duration::from_secs(900);
+
+    while Instant::now() < overall_deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return Ok(WbLoginOutcome::Cancelled);
+        }
+
+        let Some(pages) = cdp::fetch_page_targets(port).await else {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        };
+        let Some((init_url, ws_url)) = pick_wb_target(&pages) else {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        };
+
+        let Ok(mut cdp_client) = cdp::MiniCdpClient::connect(&ws_url).await else {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        };
+        let _ = cdp_client
+            .call("Network.enable", json!({}), Duration::from_secs(3))
+            .await;
+
+        let mut pending: HashMap<String, PendingWbReq> = HashMap::new();
+        let mut captured_summary: Option<(SavedWbReq, Value)> = None;
+        let mut captured_paid: Option<(SavedWbReq, Value)> = None;
+        let mut captured_free: Option<(SavedWbReq, Value)> = None;
+        let mut summary_captured_at: Option<Instant> = None;
+
+        let mut summary_req_seen = false;
+        let mut reloaded_once = false;
+        let mut plans_page_since = if init_url.contains("workbuddy.cn/profile/plans-usage")
+            && !init_url.contains("/login")
+        {
+            Some(Instant::now())
+        } else {
+            None
+        };
+        let mut last_target_check = Instant::now();
+
+        loop {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                cdp_client.close().await;
+                return Ok(WbLoginOutcome::Cancelled);
+            }
+            if Instant::now() >= overall_deadline {
+                cdp_client.close().await;
+                return Ok(WbLoginOutcome::Cancelled);
+            }
+
+            if cdp_client.pump_events(Duration::from_millis(200)).await.is_err() {
+                break;
+            }
+
+            let events = std::mem::take(&mut cdp_client.events);
+            let mut finished_ids: Vec<String> = Vec::new();
+            for ev in events {
+                let method = ev.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let Some(params) = ev.get("params") else {
+                    continue;
+                };
+                let Some(rid) = params.get("requestId").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                match method {
+                    "Network.requestWillBeSent" => {
+                        let Some(req) = params.get("request") else {
+                            continue;
+                        };
+                        let url = req.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                        let Some(kind) = classify_wb_endpoint(url) else {
+                            continue;
+                        };
+                        if kind == WbEndpointKind::Summary {
+                            summary_req_seen = true;
+                        }
+                        let has_post_data = req
+                            .get("hasPostData")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let saved = SavedWbReq {
+                            url: url.to_string(),
+                            method: req
+                                .get("method")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("POST")
+                                .to_string(),
+                            headers: req.get("headers").cloned().unwrap_or_else(|| json!({})),
+                            post_data: req
+                                .get("postData")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string()),
+                        };
+                        pending.insert(
+                            rid.to_string(),
+                            PendingWbReq {
+                                kind,
+                                req: saved,
+                                has_post_data,
+                                status: None,
+                                finished: false,
+                            },
+                        );
+                    }
+                    "Network.responseReceived" => {
+                        if let Some(entry) = pending.get_mut(rid) {
+                            entry.status = params
+                                .get("response")
+                                .and_then(|r| r.get("status"))
+                                .and_then(|s| s.as_u64())
+                                .map(|s| s as u16);
+                        }
+                    }
+                    "Network.loadingFinished" => {
+                        if let Some(entry) = pending.get_mut(rid) {
+                            entry.finished = true;
+                            finished_ids.push(rid.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            for rid in finished_ids {
+                let Some(mut entry) = pending.remove(&rid) else {
+                    continue;
+                };
+                if entry.status != Some(200) {
+                    continue;
+                }
+                if entry.req.post_data.is_none() && entry.has_post_data {
+                    if let Ok(pd_res) = cdp_client
+                        .call(
+                            "Network.getRequestPostData",
+                            json!({ "requestId": rid }),
+                            Duration::from_secs(2),
+                        )
+                        .await
+                    {
+                        if let Some(pd) = pd_res
+                            .get("result")
+                            .and_then(|r| r.get("postData"))
+                            .and_then(|v| v.as_str())
+                        {
+                            entry.req.post_data = Some(pd.to_string());
+                        }
+                    }
+                }
+                let Ok(body_res) = cdp_client
+                    .call(
+                        "Network.getResponseBody",
+                        json!({ "requestId": rid }),
+                        Duration::from_secs(3),
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                let body = cdp::extract_cdp_body(&body_res);
+                let Ok(data) = validate_wb_response(200, &body, true) else {
+                    continue;
+                };
+                match entry.kind {
+                    WbEndpointKind::Summary => {
+                        captured_summary = Some((entry.req, data));
+                        if summary_captured_at.is_none() {
+                            summary_captured_at = Some(Instant::now());
+                            on_status("calibrating");
+                        }
+                    }
+                    WbEndpointKind::Paid => {
+                        if captured_paid.is_none() {
+                            captured_paid = Some((entry.req, data));
+                        }
+                    }
+                    WbEndpointKind::Free => {
+                        if captured_free.is_none() {
+                            captured_free = Some((entry.req, data));
+                        }
+                    }
+                }
+            }
+
+            if let Some(cap_at) = summary_captured_at {
+                if (captured_paid.is_some() && captured_free.is_some())
+                    || cap_at.elapsed() >= Duration::from_millis(1500)
+                {
+                    let (cookies_map, cookie_header) = capture_cookies_from_cdp(&mut cdp_client).await;
+                    cdp_client.close().await;
+                    cdp::close_browser_on_port(port).await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    })
+                    .await;
+
+                    let (summary_req, summary_data) = captured_summary.unwrap();
+                    let (paid_req, paid_data) = match captured_paid {
+                        Some((r, d)) => (Some(r), d),
+                        None => (None, Value::Null),
+                    };
+                    let (free_req, free_data) = match captured_free {
+                        Some((r, d)) => (Some(r), d),
+                        None => (None, Value::Null),
+                    };
+
+                    let sess = WbSession {
+                        saved_at: now_secs(),
+                        summary_req: Some(summary_req),
+                        paid_req,
+                        free_req,
+                        cookies: cookies_map,
+                        cookie_header,
+                    };
+                    save_session_struct(data_dir, &sess)?;
+
+                    let billing = build_billing(&summary_data, &paid_data, &free_data, now_secs());
+                    save_billing(data_dir, &billing);
+                    return Ok(WbLoginOutcome::Captured(billing));
+                }
+                continue;
+            }
+
+            if last_target_check.elapsed() >= Duration::from_millis(500) {
+                last_target_check = Instant::now();
+                if let Some(cur_pages) = cdp::fetch_page_targets(port).await {
+                    let cur_entry = cur_pages.iter().find(|(_, ws)| ws == &ws_url);
+                    let cur_url = cur_entry.map(|(u, _)| u.as_str()).unwrap_or("");
+                    if cur_entry.is_none()
+                        || (!cur_url.contains("workbuddy.cn")
+                            && cur_pages.iter().any(|(u, _)| u.contains("workbuddy.cn")))
+                    {
+                        break;
+                    }
+                    if cur_url.contains("workbuddy.cn/profile/plans-usage")
+                        && !cur_url.contains("/login")
+                    {
+                        let since = plans_page_since.get_or_insert_with(Instant::now);
+                        if !reloaded_once
+                            && !summary_req_seen
+                            && since.elapsed() >= Duration::from_secs_f64(2.5)
+                        {
+                            reloaded_once = true;
+                            let _ = cdp_client
+                                .call(
+                                    "Page.reload",
+                                    json!({ "ignoreCache": true }),
+                                    Duration::from_secs(5),
+                                )
+                                .await;
+                        }
+                    } else {
+                        plans_page_since = None;
+                    }
+                }
+            }
+        }
+        cdp_client.close().await;
+    }
+
+    Ok(WbLoginOutcome::Cancelled)
 }
 
 #[cfg(test)]
@@ -888,5 +1414,129 @@ mod tests {
         assert!(parse_time_value(&json!("2026-12-31 23:59:59")).is_some());
         assert!(parse_time_value(&json!(1798732799000i64)).is_some());
         assert!(parse_time_value(&json!("")).is_none());
+    }
+
+    #[test]
+    fn session_save_load_and_legacy_array_compat() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_wb_session_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let (cookies_map, cookie_header) = build_cookies_from_list(&[
+            WbCookie {
+                name: "sid".to_string(),
+                value: "root_val".to_string(),
+                path: "/".to_string(),
+                domain: "www.workbuddy.cn".to_string(),
+            },
+            WbCookie {
+                name: "sid".to_string(),
+                value: "billing_val".to_string(),
+                path: "/billing".to_string(),
+                domain: "www.workbuddy.cn".to_string(),
+            },
+            WbCookie {
+                name: "uid".to_string(),
+                value: "u123".to_string(),
+                path: "/".to_string(),
+                domain: "www.workbuddy.cn".to_string(),
+            },
+        ]);
+        assert_eq!(cookies_map.get("sid").map(String::as_str), Some("billing_val"));
+        assert!(cookie_header.starts_with("sid=billing_val"));
+        assert!(cookie_header.contains("sid=root_val"));
+        assert!(cookie_header.contains("uid=u123"));
+
+        let sess = WbSession {
+            saved_at: 1_800_000_000.0,
+            summary_req: Some(SavedWbReq {
+                url: "https://www.workbuddy.cn/billing/meter/get-user-resource-summary".to_string(),
+                method: "POST".to_string(),
+                headers: json!({"X-Client-Platform": "web", "Content-Type": "application/json"}),
+                post_data: Some("{}".to_string()),
+            }),
+            paid_req: Some(SavedWbReq {
+                url: "https://www.workbuddy.cn/billing/meter/get-user-resource-paid-packages".to_string(),
+                method: "POST".to_string(),
+                headers: json!({"Content-Type": "application/json"}),
+                post_data: Some("{\"PageNumber\":1}".to_string()),
+            }),
+            free_req: None,
+            cookies: cookies_map,
+            cookie_header: cookie_header.clone(),
+        };
+        save_session_struct(&tmp_root, &sess).unwrap();
+        assert!(has_saved_session(&tmp_root));
+        let loaded = load_session(&tmp_root).unwrap();
+        assert_eq!(
+            loaded.summary_req.as_ref().unwrap().url,
+            "https://www.workbuddy.cn/billing/meter/get-user-resource-summary"
+        );
+        assert_eq!(loaded.paid_req.as_ref().unwrap().post_data.as_deref(), Some("{\"PageNumber\":1}"));
+        assert!(loaded.free_req.is_none());
+        assert_eq!(loaded.cookies.get("uid").map(String::as_str), Some("u123"));
+        assert_eq!(loaded.cookie_header, cookie_header);
+
+        // 兼容旧版数组格式 cookies 的 wb_billing_session.json
+        let legacy_json = json!({
+            "saved_at": 1799999999.0,
+            "cookies": [
+                {"name": "tok", "value": "shallow", "path": "/", "domain": "www.workbuddy.cn"},
+                {"name": "tok", "value": "deep", "path": "/billing", "domain": "www.workbuddy.cn"}
+            ]
+        });
+        atomic_write_json(&session_path(&tmp_root), &legacy_json).unwrap();
+        let legacy_loaded = load_session(&tmp_root).unwrap();
+        assert_eq!(legacy_loaded.cookies.get("tok").map(String::as_str), Some("deep"));
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn validate_response_and_error_session_invalidation() {
+        // 1) code == 0 与无 code 均可正确解析
+        let with_code = r#"{"code":0,"data":{"Packages":[{"PackageCode":"TCACA_code_002_AkiJS3ZHF5","CycleTotalCapacity":500,"CycleRemainCapacity":300}]}}"#;
+        let d1 = validate_wb_response(200, with_code, true).unwrap();
+        assert!(d1.get("Packages").is_some());
+
+        let no_code = r#"{"data":{"Accounts":[]}}"#;
+        let d2 = validate_wb_response(200, no_code, true).unwrap();
+        assert!(d2.get("Accounts").is_some());
+
+        // 2) 拒绝 401/403、error 字段、invalid_token、非 0 code、缺 data
+        assert!(validate_wb_response(401, r#"{"data":{"msg":"unauthorized"}}"#, true).is_err());
+        assert!(validate_wb_response(200, r#"{"error":"invalid_token"}"#, true).is_err());
+        assert!(validate_wb_response(200, r#"{"code":1001,"msg":"bad"}"#, true).is_err());
+        assert!(validate_wb_response(200, r#"{"code":0}"#, true).is_err());
+        assert!(validate_wb_response(200, "not-json", true).is_err());
+
+        // 3) save_error_billing 在鉴权失效时清理会话并置 logged_in=false
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_wb_err_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+        let sess = WbSession {
+            saved_at: 1_800_000_000.0,
+            cookies: HashMap::from([("sid".to_string(), "x".to_string())]),
+            ..Default::default()
+        };
+        save_session_struct(&tmp_root, &sess).unwrap();
+        assert!(has_saved_session(&tmp_root));
+        let prev = WbBilling {
+            logged_in: true,
+            remaining: 100.0,
+            ..Default::default()
+        };
+        let err_msg = auth_error(401, &json!({"error": "invalid_token"})).unwrap();
+        let next = save_error_billing(&tmp_root, &prev, &err_msg);
+        assert!(!next.logged_in);
+        assert!(!has_saved_session(&tmp_root));
+
+        let _ = fs::remove_dir_all(&tmp_root);
     }
 }

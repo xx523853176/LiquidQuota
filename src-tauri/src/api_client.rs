@@ -493,7 +493,7 @@ fn extract_origin_from_url(raw: &str) -> String {
     String::new()
 }
 
-fn read_cookies_map(val: Option<&Value>) -> HashMap<String, String> {
+pub(crate) fn read_cookies_map(val: Option<&Value>) -> HashMap<String, String> {
     let mut out = HashMap::new();
     if let Some(obj) = val.and_then(|v| v.as_object()) {
         for (k, v) in obj {
@@ -505,7 +505,7 @@ fn read_cookies_map(val: Option<&Value>) -> HashMap<String, String> {
     out
 }
 
-fn merge_set_cookies(headers: &HeaderMap, cookies: &mut HashMap<String, String>) -> bool {
+pub(crate) fn merge_set_cookies(headers: &HeaderMap, cookies: &mut HashMap<String, String>) -> bool {
     let mut changed = false;
     for raw_val in headers.get_all(SET_COOKIE) {
         if let Ok(s) = raw_val.to_str() {
@@ -564,7 +564,7 @@ async fn send_with_client_retry(
     Err("http request failed after retry".to_string())
 }
 
-async fn exec_saved_req(
+pub(crate) async fn exec_saved_req(
     client_lock: &Arc<AsyncMutex<Client>>,
     req_obj: &Value,
     cookies: &mut HashMap<String, String>,

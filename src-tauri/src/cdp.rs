@@ -813,7 +813,7 @@ fn start_headless_browser(
     Ok((ChildGuard(Some(child)), port))
 }
 
-async fn fetch_page_targets(port: u16) -> Option<Vec<(String, String)>> {
+pub(crate) async fn fetch_page_targets(port: u16) -> Option<Vec<(String, String)>> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_millis(1200))
@@ -1001,6 +1001,36 @@ impl MiniCdpClient {
                 }
                 Message::Close(_) => return Err(format!("CDP 连接关闭({method})")),
                 _ => {}
+            }
+        }
+    }
+
+    /// 在最多 `wait` 时间内拉取 CDP 事件到 `self.events`；连接关闭时返回 Err。
+    pub(crate) async fn pump_events(&mut self, wait: Duration) -> Result<usize, String> {
+        let mut count = 0usize;
+        let end = tokio::time::Instant::now() + wait;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= end {
+                return Ok(count);
+            }
+            let remaining = end - now;
+            match tokio::time::timeout(remaining, self.read.next()).await {
+                Err(_) => return Ok(count),
+                Ok(None) => return Err("CDP WebSocket 已关闭".to_string()),
+                Ok(Some(Err(e))) => return Err(format!("CDP 读取失败: {e}")),
+                Ok(Some(Ok(Message::Text(txt)))) => {
+                    if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                        if val.get("method").is_some() {
+                            self.events.push(val);
+                            count += 1;
+                        }
+                    }
+                }
+                Ok(Some(Ok(Message::Close(_)))) => {
+                    return Err("CDP 连接关闭".to_string());
+                }
+                Ok(Some(Ok(_))) => {}
             }
         }
     }
@@ -1732,7 +1762,7 @@ fn write_cdp_last_log(data_dir: &Path, logs: &[String]) {
     let _ = fs::write(data_dir.join("cdp_last.log"), content.as_bytes());
 }
 
-fn extract_cdp_body(br: &Value) -> String {
+pub(crate) fn extract_cdp_body(br: &Value) -> String {
     let Some(res_obj) = br.get("result") else {
         return String::new();
     };

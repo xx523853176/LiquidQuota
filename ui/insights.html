@@ -328,35 +328,6 @@
     flex-shrink: 0;
   }
 
-  /* WorkBuddy 积分池视图 */
-  .wb-bottom {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .wb-sec-title {
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0;
-    color: var(--text-3);
-    padding: 8px 10px 4px;
-  }
-  .wb-note {
-    font-size: 9.4px;
-    line-height: 1.5;
-    color: var(--text-muted);
-    padding: 8px 10px 12px;
-  }
-  .wb-empty {
-    flex: 1 1 auto;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 10px;
-    color: var(--text-muted);
-    padding: 20px;
-  }
   .model-toggle {
     border: none;
     background: transparent;
@@ -412,6 +383,79 @@
     line-height: 1.55;
     color: var(--text-muted);
     padding: 6px 7px 2px;
+  }
+  .turn-summary-bar {
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-2);
+    padding: 4px 10px 6px;
+    border-bottom: 1px solid var(--grid-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .turn-more-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px 2px;
+  }
+  .drop-tag {
+    display: inline-block;
+    margin-left: 5px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 8.8px;
+    font-weight: 600;
+    line-height: 14px;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.40);
+    color: #FCD34D;
+  }
+  body.native-backdrop.native-light .drop-tag,
+  body:not(.native-backdrop).lg-light .drop-tag {
+    background: rgba(217, 119, 6, 0.12);
+    border-color: rgba(217, 119, 6, 0.34);
+    color: #B45309;
+  }
+  .src-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 14px;
+    line-height: 13px;
+    padding: 0 4.5px;
+    border-radius: 4px;
+    font-family: var(--mono-font);
+    font-size: 8.2px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    flex-shrink: 0;
+    vertical-align: middle;
+  }
+  .src-badge.ag {
+    background: rgba(79, 157, 247, 0.15);
+    border: 1px solid rgba(79, 157, 247, 0.34);
+    color: #93C5FD;
+  }
+  .src-badge.wb {
+    background: rgba(155, 123, 255, 0.16);
+    border: 1px solid rgba(155, 123, 255, 0.38);
+    color: #C4B5FD;
+  }
+  body.native-backdrop.native-light .src-badge.ag,
+  body:not(.native-backdrop).lg-light .src-badge.ag {
+    background: rgba(37, 99, 235, 0.10);
+    border-color: rgba(37, 99, 235, 0.25);
+    color: #1D4ED8;
+  }
+  body.native-backdrop.native-light .src-badge.wb,
+  body:not(.native-backdrop).lg-light .src-badge.wb {
+    background: rgba(124, 58, 237, 0.10);
+    border-color: rgba(124, 58, 237, 0.28);
+    color: #6D28D9;
   }
 
   .tool-btn {
@@ -1613,10 +1657,10 @@
         </span>
         <span class="head-title">用量洞察</span>
         <div class="seg-group" id="poolTabs">
-          <button type="button" class="seg-btn active" data-pool="all">全部 (AG)</button>
+          <button type="button" class="seg-btn active" data-pool="all">全部</button>
           <button type="button" class="seg-btn" data-pool="ag_gem"><span class="pool-dot" style="background:var(--c-gem)"></span>AG · Gemini 池</button>
           <button type="button" class="seg-btn" data-pool="ag_cg"><span class="pool-dot" style="background:var(--c-cg)"></span>AG · C&G 池</button>
-          <button type="button" class="seg-btn" id="poolTabWb" data-pool="wb" style="display:none;"><span class="pool-dot" style="background:#9b7bff"></span>WorkBuddy 积分池</button>
+          <button type="button" class="seg-btn" id="poolTabWb" data-pool="wb" style="display:none;"><span class="pool-dot" style="background:#9b7bff"></span>WorkBuddy</button>
         </div>
       </div>
 
@@ -1673,7 +1717,7 @@
       <div class="sub-bar">
         <div class="seg-group" id="subTabs">
           <button type="button" class="seg-btn active" data-tab="flow">任务关系流</button>
-          <button type="button" class="seg-btn" data-tab="models">模型与实测倍率</button>
+          <button type="button" class="seg-btn" data-tab="models">模型与倍率</button>
           <button type="button" class="seg-btn" data-tab="capacity">池子额度与历史对比</button>
         </div>
         <div class="sub-tools">
@@ -1768,6 +1812,7 @@ let modelFilterText = "";
 let hideLowModels = false;
 let capSpanDays = 30;
 let capVisible = {};
+let capAllViewMode = "ag";
 let flowFiberRaf = 0;
 let refreshDebounceTimer = 0;
 
@@ -1787,21 +1832,15 @@ function stopFlowFiberAnim() {
 }
 
 let latestInsights = null;
+let latestUnified = null;
 let latestSnap = null;
 let latestPricing = null;
 let latestWorkSummary = null;
 let latestWbSummary = null;
-let latestWbPayload = null;
 let latestWbBilling = null;
 let wbTabEnabled = false;
 const expandedModels = new Set();
-const expandedWbModels = new Set();
-let wbModelVendorFilter = "all";
-let wbModelFilterText = "";
-let wbHideLowModels = false;
-let wbFlowSelectedSession = "";
-let wbFlowFocusedSession = "";
-let wbFlowSelectedModel = "";
+const expandedModelShowAll = new Set();
 
 function applyWindowMaterial(mat) {
   currentMaterial = mat || "liquid_glass";
@@ -1958,64 +1997,59 @@ function poolQuotaTone(val, exh, fallbackCol) {
   return { bar: fallbackCol, txt: "var(--text-1)" };
 }
 
+function normalizeProjectFolder(raw) {
+  const s = String(raw || "").trim().replace(/[\\/]+$/, "");
+  if (!s) return "";
+  const parts = s.split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : s;
+}
+
+function getActiveModelCostStr(usd, digits = 3) {
+  const v = Number(usd || 0);
+  if (!Number.isFinite(v) || v <= 0) return "$0.000";
+  if (v < 0.01) return `$${v.toFixed(4)}`;
+  return `$${v.toFixed(digits)}`;
+}
+
 function renderKPIs(d) {
   const grid = document.getElementById("kpiGrid");
-  let cards;
-  if (activePool === "wb") {
-    cards = [
-      {
-        lbl: "总 Token",
-        val: fmtTok(d?.total_tokens || 0),
-        cls: "",
-        sub: `未命中 ${fmtTok(d?.input_tokens || 0)} · 输出 ${fmtTok(d?.output_tokens || 0)}`,
-      },
-      {
-        lbl: "缓存命中率",
-        val: `${Number(d?.cache_hit_pct || 0).toFixed(2)}%`,
-        cls: "ok",
-        sub: `节省 ${fmtTok(d?.cache_read_tokens || 0)} 重复输入`,
-      },
-      {
-        lbl: "消耗积分",
-        val: Number(d?.credits || 0).toFixed(2),
-        cls: "",
-        sub: "按公开单价折算见模型与倍率",
-      },
-      {
-        lbl: "对话轮次",
-        val: Number(d?.turns || 0).toLocaleString(),
-        cls: "",
-        sub: `${Number(d?.task_count || 0)} 个会话 · 本机记录`,
-      },
-    ];
-  } else {
-    cards = [
-      {
-        lbl: "总 Token",
-        val: fmtTok(d?.total_tokens || 0),
-        cls: "",
-        sub: `未命中 ${fmtTok(d?.input_tokens || 0)} · 输出 ${fmtTok(d?.output_tokens || 0)}`,
-      },
-      {
-        lbl: "缓存命中率",
-        val: `${Number(d?.cache_hit_pct || 0).toFixed(2)}%`,
-        cls: "ok",
-        sub: `节省 ${fmtTok(d?.cache_read_tokens || 0)} 重复输入`,
-      },
-      {
-        lbl: "活跃投入",
-        val: fmtDur(d?.active_secs || 0),
-        cls: "",
-        sub: `${Number(d?.turns || 0).toLocaleString()} 轮对话 · ${d?.task_count || 0} 任务`,
-      },
-      {
-        lbl: "估算 API 价值",
-        val: `$${Number(d?.equiv_usd || 0).toFixed(2)}`,
-        cls: "",
-        sub: "按公开单价折算",
-      },
-    ];
-  }
+  const isWbOnly = activePool === "wb";
+  const wbCredits = Number(d?.wb_credits || 0);
+  const cards = [
+    {
+      lbl: "总 Token",
+      val: fmtTok(d?.total_tokens || 0),
+      cls: "",
+      sub: `未命中 ${fmtTok(d?.input_tokens || 0)} · 输出 ${fmtTok(d?.output_tokens || 0)}`,
+    },
+    {
+      lbl: "缓存命中率",
+      val: `${Number(d?.cache_hit_pct || 0).toFixed(2)}%`,
+      cls: "ok",
+      sub: `节省 ${fmtTok(d?.cache_read_tokens || 0)} 重复输入`,
+    },
+    isWbOnly
+      ? {
+          lbl: "消耗积分",
+          val: fmtWbCredits(wbCredits),
+          cls: "",
+          sub: `${Number(d?.turns || 0).toLocaleString()} 轮对话 · ${d?.task_count || 0} 会话`,
+        }
+      : {
+          lbl: "活跃投入",
+          val: fmtDur(d?.active_secs || 0),
+          cls: "",
+          sub: `${Number(d?.turns || 0).toLocaleString()} 轮对话 · ${d?.task_count || 0} 任务`,
+        },
+    {
+      lbl: "估算 API 价值",
+      val: `$${Number(d?.equiv_usd || 0).toFixed(2)}`,
+      cls: "",
+      sub: isWbOnly
+        ? "按公开单价折算 · 本机记录"
+        : (wbCredits > 0 ? `按公开单价折算 · 含 WB ${fmtWbCredits(wbCredits)} 积分` : "按公开单价折算"),
+    },
+  ];
   grid.innerHTML = cards.map((c) => `
     <div class="kpi-card">
       <div class="kpi-lbl">${c.lbl}</div>
@@ -2289,9 +2323,8 @@ function renderRatioAndLineChart(d) {
       <div class="tt-row"><span>缓存命中</span><b>${fmtTok(b.cache_read_tokens)} (${Number(b.cache_hit_pct || 0).toFixed(2)}%)</b></div>
       <div class="tt-row"><span>未命中输入</span><b>${fmtTok(b.input_tokens)}</b></div>
       <div class="tt-row"><span>输出 Token</span><b>${fmtTok(b.output_tokens)}</b></div>
-      ${activePool === "wb"
-        ? `<div class="tt-row"><span>消耗积分</span><b>${Number(b.equiv_usd || 0).toFixed(2)}</b></div>`
-        : `<div class="tt-row"><span>估算价值</span><b>$${Number(b.equiv_usd || 0).toFixed(2)}</b></div>`}
+      <div class="tt-row"><span>估算价值</span><b>$${Number(b.equiv_usd || 0).toFixed(2)}</b></div>
+      ${Number(b.wb_credits || 0) > 0 ? `<div class="tt-row"><span>WB 积分</span><b>${fmtWbCredits(b.wb_credits)} 积分</b></div>` : ""}
     `;
     const wrapRect = wrap.getBoundingClientRect();
     const px = (pt.x / W) * svgRect.width;
@@ -2308,7 +2341,7 @@ function renderRatioAndLineChart(d) {
   });
 }
 
-/* ==================== Tab 1: 任务关系流 ==================== */
+/* ==================== Tab 1: 任务关系流（AG + WB 统一三栏框架） ==================== */
 function renderFlowTab(d) {
   stopFlowFiberAnim();
   const prevTaskScrollTop = document.getElementById("taskScroll")?.scrollTop || 0;
@@ -2316,7 +2349,7 @@ function renderFlowTab(d) {
 
   const sessions = Array.isArray(d?.sessions) ? d.sessions : [];
   if (sessions.length === 0) {
-    document.getElementById("bottomBody").innerHTML = `<div class="empty-box">该范围暂无 Antigravity 本地会话流记录</div>`;
+    document.getElementById("bottomBody").innerHTML = `<div class="empty-box">该范围暂无本地会话流记录</div>`;
     return;
   }
 
@@ -2342,12 +2375,64 @@ function renderFlowTab(d) {
 
   const poolBadges = d?.pool_badges || {};
   const bySourceLive = latestWorkSummary?.by_source || {};
-  const poolDefs = [
-    { id: "ag_gem", name: "AG · Gemini 池", col: "var(--c-gem)" },
-    { id: "ag_cg", name: "AG · C&G 池", col: "var(--c-cg)" },
-  ];
+  const hasWbPool = activePool === "wb" || (activePool === "all" && (wbTabEnabled || sessions.some((s) => s.pool === "wb")));
+  const poolDefs = [];
+  if (activePool !== "wb") {
+    poolDefs.push(
+      { id: "ag_gem", name: "AG · Gemini 池", col: "var(--c-gem)" },
+      { id: "ag_cg", name: "AG · C&G 池", col: "var(--c-cg)" },
+    );
+  }
+  if (hasWbPool) {
+    poolDefs.push({ id: "wb", name: "WorkBuddy 积分池", col: "#9b7bff" });
+  }
+
   const poolHtml = poolDefs.map((p) => {
     const pTasks = sessions.filter((s) => getTaskPools(s).includes(p.id));
+    const isSpot = spotlightPools ? spotlightPools.includes(p.id) : false;
+    const isDim = spotlightPools
+      ? !isSpot
+      : ((activePool !== "all" && activePool !== p.id) || (activeFilter !== "all" && activeFilter !== p.id));
+    const isAct = spotlightPools ? isSpot : (activeFilter === p.id);
+
+    if (p.id === "wb") {
+      const wbCredits = pTasks.reduce((sum, s) => sum + Number(s.credits || 0), 0);
+      const wbPrompt = pTasks.reduce((sum, s) => sum + Number(s.input_tokens || 0) + Number(s.cache_read_tokens || 0), 0);
+      const wbCache = pTasks.reduce((sum, s) => sum + Number(s.cache_read_tokens || 0), 0);
+      const wbHitPct = wbPrompt > 0 ? (wbCache / wbPrompt) * 100 : 0;
+      const bill = latestWbBilling;
+      const billOk = Boolean(bill && bill.logged_in);
+      const rem = billOk ? Number(bill.remaining || 0) : 0;
+      const tot = billOk ? Number(bill.total || 0) : 0;
+      const remPct = tot > 0 ? Math.max(0, Math.min(100, (rem / tot) * 100)) : 0;
+      const expStr = billOk && bill.nearest_expire_at ? `${wbBillingDate(bill.nearest_expire_at)} 到期` : "";
+      const wbReqsCnt = pTasks.reduce((sum, s) => sum + Number(s.turns || 0), 0);
+      return `
+        <div class="pool-card ${isAct ? "active" : ""} ${isSpot ? "spotlight" : ""} ${isDim ? "dimmed" : ""}" id="poolCard_wb" data-pool-card="wb">
+          <div class="pc-top">
+            <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pool-dot" style="background:#9b7bff"></span>${p.name}</span>
+            <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);">${fmtWbCredits(wbCredits)} 分</span>
+          </div>
+          <div class="pc-quota-rows">
+            <div class="pc-q-row" title="${billOk ? `余额 ${fmtWbCredits(rem)} / 总额 ${fmtWbCredits(tot)}${expStr ? ` · ${expStr}` : ""}` : "本机累计消耗积分（登录后显示云端余额）"}">
+              <span class="pc-q-lbl">${billOk ? "余额" : "本机"}</span>
+              <div class="pc-bar"><div class="pc-bar-fill" style="width:${billOk ? remPct : Math.min(100, wbHitPct)}%;background:#9b7bff"></div></div>
+              <span class="pc-q-pct">${billOk ? fmtWbCredits(rem) : `${fmtWbCredits(wbCredits)}分`}</span>
+            </div>
+            <div class="pc-q-row" title="缓存命中率 = 缓存复用 / (新输入 + 缓存复用)">
+              <span class="pc-q-lbl">命中</span>
+              <div class="pc-bar"><div class="pc-bar-fill" style="width:${Math.max(0, Math.min(100, wbHitPct))}%;background:#4cc9a7"></div></div>
+              <span class="pc-q-pct">${wbHitPct.toFixed(1)}%</span>
+            </div>
+          </div>
+          <div class="pc-bot">
+            <span>${pTasks.length} 主任务</span>
+            <span>${esc(expStr || `${wbReqsCnt} 轮`)}</span>
+          </div>
+        </div>
+      `;
+    }
+
     const b = poolBadges[p.id] || {};
     const pTok = Number(b.total_tokens || 0);
     const qm = getPoolQuotaMetrics(p.id);
@@ -2357,11 +2442,6 @@ function renderFlowTab(d) {
     const wkW = qm.wk !== null ? Math.max(0, Math.min(100, qm.wk)) : 0;
     const curTone = poolQuotaTone(qm.cur, qm.curExh, p.col);
     const wkTone = poolQuotaTone(qm.wk, qm.wkExh, p.col);
-    const isSpot = spotlightPools ? spotlightPools.includes(p.id) : false;
-    const isDim = spotlightPools
-      ? !isSpot
-      : ((activePool !== "all" && activePool !== p.id) || (activeFilter !== "all" && activeFilter !== p.id));
-    const isAct = spotlightPools ? isSpot : (activeFilter === p.id);
 
     const sLive = bySourceLive[p.id];
     const runCnt = Number(b.running_count || 0);
@@ -2410,27 +2490,29 @@ function renderFlowTab(d) {
     `;
   }).join("");
 
-  // 按 workspace_name 归组（保持最近活跃顺序）
+  // 跨工具按规范化项目文件夹归并（忽略大小写与末尾斜杠）
   const groups = [];
   const groupMap = new Map();
   sessions.forEach((s) => {
-    const ws = (s.workspace_name || "").trim();
-    if (!groupMap.has(ws)) {
-      const grp = { ws, items: [] };
-      groupMap.set(ws, grp);
+    const folder = normalizeProjectFolder(s.workspace_name);
+    const key = folder ? folder.toLowerCase() : "__independent__";
+    if (!groupMap.has(key)) {
+      const grp = { key, ws: folder, items: [] };
+      groupMap.set(key, grp);
       groups.push(grp);
     }
-    groupMap.get(ws).items.push(s);
+    groupMap.get(key).items.push(s);
   });
 
   const taskHtml = groups.map((grp) => {
-    const grpKey = grp.ws || "__independent__";
+    const grpKey = grp.key;
     const isCollapsed = collapsedGroups.has(grpKey);
     const hdrLabel = grp.ws ? `📁 ${esc(grp.ws)}` : "💬 独立会话";
     const activeCnt = grp.items.filter((s) => isBusyWorkState(s.work_state) || (!s.work_state && s.is_active)).length;
     const cntText = activeCnt > 0 ? `${grp.items.length} · ${activeCnt} 活跃` : `${grp.items.length}`;
 
     const cards = isCollapsed ? "" : grp.items.map((s) => {
+      const isWb = s.source === "wb" || s.pool === "wb";
       const isFocused = s.session_id === focusedSessionId;
       const isSoftSel = !focusedSessionId && s.session_id === selectedSessionId;
       const pools = getTaskPools(s);
@@ -2440,6 +2522,7 @@ function renderFlowTab(d) {
       const lvl = (s.thinking_level || "").trim();
       const hasLvlAlready = Boolean(lvl && (s.primary_display || "").toLowerCase().includes(lvl.toLowerCase()));
       const modelStr = (lvl && !hasLvlAlready) ? `${s.primary_display} · ${lvl}` : s.primary_display;
+      const ctxLimit = Number(s.context_limit || 0);
       const ctxPct = Math.round(Number(s.context_pct || 0));
 
       const wState = s.work_state || (s.is_active ? "running" : "idle");
@@ -2468,24 +2551,43 @@ function renderFlowTab(d) {
         `
         : "";
 
+      const srcBadgeHtml = `<span class="src-badge ${isWb ? "wb" : "ag"}">${isWb ? "WB" : "AG"}</span>`;
+      const ledOrDotHtml = isWb
+        ? `<span class="pool-dot" style="background:#9b7bff;flex-shrink:0;" title="WorkBuddy 会话"></span>`
+        : `<span class="status-led ${ledCls}" title="${esc(s.action_label || (s.is_active ? "活跃中" : "已静默"))}"></span>`;
+      const subPillHtml = isWb
+        ? `${s.turns} 轮 · ${fmtWbCredits(s.credits)} 积分`
+        : `${s.subagent_count > 0 ? `${s.subagent_count} 子代理` : "单实例"} · ${fmtTok(s.total_tokens)}`;
+      const bottomLineHtml = isWb || ctxLimit <= 0
+        ? `
+          <div class="tk-ctx" style="justify-content:space-between;">
+            <span class="tk-ctx-txt">新输入 ${fmtTok(s.input_tokens)} · 缓存 ${fmtTok(s.cache_read_tokens)} · 输出 ${fmtTok(s.output_tokens)}</span>
+            <span class="tk-ctx-txt">命中 ${Number(s.cache_hit_pct || 0).toFixed(1)}%</span>
+          </div>
+        `
+        : `
+          <div class="tk-ctx">
+            ${renderCtxBarHtml("tk-ctx-bar", "tk-ctx-fill", ctxPct, wState === "running")}
+            <span class="tk-ctx-txt">${ctxPct}% · ${fmtTok(s.context_tokens)}/${fmtTok(ctxLimit)}</span>
+          </div>
+        `;
+
       return `
         <div class="task-card ${isFocused ? "selected" : (isSoftSel ? "soft-selected" : "")} ${isDim ? "dimmed" : ""}" data-sess-id="${esc(s.session_id)}" data-pool="${esc(s.pool)}" data-active="${wState === "running" ? "1" : "0"}" data-work-state="${esc(wState)}">
           <div class="tk-row1">
             <div class="tk-title-wrap">
-              <span class="status-led ${ledCls}" title="${esc(s.action_label || (s.is_active ? "活跃中" : "已静默"))}"></span>
+              ${ledOrDotHtml}
+              ${srcBadgeHtml}
               <span class="tk-title" title="${hideTitles ? "" : esc(s.title)}">${esc(displayTitle)}</span>
             </div>
-            <span class="tk-time-id">${fmtTsTime(s.last_ts)} · ${esc(s.short_id)}</span>
+            <span class="tk-time-id">${isWb ? esc(fmtWbClock(s.last_ts)) : `${fmtTsTime(s.last_ts)} · ${esc(s.short_id)}`}</span>
           </div>
           <div class="tk-row2">
             <span class="tk-model">${esc(modelStr)}</span>
-            <span class="tk-sub-pill">${s.subagent_count > 0 ? `${s.subagent_count} 子代理` : "单实例"} · ${fmtTok(s.total_tokens)}</span>
+            <span class="tk-sub-pill">${subPillHtml}</span>
           </div>
           ${flagsHtml}
-          <div class="tk-ctx">
-            ${renderCtxBarHtml("tk-ctx-bar", "tk-ctx-fill", ctxPct, wState === "running")}
-            <span class="tk-ctx-txt">${ctxPct}% · ${fmtTok(s.context_tokens)}/${fmtTok(s.context_limit)}</span>
-          </div>
+          ${bottomLineHtml}
         </div>
       `;
     }).join("");
@@ -2504,6 +2606,7 @@ function renderFlowTab(d) {
 
   const detailTargetId = focusedSessionId || selectedSessionId;
   const sel = sessions.find((s) => s.session_id === detailTargetId) || sessions[0];
+  const selIsWb = sel.source === "wb" || sel.pool === "wb";
   const selTitle = hideTitles ? `任务 ${sel.short_id}` : sel.title;
   const instances = (Array.isArray(sel.instances) && sel.instances.length > 0)
     ? sel.instances
@@ -2528,6 +2631,7 @@ function renderFlowTab(d) {
         context_tokens: sel.context_tokens,
         context_limit: sel.context_limit,
         context_pct: sel.context_pct,
+        credits: sel.credits,
         models: Array.isArray(sel.breakdown) ? sel.breakdown : [],
       }];
 
@@ -2539,6 +2643,7 @@ function renderFlowTab(d) {
     const instLabel = (hideTitles && inst.kind === "subagent") ? "子代理" : inst.label;
     const isSub = inst.kind === "subagent";
     const instPool = inst.pool || sel.pool;
+    const instIsWb = instPool === "wb";
     const iState = inst.work_state || (inst.is_active ? "running" : "idle");
     const iRunning = iState === "running";
     const iLedCls = stateLedClass(iState, inst.is_active);
@@ -2574,7 +2679,7 @@ function renderFlowTab(d) {
       <div class="inst-m-row">
         <div class="inst-m-top">
           <span class="inst-m-name" title="${esc(m.model_id)}">${esc(m.display_name)}</span>
-          <span class="inst-m-mono">${m.turns}轮 · ${fmtTok(m.total_tokens)} · ${Number(m.cache_hit_pct || 0).toFixed(1)}%</span>
+          <span class="inst-m-mono">${m.turns}轮 · ${fmtTok(m.total_tokens)} · ${Number(m.cache_hit_pct || 0).toFixed(1)}%${Number(m.credits || 0) > 0 ? ` · ${fmtWbCredits(m.credits)}分` : ""}</span>
         </div>
         <div class="inst-m-split">
           <span>未命中 ${fmtTok(m.input_tokens)}</span>
@@ -2604,20 +2709,28 @@ function renderFlowTab(d) {
       `
       : "";
 
+    const instLedHtml = instIsWb
+      ? `<span class="pool-dot" style="background:#9b7bff;flex-shrink:0;"></span>`
+      : `<span class="status-led ${iLedCls}" title="${esc(inst.action_label || (inst.is_active ? "活跃中" : "已静默"))}"></span>`;
+    const instTagText = instIsWb ? "模型拆解" : (isSub ? "子代理" : "主对话");
+    const instRightVal = instIsWb && Number(inst.credits || 0) > 0
+      ? `${fmtWbCredits(inst.credits)} 积分`
+      : fmtTok(inst.total_tokens);
+
     return `
       <div class="inst-card ${isInstSel ? "selected" : ""} ${isInstDim ? "dimmed" : ""}" data-inst-id="${esc(inst.session_id)}" data-pool="${esc(instPool)}" data-active="${iRunning ? "1" : "0"}" data-work-state="${esc(iState)}" title="${esc(cardTip)}">
         <div class="inst-head">
           <div class="inst-title-wrap">
-            <span class="status-led ${iLedCls}" title="${esc(inst.action_label || (inst.is_active ? "活跃中" : "已静默"))}"></span>
+            ${instLedHtml}
             <span class="inst-lbl" title="${esc(instLabel)}">${esc(instLabel)}</span>
             <span class="inst-sid">${esc(inst.short_id)}</span>
           </div>
-          <span class="dc-tag ${isSub ? "sub" : ""}">${isSub ? "子代理" : "主对话"}</span>
+          <span class="dc-tag ${isSub ? "sub" : ""}">${instTagText}</span>
         </div>
         ${instLiveHtml}
         <div class="inst-sum">
           <span>${inst.turns} 轮 · 命中 ${instAvgHit.toFixed(2)}%${lastHitHtml}</span>
-          <span>${fmtTok(inst.total_tokens)}</span>
+          <span>${instRightVal}</span>
         </div>
         ${instCtxHtml}
         <div class="inst-models">${mRows}</div>
@@ -2625,13 +2738,17 @@ function renderFlowTab(d) {
     `;
   }).join("");
 
-  const wsBadge = sel.workspace_name ? ` · 📁 ${esc(sel.workspace_name)}` : "";
+  const selWs = normalizeProjectFolder(sel.workspace_name);
+  const wsBadge = selWs ? ` · 📁 ${esc(selWs)}` : "";
+  const selMeta = selIsWb
+    ? `${esc(sel.short_id)}${wsBadge} · ${sel.turns} 轮 · ${fmtWbCredits(sel.credits)} 积分 · 命中 ${Number(sel.cache_hit_pct || 0).toFixed(2)}%`
+    : `${esc(sel.short_id)}${wsBadge} · 总 ${fmtTok(sel.total_tokens)} · 命中 ${Number(sel.cache_hit_pct || 0).toFixed(2)}%`;
 
   document.getElementById("bottomBody").innerHTML = `
     <div class="flow-stage" id="flowStage">
       <svg class="flow-wires" id="flowWires"></svg>
       <div class="flow-col">
-        <div class="flow-col-hdr">Antigravity 额度池</div>
+        <div class="flow-col-hdr">工作池</div>
         ${poolHtml}
       </div>
       <div class="flow-col">
@@ -2642,8 +2759,8 @@ function renderFlowTab(d) {
         <div class="flow-col-hdr">主任务实例与模型拆解</div>
         <div class="detail-card" id="flowDetailCard">
           <div class="dc-head">
-            <div class="dc-title">${esc(selTitle)}</div>
-            <div class="dc-meta">${esc(sel.short_id)}${wsBadge} · 总 ${fmtTok(sel.total_tokens)} · 命中 ${Number(sel.cache_hit_pct || 0).toFixed(2)}%</div>
+            <div class="dc-title"><span class="src-badge ${selIsWb ? "wb" : "ag"}" style="margin-right:5px;">${selIsWb ? "WB" : "AG"}</span>${esc(selTitle)}</div>
+            <div class="dc-meta">${selMeta}</div>
           </div>
           <div class="dc-nodes scroll-y" id="dcNodes">${nodesHtml}</div>
         </div>
@@ -2737,6 +2854,12 @@ function wireModeForState(wState, fallbackActive) {
   return "none";
 }
 
+function wireColorForPool(pid) {
+  if (pid === "ag_cg") return "var(--c-cg)";
+  if (pid === "wb") return "#9b7bff";
+  return "var(--c-gem)";
+}
+
 function drawFlowWires() {
   stopFlowFiberAnim();
   const stage = document.getElementById("flowStage");
@@ -2758,7 +2881,9 @@ function drawFlowWires() {
   const taskEls = Array.from(stage.querySelectorAll("[data-sess-id]"));
   const detailEl = document.getElementById("flowDetailCard");
 
-  const sessions = Array.isArray(latestInsights?.sessions) ? latestInsights.sessions : [];
+  const sessions = Array.isArray(latestUnified?.sessions)
+    ? latestUnified.sessions
+    : (Array.isArray(latestInsights?.sessions) ? latestInsights.sessions : []);
   const sessionsById = new Map(sessions.map((s) => [s.session_id, s]));
   const focusedTask = focusedSessionId ? sessionsById.get(focusedSessionId) : null;
   let spotlightPools = null;
@@ -2804,7 +2929,7 @@ function drawFlowWires() {
     }
   };
 
-  // 左 <- 中（往前追溯：支持跨池多连线）
+  // 左 <- 中（支持 AG + WB 统一池到会话多连线）
   taskEls.forEach((tEl) => {
     const tr = tEl.getBoundingClientRect();
     const cy = tr.top + tr.height / 2;
@@ -2832,7 +2957,7 @@ function drawFlowWires() {
       const isPrimary = pIdx === 0 || pid === primaryPid;
       const isMatch = activeFilter === "all" || activeFilter === pid;
       const isPoolSpot = !spotlightPools || spotlightPools.includes(pid);
-      const col = pid === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)";
+      const col = wireColorForPool(pid);
 
       let op;
       let sw;
@@ -2863,9 +2988,9 @@ function drawFlowWires() {
     });
   });
 
-  // 中 -> 右（往后分叉：逐一连接右侧可见实例卡片）
+  // 中 -> 右（连接右侧可见实例/模型卡片）
   const detailSid = focusedSessionId || selectedSessionId;
-  const selEl = detailSid ? stage.querySelector(`[data-sess-id="${detailSid}"]`) : null;
+  const selEl = detailSid ? taskEls.find((el) => el.dataset.sessId === detailSid) : null;
   if (selEl && detailEl) {
     const tr = selEl.getBoundingClientRect();
     const cy = tr.top + tr.height / 2;
@@ -2887,7 +3012,7 @@ function drawFlowWires() {
         const x2 = ir.left - sRect.left;
         const y2 = iy - sRect.top;
         const dx = (x2 - x1) * 0.52;
-        const col = ipool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)";
+        const col = wireColorForPool(ipool);
 
         let op;
         let sw;
@@ -3025,7 +3150,7 @@ function drawFlowWires() {
   }
 }
 
-/* ==================== Tab 2: 模型与实测倍率（9 列一排全览） ==================== */
+/* ==================== Tab 2: 模型与倍率（统一 9 列主表 + 6 列大白话展开明细） ==================== */
 function classifyModelVendor(modelId, displayName) {
   const hay = `${modelId || ""} ${displayName || ""}`.toLowerCase();
   if (hay.includes("gemini") || hay.includes("gemma")) return "Gemini";
@@ -3034,52 +3159,86 @@ function classifyModelVendor(modelId, displayName) {
   return "其他";
 }
 
-function agTurnRowsHtml(m, d) {
+function renderTurnExpandHtml(m, d, expKey) {
   const allTurns = Array.isArray(d?.turn_details) ? d.turn_details : [];
-  const turns = allTurns.filter((t) => t.model_id === m.model_id && t.pool === m.pool);
+  const turns = allTurns
+    .filter((t) => t.model_id === m.model_id && t.pool === m.pool)
+    .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
   const sessMap = new Map();
   (Array.isArray(d?.sessions) ? d.sessions : []).forEach((row) => {
     if (row.short_id) sessMap.set(row.short_id, row);
+    if (row.session_id) sessMap.set(row.session_id, row);
   });
   if (!turns.length) {
     return `<div class="turn-note">该时间范围内暂无逐轮明细（或超出 365 天保留范围）</div>`;
   }
-  const shown = turns.slice(0, 30);
+
+  const isShowAll = expandedModelShowAll.has(expKey);
+  const shown = isShowAll ? turns : turns.slice(0, 10);
+  const isWb = m.source === "wb" || m.pool === "wb";
+  const avgHit = Number(m.cache_hit_pct || 0);
+  const summaryCost = isWb
+    ? `累计 ${fmtWbCredits(m.credits || 0)} 积分${Number(m.equiv_usd || 0) > 0 ? ` · 估算 $${Number(m.equiv_usd).toFixed(2)}` : ""}`
+    : `累计估算 $${Number(m.equiv_usd || 0).toFixed(2)}`;
+  const summaryBar = `
+    <div class="turn-summary-bar">
+      <span>${esc(m.display_name || m.model_id)} · ${isShowAll ? `全部 ${turns.length} 轮明细` : `近 ${shown.length} 轮明细`}（共 ${turns.length} 轮 · 平均命中率 ${avgHit.toFixed(1)}% · ${summaryCost}）</span>
+    </div>
+  `;
+
   const rows = shown.map((t) => {
-    const sess = sessMap.get(t.session_short);
+    const sess = sessMap.get(t.session_id) || sessMap.get(t.session_short) || sessMap.get(`wb:${t.session_short}`);
     const title = sess && sess.title ? sess.title : "";
-    const sessLabel = hideTitles || !title
-      ? (t.session_short || "—")
-      : `${t.session_short || ""} ${title}`.trim();
+    const rawShort = t.session_short || sess?.short_id || "—";
+    const hasDistinctTitle = Boolean(title && title !== rawShort && title !== `会话 ${rawShort}`);
+    const taskLabel = (hideTitles || !hasDistinctTitle) ? rawShort : `${rawShort} ${title}`.trim();
+    const stepTag = Number(t.steps || 0) > 1 ? ` · ${Number(t.steps)}步` : "";
+    const hitHtml = `${Number(t.cache_hit_pct || 0).toFixed(1)}%${t.is_cache_drop ? '<span class="drop-tag">掉缓存</span>' : ""}`;
+    const costHtml = isWb
+      ? `${fmtWbCredits(t.credits || 0)} 积分${Number(t.equiv_usd || 0) > 0 ? ` (≈${getActiveModelCostStr(t.equiv_usd)})` : ""}`
+      : `≈ ${getActiveModelCostStr(t.equiv_usd)}`;
     return `<tr>
-      <td title="${esc(sessLabel)}">${esc(fmtWbClock(t.ts))} · ${esc(sessLabel)}</td>
+      <td title="${esc(taskLabel)}">${esc(fmtWbClock(t.ts))}${esc(stepTag)} · ${esc(taskLabel)}</td>
       <td>${fmtTok(t.input_tokens || 0)}</td>
       <td>${fmtTok(t.cache_read_tokens || 0)}</td>
       <td>${fmtTok(t.output_tokens || 0)}</td>
-      <td>${Number(t.cache_hit_pct || 0).toFixed(2)}%</td>
-      <td>$${Number(t.equiv_usd || 0).toFixed(4)}</td>
-      <td colspan="2">${t.is_cache_drop ? '<span style="color:var(--c-warn-txt);">掉缓存</span>' : "—"}</td>
+      <td>${hitHtml}</td>
+      <td>${costHtml}</td>
     </tr>`;
   }).join("");
+
+  const footerMoreHtml = turns.length > 10 && !isShowAll
+    ? `<div class="turn-more-row">
+        <span style="font-size:9.6px;color:var(--text-muted);">仅展示最近 ${shown.length} 轮，缓存命中率 = 缓存复用 / (新输入 + 缓存复用)</span>
+        <button type="button" class="tool-btn" data-expand-all-turns="${esc(expKey)}">展开全部（共 ${turns.length} 轮）</button>
+      </div>`
+    : `<div class="turn-note">共 ${turns.length} 轮 · 缓存命中率 = 缓存复用 / (新输入 + 缓存复用)</div>`;
+
   return `
+    ${summaryBar}
     <table class="turn-table">
       <colgroup>
-        <col style="width:21%;">
-        <col style="width:7%;">
-        <col style="width:9%;">
-        <col style="width:9.5%;">
-        <col style="width:8.5%;">
-        <col style="width:16.5%;">
-        <col style="width:9.5%;">
-        <col style="width:9.5%;">
-        <col style="width:9.5%;">
+        <col style="width:30%;">
+        <col style="width:12%;">
+        <col style="width:12%;">
+        <col style="width:12%;">
+        <col style="width:16%;">
+        <col style="width:18%;">
       </colgroup>
       <thead>
-        <tr><th colspan="2">时间 · 会话</th><th>未命中</th><th>缓存命中</th><th>输出</th><th>缓存命中率</th><th>折合美元</th><th colspan="2">标记</th></tr>
+        <tr>
+          <th title="请求时间与所属任务会话（多步自动合并会标注步数）">时间 · 任务</th>
+          <th title="未命中缓存、全新计费的输入 Token">新输入</th>
+          <th title="命中 KV 缓存直接复用的输入 Token">缓存复用</th>
+          <th title="模型生成的回复 Token">回复输出</th>
+          <th title="缓存复用占总输入的比例；出现异常骤降时会高亮掉缓存">缓存命中率</th>
+          <th title="本轮估算成本或积分消耗">本轮消耗</th>
+        </tr>
       </thead>
       <tbody>${rows}</tbody>
     </table>
-    <div class="turn-note">${turns.length > shown.length ? `共 ${turns.length} 轮，仅显示最近 ${shown.length} 轮` : `共 ${turns.length} 轮`} · 缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</div>`;
+    ${footerMoreHtml}
+  `;
 }
 
 function renderModelsTab(d) {
@@ -3109,44 +3268,93 @@ function renderModelsTab(d) {
     ...presentVendors.map((v) => `<button type="button" class="seg-btn ${modelVendorFilter === v ? "active" : ""}" data-vendor="${esc(v)}">${esc(v)} (${vendorCounts.get(v)})</button>`),
   ].join("");
 
+  const viewMode = activePool === "wb" ? "wb" : (activePool === "all" ? "all" : "ag");
+  const showSrcBadge = viewMode === "all" && rawModels.some((m) => m.pool === "wb");
+
+  const tailHeadersHtml = viewMode === "wb"
+    ? `
+      <th title="WorkBuddy 配置的标称积分倍率">标称倍率</th>
+      <th title="该模型累计消耗的 WorkBuddy 积分（悬停单元格查看均次积分）">消耗积分</th>
+      <th title="按公开 API 单价折算的估算等值美元">估算费用</th>
+    `
+    : (viewMode === "all"
+      ? `
+        <th title="AG 显示池内实测综合倍率；WB 显示官方标称积分倍率">倍率</th>
+        <th title="AG 显示缓存/输出折算（输入=1.0）；WB 显示累计消耗积分">折算 / 积分</th>
+        <th title="按公开 API 单价折算的估算等值美元">估算费用</th>
+      `
+      : `
+        <th title="池内最省达标模型为基准 1.0x，随日常使用自动校准">综合倍率</th>
+        <th title="以输入折算=1.0 为基准，例如缓存 0.1、输出 4.0（攒满 15 次额度跳变后自动反推）">缓存折算</th>
+        <th title="以输入折算=1.0 为基准，例如缓存 0.1、输出 4.0（攒满 15 次额度跳变后自动反推）">输出折算</th>
+      `);
+
   const rowsHtml = models.length === 0
     ? `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:24px;">暂无匹配的模型记录</td></tr>`
     : models.map((m) => {
-        const dotCol = m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)";
-        let multHtml = "";
-        if (m.est_multiplier === null || m.est_multiplier === undefined) {
-          multHtml = `<span class="mult-pill pending" title="随日常使用自动校准">采集中 (${m.sample_count || 0} 次)</span>`;
-        } else if (m.is_baseline) {
-          multHtml = `<span class="mult-pill base" title="1% ≈ ${fmtTok(m.tokens_per_pct)}">池内基准 1.0x</span>`;
-        } else {
-          const mv = Number(m.est_multiplier);
-          const cls = mv >= 3.0 ? "high" : "gt";
-          multHtml = `<span class="mult-pill ${cls}" title="1% ≈ ${fmtTok(m.tokens_per_pct)}">${mv.toFixed(1)}x</span>`;
-        }
+        const isWb = m.source === "wb" || m.pool === "wb";
+        const dotCol = isWb ? "#9b7bff" : (m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)");
+        const hitPctStr = `${Number(m.cache_hit_pct || 0).toFixed(1)}%`;
 
-        const wCnt = Number(m.weight_sample_count || 0);
-        const wReason = `攒满 15 次额度跳变后自动反推（当前 ${wCnt}/15）`;
-        const wPending = `<span title="${wReason}" style="color:var(--text-muted);opacity:0.55;font-size:9.4px;">${wCnt}/15</span>`;
-        const inW = (m.in_weight !== null && m.in_weight !== undefined) ? Number(m.in_weight).toFixed(1) : wPending;
-        const crW = (m.cache_weight !== null && m.cache_weight !== undefined) ? Number(m.cache_weight).toFixed(2) : wPending;
-        const outW = (m.out_weight !== null && m.out_weight !== undefined) ? Number(m.out_weight).toFixed(1) : wPending;
+        let col7 = "";
+        let col8 = "";
+        let col9 = "";
+
+        if (isWb) {
+          const nom = m.nominal_multiplier;
+          col7 = (nom !== null && nom !== undefined)
+            ? `<span class="mult-pill ${Number(nom) === 1 ? "base" : "gt"}">x${Number(nom).toFixed(2)}</span>`
+            : `<span style="color:var(--text-muted);">—</span>`;
+          const avgCr = Number(m.turns || 0) > 0 ? Number(m.credits || 0) / Number(m.turns) : 0;
+          col8 = `<span title="均次 ${fmtWbCredits(avgCr)} 积分">${fmtWbCredits(m.credits || 0)}${viewMode === "all" ? " 分" : ""}</span>`;
+          col9 = Number(m.equiv_usd || 0) > 0 ? `$${Number(m.equiv_usd).toFixed(2)}` : `<span style="color:var(--text-muted);">—</span>`;
+        } else {
+          if (m.est_multiplier === null || m.est_multiplier === undefined) {
+            col7 = `<span class="mult-pill pending" title="随日常使用自动校准">采集中 (${m.sample_count || 0})</span>`;
+          } else if (m.is_baseline) {
+            col7 = `<span class="mult-pill base" title="1% ≈ ${fmtTok(m.tokens_per_pct)}">基准 1.0x</span>`;
+          } else {
+            const mv = Number(m.est_multiplier);
+            const cls = mv >= 3.0 ? "high" : "gt";
+            col7 = `<span class="mult-pill ${cls}" title="1% ≈ ${fmtTok(m.tokens_per_pct)}">${mv.toFixed(1)}x</span>`;
+          }
+
+          const wCnt = Number(m.weight_sample_count || 0);
+          const wReason = `以输入折算=1.0 为基准，攒满 15 次额度跳变后自动反推（当前 ${wCnt}/15）`;
+          const wPending = `<span title="${wReason}" style="color:var(--text-muted);opacity:0.55;font-size:9.4px;">${wCnt}/15</span>`;
+          const crStr = (m.cache_weight !== null && m.cache_weight !== undefined) ? Number(m.cache_weight).toFixed(2) : null;
+          const outStr = (m.out_weight !== null && m.out_weight !== undefined) ? Number(m.out_weight).toFixed(1) : null;
+
+          if (viewMode === "all") {
+            col8 = (crStr !== null && outStr !== null)
+              ? `<span title="以输入折算=1.0 为基准：缓存 ${crStr} · 输出 ${outStr}">${crStr} / ${outStr}</span>`
+              : wPending;
+            col9 = `$${Number(m.equiv_usd || 0).toFixed(2)}`;
+          } else {
+            col8 = crStr !== null ? crStr : wPending;
+            col9 = outStr !== null ? outStr : wPending;
+          }
+        }
 
         const expKey = `${m.pool}:${m.model_id}`;
         const isOpen = expandedModels.has(expKey);
+        const badgeHtml = showSrcBadge
+          ? `<span class="src-badge ${isWb ? "wb" : "ag"}" style="margin-right:4px;">${isWb ? "WB" : "AG"}</span>`
+          : "";
         const mainRow = `
           <tr class="${isOpen ? "model-row-open" : ""}">
-            <td title="${esc(m.model_id)}"><button type="button" class="model-toggle" data-model-toggle="${esc(expKey)}">${isOpen ? "▾" : "▸"}</button><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${esc(m.display_name)}</td>
+            <td title="${esc(m.model_id)}"><button type="button" class="model-toggle" data-model-toggle="${esc(expKey)}">${isOpen ? "▾" : "▸"}</button><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${badgeHtml}${esc(m.display_name || m.model_id)}</td>
             <td>${m.turns}</td>
             <td>${fmtTok(m.input_tokens)}</td>
             <td>${fmtTok(m.cache_read_tokens)}</td>
             <td>${fmtTok(m.output_tokens)}</td>
-            <td>${multHtml}</td>
-            <td>${inW}</td>
-            <td>${crW}</td>
-            <td>${outW}</td>
+            <td>${hitPctStr}</td>
+            <td>${col7}</td>
+            <td>${col8}</td>
+            <td>${col9}</td>
           </tr>`;
         if (!isOpen) return mainRow;
-        return mainRow + `<tr class="turn-expand-row"><td colspan="9">${agTurnRowsHtml(m, d)}</td></tr>`;
+        return mainRow + `<tr class="turn-expand-row"><td colspan="9">${renderTurnExpandHtml(m, d, expKey)}</td></tr>`;
       }).join("");
 
   document.getElementById("bottomBody").innerHTML = `
@@ -3166,36 +3374,40 @@ function renderModelsTab(d) {
       <div class="table-box scroll-y">
         <table class="data-table">
           <colgroup>
-            <col style="width:21%;">
+            <col style="width:22%;">
             <col style="width:7%;">
             <col style="width:9%;">
             <col style="width:9.5%;">
             <col style="width:8.5%;">
-            <col style="width:16.5%;">
-            <col style="width:9.5%;">
-            <col style="width:9.5%;">
-            <col style="width:9.5%;">
+            <col style="width:9%;">
+            <col style="width:13%;">
+            <col style="width:12%;">
+            <col style="width:10%;">
           </colgroup>
           <thead>
             <tr>
-              <th>模型</th>
-              <th>轮次</th>
-              <th>未命中</th>
-              <th>缓存命中</th>
-              <th>输出</th>
-              <th>综合倍率</th>
-              <th title="以未命中输入=1.0为基准，实测输入消耗额度的折算倍率">输入折算</th>
-              <th title="以未命中输入=1.0为基准，实测缓存命中消耗额度的折算倍率">缓存折算</th>
-              <th title="以未命中输入=1.0为基准，实测输出消耗额度的折算倍率">输出折算</th>
+              <th title="模型显示名称（点击左侧箭头展开近 10 轮大白话明细）">模型</th>
+              <th title="该时间范围内的对话请求轮次">轮次</th>
+              <th title="未命中 KV 缓存、需重新处理的输入 Token">未命中</th>
+              <th title="命中 KV 缓存直接复用的输入 Token">缓存命中</th>
+              <th title="模型生成的回复 Token">输出</th>
+              <th title="缓存命中 / (未命中 + 缓存命中)">命中率</th>
+              ${tailHeadersHtml}
             </tr>
           </thead>
-          <tbody id="agModelBody">${rowsHtml}</tbody>
+          <tbody id="modelTableBody">${rowsHtml}</tbody>
         </table>
       </div>
     </div>
   `;
 
-  document.getElementById("agModelBody")?.addEventListener("click", (e) => {
+  document.getElementById("modelTableBody")?.addEventListener("click", (e) => {
+    const moreBtn = e.target.closest("[data-expand-all-turns]");
+    if (moreBtn) {
+      expandedModelShowAll.add(moreBtn.dataset.expandAllTurns);
+      renderModelsTab(d);
+      return;
+    }
     const btn = e.target.closest("[data-model-toggle]");
     if (!btn) return;
     const key = btn.dataset.modelToggle;
@@ -3225,7 +3437,7 @@ function renderModelsTab(d) {
   });
 }
 
-/* ==================== Tab 3: 池子额度与历史对比 ==================== */
+/* ==================== Tab 3: 池子额度与历史对比（统一容器 + 套餐防串位） ==================== */
 const CAP_POOL_META = {
   ag_gem: { name: "AG · Gemini 池", short: "AG·Gem", color: "var(--c-gem)" },
   ag_cg: { name: "AG · C&G 池", short: "AG·C&G", color: "var(--c-cg)" },
@@ -3246,18 +3458,38 @@ function isCapQualified(capObj) {
   );
 }
 
+function resolveCapPointPlan(pt, capObj) {
+  const norm = (p) => String(p || "").trim().toUpperCase();
+  const pp = norm(pt?.plan);
+  if (pp) return pp;
+  const epoch = Number(capObj?.plan_epoch || 0);
+  const hist = Array.isArray(capObj?.plan_history) ? capObj.plan_history : [];
+  if (epoch <= 1 && hist.length === 0) {
+    return norm(capObj?.plan);
+  }
+  const cur = norm(capObj?.plan);
+  const firstHist = norm(hist[0]?.plan);
+  if (firstHist && firstHist !== cur) return firstHist;
+  return "历史";
+}
+
 function renderCapacityTab(d) {
   stopFlowFiberAnim();
+  const showAg = activePool !== "wb";
+  const showWb = activePool === "wb" || (activePool === "all" && wbTabEnabled);
+  const showWbChart = activePool === "wb" || (activePool === "all" && showWb && capAllViewMode === "wb");
+
   const caps5h = d?.pool_caps || {};
   const capsWk = d?.pool_caps_weekly || {};
 
-  const discoveredPools = ["ag_gem", "ag_cg"];
-  for (const k of [...Object.keys(caps5h), ...Object.keys(capsWk)]) {
-    if (k && !discoveredPools.includes(k)) discoveredPools.push(k);
+  const discoveredPools = showAg
+    ? (activePool === "ag_gem" || activePool === "ag_cg" ? [activePool] : ["ag_gem", "ag_cg"])
+    : [];
+  if (activePool === "all") {
+    for (const k of [...Object.keys(caps5h), ...Object.keys(capsWk)]) {
+      if (k && k !== "wb" && !discoveredPools.includes(k)) discoveredPools.push(k);
+    }
   }
-  const visiblePoolIds = activePool !== "all"
-    ? (discoveredPools.includes(activePool) ? [activePool] : [activePool])
-    : discoveredPools;
 
   const capValStr = (c) => {
     if (!isCapQualified(c)) return `采集中 (${c.total_samples || 0} 次)`;
@@ -3286,7 +3518,7 @@ function renderCapacityTab(d) {
   const baseDefs = [];
   const plansByPool = new Map();
   const planColorByPool = new Map();
-  const capCardsHtml = visiblePoolIds.map((pid, poolIdx) => {
+  const agCardsHtml = discoveredPools.map((pid, poolIdx) => {
     const meta = getCapPoolMeta(pid);
     const c5 = caps5h[pid] || {};
     const c7 = capsWk[pid] || {};
@@ -3294,15 +3526,12 @@ function renderCapacityTab(d) {
       { key: `${pid}_5h`, period: "5h", pid, label: `${meta.short} 5h`, symbol: "●", color: meta.color, dashed: false, capObj: c5, labelOff: -6 },
       { key: `${pid}_7d`, period: "7d", pid, label: `${meta.short} 7d`, symbol: "◌", color: meta.color, dashed: true, capObj: c7, labelOff: 10 },
     );
-    // 套餐列表完全由实际数据驱动：历史日点出现过的套餐 + 当前套餐，按时间先后排序，随使用自动增长
     const planSeen = new Map();
     const dated = [];
-    // 旧数据没有 plan 标签时归入该池当前套餐，保证升级前的历史容量线继续显示
-    const legacyPlan = normPlan(c5?.plan) || normPlan(c7?.plan);
     [c5, c7].forEach((c) => {
       (c?.daily_series || []).forEach((pt) => {
         if (!pt) return;
-        const pp = normPlan(pt.plan) || normPlan(c?.plan) || legacyPlan;
+        const pp = resolveCapPointPlan(pt, c);
         if (pp) dated.push({ d: pt.date_ymd || "", p: pp });
       });
     });
@@ -3346,6 +3575,50 @@ function renderCapacityTab(d) {
     `;
   }).join("");
 
+  const wbSummary = latestWbSummary || {};
+  const wbCardHtml = showWb
+    ? `
+      <div class="cap-mini">
+        <div class="cap-mini-head">
+          <span class="cap-mini-name"><span class="pool-dot" style="background:#9b7bff"></span>WorkBuddy 积分池</span>
+        </div>
+        <div class="cap-mini-dual">
+          <div class="cap-slot">
+            <div class="cap-slot-top"><span class="cap-slot-lbl">本机累计消耗</span><span class="cap-slot-val">${fmtWbCredits(wbSummary.total_credits)} 积分</span></div>
+            <div class="cap-slot-sub">今日 ${fmtWbCredits(wbSummary.today_credits)} · 共 ${Number(wbSummary.total_requests || 0)} 轮</div>
+          </div>
+          ${wbBillingSlotHtml()}
+        </div>
+      </div>
+    `
+    : "";
+
+  const wbModelsList = Array.isArray(wbSummary.models) ? wbSummary.models : [];
+  const topPricedWb = wbModelsList
+    .filter((m) => m.usd_per_credit !== null && m.usd_per_credit !== undefined && Number(m.usd_per_credit) > 0)
+    .sort((a, b) => Number(b.credits || 0) - Number(a.credits || 0))[0] || null;
+  const wbRefCardHtml = activePool === "wb"
+    ? `
+      <div class="cap-mini">
+        <div class="cap-mini-head">
+          <span class="cap-mini-name"><span class="pool-dot" style="background:#9b7bff"></span>积分价值与今日消耗</span>
+        </div>
+        <div class="cap-mini-dual">
+          <div class="cap-slot">
+            <div class="cap-slot-top"><span class="cap-slot-lbl">1 积分参考价值</span><span class="cap-slot-val">${topPricedWb ? fmtUsdPerCredit(topPricedWb.usd_per_credit) : "待补全"}</span></div>
+            <div class="cap-slot-sub">${topPricedWb ? esc(topPricedWb.display_name || topPricedWb.model) + " · 按公开单价加权" : "缺少模型公开单价"}</div>
+          </div>
+          <div class="cap-slot">
+            <div class="cap-slot-top"><span class="cap-slot-lbl">今日消耗</span><span class="cap-slot-val">${fmtWbCredits(wbSummary.today_credits)} 积分</span></div>
+            <div class="cap-slot-sub">今日 ${Number(wbSummary.today_requests || 0)} 次请求</div>
+          </div>
+        </div>
+      </div>
+    `
+    : "";
+
+  const capCardsHtml = `${agCardsHtml}${wbCardHtml}${wbRefCardHtml}`;
+
   const seriesDefs = [];
   baseDefs.forEach((def) => {
     const plans = plansByPool.get(def.pid) || [];
@@ -3376,7 +3649,7 @@ function renderCapacityTab(d) {
     const planPoints = (capObj.daily_series || []).filter((p) => {
       if (!p || !p.est_capacity_tokens) return false;
       if (!sd.plan) return true;
-      const pp = normPlan(p.plan) || curPlan;
+      const pp = resolveCapPointPlan(p, capObj);
       return pp === sd.plan;
     });
     const hasHist = curQualified || planPoints.length > 0;
@@ -3386,7 +3659,7 @@ function renderCapacityTab(d) {
       planPoints.forEach((p) => {
         if (!cutoffDateStr || p.date_ymd >= cutoffDateStr) {
           allDatesSet.add(p.date_ymd);
-          m.set(p.date_ymd, { v: Number(p.est_capacity_tokens), plan: sd.plan || normPlan(p.plan) || curPlan });
+          m.set(p.date_ymd, { v: Number(p.est_capacity_tokens), plan: sd.plan || resolveCapPointPlan(p, capObj) });
         }
       });
     }
@@ -3397,29 +3670,56 @@ function renderCapacityTab(d) {
   const savedUsd = (Number(d?.cache_read_tokens || 0) / 1_000_000) * 1.15;
   const drops = Number(d?.cache_drop_count || 0);
 
-  const legendHtml = seriesDefs.map((sd) => `
-    <button type="button" class="cap-leg-pill ${isSeriesVisible(sd.key) ? "on" : ""}" data-capseries="${esc(sd.key)}">
-      <span style="color:${sd.color};font-size:10px;line-height:1;">${sd.symbol}</span>
-      <span>${esc(sd.label)}</span>
-    </button>
-  `).join("");
+  const legendHtml = showWbChart
+    ? `<span style="font-size:9.6px;color:var(--text-3);">按模型堆叠每日积分消耗</span>`
+    : seriesDefs.map((sd) => `
+      <button type="button" class="cap-leg-pill ${isSeriesVisible(sd.key) ? "on" : ""}" data-capseries="${esc(sd.key)}">
+        <span style="color:${sd.color};font-size:10px;line-height:1;">${sd.symbol}</span>
+        <span>${esc(sd.label)}</span>
+      </button>
+    `).join("");
+
+  const chartSwitchHtml = (activePool === "all" && showWb)
+    ? `
+      <div class="seg-group" id="capAllModeTabs">
+        <button type="button" class="seg-btn ${capAllViewMode === "ag" ? "active" : ""}" data-capmode="ag">AG 容量走势</button>
+        <button type="button" class="seg-btn ${capAllViewMode === "wb" ? "active" : ""}" data-capmode="wb">WB 积分消耗</button>
+      </div>
+    `
+    : "";
 
   const emptyHint = !anyQualifiedInData
     ? "暂无达标额度维度 · 随日常使用自动校准后自动绘制"
     : "当前勾选维度暂无跨天实测样本 · 可勾选其它标签或等待达标";
 
+  const chartTitle = showWbChart ? "按天积分消耗" : "按天容量走势";
+  const batchesStripHtml = showWb ? wbBillingBatchesHtml() : "";
+  const healthLeftHtml = showWbChart
+    ? `<span class="h-badge ok">本机已记录 ${Number(wbSummary.total_requests || 0)} 轮请求</span>`
+    : `<div style="display:flex;align-items:center;gap:7px;">
+        <span class="h-badge ok">节省重复输入 ${fmtTok(d?.cache_read_tokens || 0)}（≈ $${savedUsd.toFixed(2)}）</span>
+        <span class="h-badge warn">掉缓存 ${drops} 次</span>
+      </div>`;
+  const healthRightHtml = showWbChart
+    ? (latestWbBilling?.logged_in
+        ? `云端账单更新于 ${wbBillingDate(latestWbBilling.updated_at)}；按天消耗为本机记录`
+        : "余额与到期批次待同步：请到设置 → 账号与同步登录 WorkBuddy 账号")
+    : "同会话 5 分钟内连续追问可最大化 KV 缓存复用";
+
   document.getElementById("bottomBody").innerHTML = `
     <div class="cap-wrap">
       <div class="cap-top-row">${capCardsHtml}</div>
+      ${batchesStripHtml}
 
       <div class="cap-chart-card">
         <div class="cap-chart-hdr">
           <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;flex-wrap:wrap;">
-            <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">按天容量走势</span>
+            <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">${chartTitle}</span>
+            ${chartSwitchHtml}
             <div class="cap-leg-bar" id="capLegBar">${legendHtml}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-            ${dates.length === 1 ? `<span style="font-size:9.2px;color:var(--text-muted);white-space:nowrap;">已记录 1 天，跨天后自动连线</span>` : ""}
+            ${!showWbChart && dates.length === 1 ? `<span style="font-size:9.2px;color:var(--text-muted);white-space:nowrap;">已记录 1 天，跨天后自动连线</span>` : ""}
             <div class="seg-group" id="capSpanTabs">
               <button type="button" class="seg-btn ${capSpanDays === 30 ? "active" : ""}" data-span="30">近 30 天</button>
               <button type="button" class="seg-btn ${capSpanDays === 90 ? "active" : ""}" data-span="90">近 90 天</button>
@@ -3428,7 +3728,7 @@ function renderCapacityTab(d) {
             </div>
           </div>
         </div>
-        ${dates.length === 0 ? `
+        ${(!showWbChart && dates.length === 0) ? `
           <div class="cap-empty-soft">${emptyHint}</div>
         ` : `
           <div class="cap-chart-svg-wrap" id="capWrap">
@@ -3439,14 +3739,18 @@ function renderCapacityTab(d) {
       </div>
 
       <div class="health-strip">
-        <div style="display:flex;align-items:center;gap:7px;">
-          <span class="h-badge ok">节省重复输入 ${fmtTok(d?.cache_read_tokens || 0)}（≈ $${savedUsd.toFixed(2)}）</span>
-          <span class="h-badge warn">掉缓存 ${drops} 次</span>
-        </div>
-        <span style="color:var(--text-3);">同会话 5 分钟内连续追问可最大化 KV 缓存复用</span>
+        ${healthLeftHtml}
+        <span style="color:var(--text-3);">${healthRightHtml}</span>
       </div>
     </div>
   `;
+
+  document.getElementById("capAllModeTabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-capmode]");
+    if (!btn) return;
+    capAllViewMode = btn.dataset.capmode || "ag";
+    renderCapacityTab(d);
+  });
 
   document.getElementById("capLegBar")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-capseries]");
@@ -3462,6 +3766,11 @@ function renderCapacityTab(d) {
     capSpanDays = Number(btn.dataset.span);
     renderCapacityTab(d);
   });
+
+  if (showWbChart) {
+    renderWbStackChart(wbSummary, "capSvg", "capTooltip", "capWrap");
+    return;
+  }
 
   if (dates.length === 0) return;
 
@@ -3740,584 +4049,391 @@ function wbBucketInfo(tsSec, gran, winKey) {
   } else {
     keySec = Math.floor(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000);
     label = `${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
-    fullLabel = label;
+    fullLabel = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
   }
   return { keySec, label, fullLabel };
 }
 
-function buildWbPayload(summary, winKey, granKey) {
+function adaptWbSlice(summary, winKey, granKey) {
   const s = summary || {};
   const cutoff = wbWindowCutoff(winKey);
   const gran = wbResolveGranularity(winKey, granKey);
   const allReqs = Array.isArray(s.requests) ? s.requests : [];
   const requests = allReqs.filter((r) => cutoff === null || Number(r.ts || 0) >= cutoff);
-  let input = 0, cache = 0, output = 0, credits = 0;
-  const sessionSet = new Set();
+  const metaByModel = new Map();
+  (Array.isArray(s.models) ? s.models : []).forEach((m) => metaByModel.set(m.model, m));
+
+  let input = 0, cache = 0, output = 0, credits = 0, equivUsd = 0, dropCount = 0;
   const buckets = new Map();
+  const sessMap = new Map();
+  const modelMap = new Map();
+  const turnDetails = [];
+
   for (const r of requests) {
+    const ts = Number(r.ts || 0);
     const prompt = Number(r.prompt_tokens || 0);
     const hit = Math.min(Number(r.cache_hit_tokens || 0), prompt);
-    const comp = Number(r.completion_tokens || 0);
     const miss = Math.max(0, prompt - hit);
+    const comp = Number(r.completion_tokens || 0);
+    const cr = Number(r.credits || 0);
+    const usd = Number(r.api_equiv_usd || 0);
+    const steps = Number(r.steps || 0);
+    const mid = r.model || "unknown";
+    const meta = metaByModel.get(mid) || {};
+    const disp = r.display_name || meta.display_name || mid;
+    const isDrop = Boolean(r.is_cache_drop ?? (hit === 0 && miss >= 20000));
+    const sid = r.session_id || "未归属会话";
+    const shortId = sid.length > 12 ? `${sid.slice(0, 8)}…` : sid;
+
     input += miss;
     cache += hit;
     output += comp;
-    credits += Number(r.credits || 0);
-    if (r.session_id) sessionSet.add(r.session_id);
-    const bi = wbBucketInfo(Number(r.ts || 0), gran, winKey);
-    let b = buckets.get(bi.keySec);
+    credits += cr;
+    equivUsd += usd;
+    if (isDrop) dropCount += 1;
+
+    const bi = wbBucketInfo(ts, gran, winKey);
+    const bKey = (gran === "day" || gran === "month") ? bi.fullLabel : String(bi.keySec);
+    let b = buckets.get(bKey);
     if (!b) {
-      b = { ts: bi.keySec, label: bi.label, full_label: bi.fullLabel, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0, total_tokens: 0, equiv_usd: 0, turns: 0 };
-      buckets.set(bi.keySec, b);
+      b = {
+        ts: bi.keySec,
+        label: bi.label,
+        full_label: bi.fullLabel,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        equiv_usd: 0,
+        wb_credits: 0,
+        turns: 0,
+      };
+      buckets.set(bKey, b);
     }
     b.input_tokens += miss;
     b.cache_read_tokens += hit;
     b.output_tokens += comp;
     b.total_tokens += miss + hit + comp;
-    b.equiv_usd += Number(r.credits || 0);
+    b.equiv_usd += usd;
+    b.wb_credits += cr;
     b.turns += 1;
+
+    let sa = sessMap.get(sid);
+    if (!sa) {
+      sa = {
+        raw_sid: sid,
+        session_id: `wb:${sid}`,
+        short_id: shortId,
+        title: (r.title || r.session_title || "").trim() || shortId,
+        workspace_name: String(r.workspace_name || r.project_name || r.cwd || "").trim() || null,
+        last_ts: 0,
+        is_active: false,
+        pool: "wb",
+        pools_used: ["wb"],
+        source: "wb",
+        work_state: "idle",
+        action_label: "",
+        state_secs: 0,
+        subagent_count: 0,
+        turns: 0,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        credits: 0,
+        equiv_usd: 0,
+        context_tokens: 0,
+        context_limit: 0,
+        context_pct: 0,
+        modelMap: new Map(),
+      };
+      sessMap.set(sid, sa);
+    }
+    if (!sa.workspace_name) {
+      const ws = String(r.workspace_name || r.project_name || r.cwd || "").trim();
+      if (ws) sa.workspace_name = ws;
+    }
+    if (sa.title === sa.short_id) {
+      const rt = (r.title || r.session_title || "").trim();
+      if (rt) sa.title = rt;
+    }
+    sa.last_ts = Math.max(sa.last_ts, ts);
+    sa.turns += 1;
+    sa.input_tokens += miss;
+    sa.cache_read_tokens += hit;
+    sa.output_tokens += comp;
+    sa.total_tokens += miss + hit + comp;
+    sa.credits += cr;
+    sa.equiv_usd += usd;
+
+    let sm = sa.modelMap.get(mid);
+    if (!sm) {
+      sm = {
+        model_id: mid,
+        display_name: disp,
+        turns: 0,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        credits: 0,
+      };
+      sa.modelMap.set(mid, sm);
+    }
+    sm.turns += 1;
+    sm.input_tokens += miss;
+    sm.cache_read_tokens += hit;
+    sm.output_tokens += comp;
+    sm.total_tokens += miss + hit + comp;
+    sm.credits += cr;
+
+    let ma = modelMap.get(mid);
+    if (!ma) {
+      ma = {
+        source: "wb",
+        pool: "wb",
+        model_id: mid,
+        display_name: disp,
+        turns: 0,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        credits: 0,
+        equiv_usd: 0,
+        nominal_multiplier: r.nominal_multiplier ?? meta.nominal_multiplier ?? null,
+        steps: 0,
+      };
+      modelMap.set(mid, ma);
+    }
+    ma.turns += 1;
+    ma.input_tokens += miss;
+    ma.cache_read_tokens += hit;
+    ma.output_tokens += comp;
+    ma.total_tokens += miss + hit + comp;
+    ma.credits += cr;
+    ma.equiv_usd += usd;
+    ma.steps += steps;
+
+    const hitDenR = miss + hit;
+    turnDetails.push({
+      ts,
+      model_id: mid,
+      pool: "wb",
+      source: "wb",
+      session_id: `wb:${sid}`,
+      session_short: shortId,
+      input_tokens: miss,
+      cache_read_tokens: hit,
+      output_tokens: comp,
+      cache_hit_pct: hitDenR > 0 ? (hit / hitDenR) * 100 : Number(r.cache_hit_pct || 0),
+      equiv_usd: usd,
+      credits: cr,
+      steps,
+      is_cache_drop: isDrop,
+    });
   }
-  const series = [...buckets.values()].sort((a, b) => a.ts - b.ts).map((b) => ({
-    ...b,
-    cache_hit_pct: (b.input_tokens + b.cache_read_tokens) > 0
-      ? (b.cache_read_tokens / (b.input_tokens + b.cache_read_tokens)) * 100
-      : 0,
-  }));
+
+  const series = [...buckets.values()]
+    .sort((a, b) => (gran === "day" || gran === "month")
+      ? String(a.full_label).localeCompare(String(b.full_label))
+      : (a.ts - b.ts))
+    .map((b) => {
+      const den = b.input_tokens + b.cache_read_tokens;
+      return { ...b, cache_hit_pct: den > 0 ? (b.cache_read_tokens / den) * 100 : 0 };
+    });
+
+  const sessions = [...sessMap.values()].map((sa) => {
+    const breakdown = [...sa.modelMap.values()]
+      .sort((a, b) => (b.credits - a.credits) || (b.total_tokens - a.total_tokens))
+      .map((sm) => {
+        const den = sm.input_tokens + sm.cache_read_tokens;
+        return { ...sm, cache_hit_pct: den > 0 ? (sm.cache_read_tokens / den) * 100 : 0 };
+      });
+    const topModel = breakdown[0];
+    const den = sa.input_tokens + sa.cache_read_tokens;
+    return {
+      session_id: sa.session_id,
+      short_id: sa.short_id,
+      title: sa.title,
+      workspace_name: sa.workspace_name,
+      last_ts: sa.last_ts,
+      is_active: false,
+      pool: "wb",
+      pools_used: ["wb"],
+      source: "wb",
+      work_state: "idle",
+      action_label: "",
+      state_secs: 0,
+      primary_model: topModel?.model_id || "",
+      primary_display: topModel?.display_name || "—",
+      thinking_level: "",
+      subagent_count: 0,
+      turns: sa.turns,
+      input_tokens: sa.input_tokens,
+      cache_read_tokens: sa.cache_read_tokens,
+      output_tokens: sa.output_tokens,
+      total_tokens: sa.total_tokens,
+      cache_hit_pct: den > 0 ? (sa.cache_read_tokens / den) * 100 : 0,
+      credits: sa.credits,
+      equiv_usd: sa.equiv_usd,
+      context_tokens: 0,
+      context_limit: 0,
+      context_pct: 0,
+      breakdown,
+      instances: [],
+    };
+  }).sort((a, b) => b.last_ts - a.last_ts);
+
+  const models = [...modelMap.values()].map((ma) => {
+    const den = ma.input_tokens + ma.cache_read_tokens;
+    return { ...ma, cache_hit_pct: den > 0 ? (ma.cache_read_tokens / den) * 100 : 0 };
+  }).sort((a, b) => (b.credits - a.credits) || (b.total_tokens - a.total_tokens));
+
+  turnDetails.sort((a, b) => b.ts - a.ts);
   const hitDen = input + cache;
   return {
-    pool: "wb",
-    window: winKey,
     granularity: gran,
-    cycle_aligned: false,
     has_data: requests.length > 0,
     input_tokens: input,
     cache_read_tokens: cache,
     output_tokens: output,
     total_tokens: input + cache + output,
     cache_hit_pct: hitDen > 0 ? (cache / hitDen) * 100 : 0,
+    cache_drop_count: dropCount,
     turns: requests.length,
-    active_secs: 0,
-    equiv_usd: credits,
-    credits,
-    task_count: sessionSet.size,
+    equiv_usd: equivUsd,
+    wb_credits: credits,
+    task_count: sessions.length,
     series,
-    sessions: [],
-    models: [],
-    pool_caps: {},
-    pool_caps_weekly: {},
-    pool_badges: {},
-    turn_details: [],
-    requests,
+    sessions,
+    models,
+    turn_details: turnDetails,
   };
 }
 
-function renderWbUnified(summary) {
-  const payload = buildWbPayload(summary, activeWin, activeGran);
-  latestWbPayload = payload;
-  renderKPIs(payload);
-  renderRatioAndLineChart(payload);
-  renderActiveTab(payload);
-}
-
-function renderWbFlowTab(s, payload) {
-  stopFlowFiberAnim();
-  const body = document.getElementById("bottomBody");
-  if (!body) return;
-  const reqs = Array.isArray(payload?.requests) ? payload.requests : [];
-  if (!reqs.length) {
-    body.innerHTML = `<div class="empty-box">该范围暂无 WorkBuddy 本机会话记录</div>`;
-    return;
+function buildUnifiedInsights(agData, wbSummary, pool, winKey, granKey) {
+  if (pool === "wb") {
+    const wb = adaptWbSlice(wbSummary, winKey, granKey);
+    return {
+      pool: "wb",
+      window: winKey,
+      cycle_aligned: false,
+      active_secs: 0,
+      pool_caps: {},
+      pool_caps_weekly: {},
+      pool_badges: {},
+      ...wb,
+    };
+  }
+  const ag = agData || {};
+  if (pool !== "all" || !wbTabEnabled) {
+    return {
+      ...ag,
+      pool,
+      wb_credits: 0,
+      series: Array.isArray(ag.series) ? ag.series : [],
+      sessions: Array.isArray(ag.sessions) ? ag.sessions : [],
+      models: Array.isArray(ag.models) ? ag.models : [],
+      turn_details: Array.isArray(ag.turn_details) ? ag.turn_details : [],
+    };
   }
 
-  const sessMap = new Map();
-  for (const r of reqs) {
-    const sid = r.session_id || "未归属会话";
-    let a = sessMap.get(sid);
-    if (!a) {
-      a = { sid, shortId: sid.length > 12 ? `${sid.slice(0, 8)}…` : sid, turns: 0, credits: 0, prompt: 0, hit: 0, miss: 0, comp: 0, lastTs: 0, modelMap: new Map() };
-      sessMap.set(sid, a);
-    }
-    const prompt = Number(r.prompt_tokens || 0);
-    const hit = Math.min(Number(r.cache_hit_tokens || 0), prompt);
-    const miss = Math.max(0, prompt - hit);
-    const comp = Number(r.completion_tokens || 0);
-    const credits = Number(r.credits || 0);
-    a.turns += 1;
-    a.credits += credits;
-    a.prompt += prompt;
-    a.hit += hit;
-    a.miss += miss;
-    a.comp += comp;
-    a.lastTs = Math.max(a.lastTs, Number(r.ts || 0));
-    const mid = r.model || "unknown";
-    let mm = a.modelMap.get(mid);
-    if (!mm) {
-      mm = {
-        model: mid,
-        display_name: r.display_name || mid,
-        turns: 0,
-        credits: 0,
-        prompt: 0,
-        hit: 0,
-        miss: 0,
-        comp: 0,
+  const resolvedGran = ag.granularity || wbResolveGranularity(winKey, granKey);
+  const wb = adaptWbSlice(wbSummary, winKey, resolvedGran);
+
+  const input = Number(ag.input_tokens || 0) + wb.input_tokens;
+  const cache = Number(ag.cache_read_tokens || 0) + wb.cache_read_tokens;
+  const output = Number(ag.output_tokens || 0) + wb.output_tokens;
+  const total = input + cache + output;
+  const hitDen = input + cache;
+
+  const bucketMap = new Map();
+  const isDayOrMonth = resolvedGran === "day" || resolvedGran === "month";
+  const addBucket = (src) => {
+    const k = isDayOrMonth
+      ? (src.full_label || src.label || "")
+      : (Number(src.ts || 0) > 0 ? String(Math.round(Number(src.ts))) : (src.full_label || src.label || ""));
+    if (!k) return;
+    let b = bucketMap.get(k);
+    if (!b) {
+      b = {
+        ts: Number(src.ts || 0),
+        label: src.label || "",
+        full_label: src.full_label || src.label || "",
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        equiv_usd: 0,
+        wb_credits: 0,
       };
-      a.modelMap.set(mid, mm);
+      bucketMap.set(k, b);
     }
-    mm.turns += 1;
-    mm.credits += credits;
-    mm.prompt += prompt;
-    mm.hit += hit;
-    mm.miss += miss;
-    mm.comp += comp;
-  }
-  const sessions = [...sessMap.values()].sort((a, b) => b.lastTs - a.lastTs);
-  if (!sessions.some((x) => x.sid === wbFlowSelectedSession)) {
-    wbFlowSelectedSession = sessions[0].sid;
-  }
-  if (wbFlowFocusedSession && !sessions.some((x) => x.sid === wbFlowFocusedSession)) {
-    wbFlowFocusedSession = "";
-    wbFlowSelectedModel = "";
-  }
-  const detailSid = wbFlowFocusedSession || wbFlowSelectedSession;
-  const sel = sessions.find((x) => x.sid === detailSid) || sessions[0];
-  if (wbFlowSelectedModel && !sel.modelMap.has(wbFlowSelectedModel)) {
-    wbFlowSelectedModel = "";
-  }
-
-  const totalCredits = sessions.reduce((sum, x) => sum + x.credits, 0);
-  const hitPct = Number(payload?.cache_hit_pct || 0);
-  const bill = latestWbBilling;
-  const billOk = Boolean(bill && bill.logged_in);
-  const rem = billOk ? Number(bill.remaining || 0) : 0;
-  const tot = billOk ? Number(bill.total || 0) : 0;
-  const remPct = tot > 0 ? Math.max(0, Math.min(100, (rem / tot) * 100)) : 0;
-
-  const poolHtml = `
-    <div class="pool-card active" id="poolCard_wb" data-wb-pool-card="wb">
-      <div class="pc-top">
-        <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pool-dot" style="background:#9b7bff"></span>WorkBuddy 积分池</span>
-        <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);">${fmtWbCredits(totalCredits)} 分</span>
-      </div>
-      <div class="pc-quota-rows">
-        <div class="pc-q-row" title="${billOk ? `余额 ${fmtWbCredits(rem)} / 总额 ${fmtWbCredits(tot)}` : "尚未同步云端余额"}">
-          <span class="pc-q-lbl">余额</span>
-          <div class="pc-bar"><div class="pc-bar-fill" style="width:${remPct}%;background:#9b7bff"></div></div>
-          <span class="pc-q-pct">${billOk ? fmtWbCredits(rem) : "—"}</span>
-        </div>
-        <div class="pc-q-row" title="缓存命中率 = 缓存命中 / (未命中 + 缓存命中)">
-          <span class="pc-q-lbl">缓存</span>
-          <div class="pc-bar"><div class="pc-bar-fill" style="width:${Math.max(0, Math.min(100, hitPct))}%;background:#4cc9a7"></div></div>
-          <span class="pc-q-pct">${hitPct.toFixed(1)}%</span>
-        </div>
-      </div>
-      <div class="pc-bot">
-        <span>${sessions.length} 会话</span>
-        <span>${reqs.length} 请求</span>
-      </div>
-    </div>`;
-
-  const sessionCards = sessions.map((a) => {
-    const aHitPct = a.prompt > 0 ? (a.hit / a.prompt) * 100 : 0;
-    const isFocused = a.sid === wbFlowFocusedSession;
-    const isSoftSel = !wbFlowFocusedSession && a.sid === wbFlowSelectedSession;
-    const isDim = Boolean(wbFlowFocusedSession) && !isFocused;
-    const topModel = [...a.modelMap.values()].sort((x, y) => y.credits - x.credits)[0];
-    return `
-      <div class="task-card ${isFocused ? "selected" : (isSoftSel ? "soft-selected" : "")} ${isDim ? "dimmed" : ""}" data-wb-sess-id="${esc(a.sid)}" data-pool="wb" data-active="0" data-work-state="idle">
-        <div class="tk-row1">
-          <div class="tk-title-wrap">
-            <span class="pool-dot" style="background:#9b7bff"></span>
-            <span class="tk-title" title="${esc(a.sid)}">${esc(a.shortId)}</span>
-          </div>
-          <span class="tk-time-id">${esc(fmtWbClock(a.lastTs))}</span>
-        </div>
-        <div class="tk-row2">
-          <span class="tk-model">${esc(topModel?.display_name || topModel?.model || "—")}</span>
-          <span class="tk-sub-pill">${a.turns} 轮 · ${fmtWbCredits(a.credits)} 积分</span>
-        </div>
-        <div class="tk-ctx" style="display:flex;justify-content:space-between;gap:6px;">
-          <span class="tk-ctx-txt">未命中 ${fmtTok(a.miss)} · 缓存 ${fmtTok(a.hit)} · 输出 ${fmtTok(a.comp)}</span>
-          <span class="tk-ctx-txt">命中 ${aHitPct.toFixed(1)}%</span>
-        </div>
-      </div>`;
-  }).join("");
-
-  const models = [...sel.modelMap.values()].sort((a, b) => b.credits - a.credits);
-  const instHtml = models.map((m) => {
-    const mHitPct = m.prompt > 0 ? (m.hit / m.prompt) * 100 : 0;
-    const isSel = wbFlowSelectedModel === m.model;
-    const isDim = Boolean(wbFlowSelectedModel) && !isSel;
-    return `
-      <div class="inst-card ${isSel ? "selected" : ""} ${isDim ? "dimmed" : ""}" data-wb-inst-id="${esc(m.model)}" data-pool="wb" data-active="0" data-work-state="idle">
-        <div class="inst-head">
-          <div class="inst-title-wrap">
-            <span class="pool-dot" style="background:#9b7bff"></span>
-            <span class="inst-lbl" title="${esc(m.model)}">${esc(m.display_name || m.model)}</span>
-            <span class="inst-sid">${esc(m.model)}</span>
-          </div>
-          <span class="dc-tag">模型</span>
-        </div>
-        <div class="inst-sum">
-          <span>${m.turns} 轮 · 命中 ${mHitPct.toFixed(2)}%</span>
-          <span>${fmtWbCredits(m.credits)} 积分</span>
-        </div>
-        <div class="inst-models">
-          <div class="inst-m-row">
-            <div class="inst-m-top">
-              <span class="inst-m-name">Token 拆解</span>
-              <span class="inst-m-mono">${fmtTok(m.prompt + m.comp)}</span>
-            </div>
-            <div class="inst-m-split">
-              <span>未命中 ${fmtTok(m.miss)}</span>
-              <span>缓存 ${fmtTok(m.hit)}</span>
-              <span>输出 ${fmtTok(m.comp)}</span>
-            </div>
-          </div>
-        </div>
-      </div>`;
-  }).join("");
-  const selHitPct = sel.prompt > 0 ? (sel.hit / sel.prompt) * 100 : 0;
-
-  body.innerHTML = `
-    <div class="flow-stage" id="wbFlowStage">
-      <svg class="flow-wires" id="wbFlowWires"></svg>
-      <div class="flow-col">
-        <div class="flow-col-hdr">WorkBuddy 积分池</div>
-        ${poolHtml}
-      </div>
-      <div class="flow-col">
-        <div class="flow-col-hdr">本机会话 (${sessions.length})</div>
-        <div class="task-scroll scroll-y" id="wbTaskScroll">${sessionCards}</div>
-      </div>
-      <div class="flow-col">
-        <div class="flow-col-hdr">会话模型拆解</div>
-        <div class="detail-card" id="wbFlowDetailCard">
-          <div class="dc-head">
-            <div class="dc-title" title="${esc(sel.sid)}">${esc(sel.shortId)}</div>
-            <div class="dc-meta">${sel.turns} 轮 · ${fmtWbCredits(sel.credits)} 积分 · 命中 ${selHitPct.toFixed(2)}% · ${esc(fmtWbClock(sel.lastTs))}</div>
-          </div>
-          <div class="dc-nodes scroll-y" id="wbDcNodes">${instHtml || '<div class="turn-note">该会话暂无模型明细</div>'}</div>
-        </div>
-      </div>
-    </div>`;
-
-  document.querySelectorAll("[data-wb-sess-id]").forEach((el) => {
-    el.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const sid = el.dataset.wbSessId;
-      if (wbFlowFocusedSession === sid) {
-        wbFlowFocusedSession = "";
-        wbFlowSelectedModel = "";
-      } else {
-        wbFlowFocusedSession = sid;
-        wbFlowSelectedSession = sid;
-        wbFlowSelectedModel = "";
-      }
-      renderWbFlowTab(latestWbSummary, payload);
-    });
-  });
-  document.querySelectorAll("[data-wb-inst-id]").forEach((el) => {
-    el.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const mid = el.dataset.wbInstId;
-      if (wbFlowSelectedModel === mid) {
-        wbFlowSelectedModel = "";
-      } else {
-        wbFlowSelectedModel = mid;
-        wbFlowFocusedSession = sel.sid;
-        wbFlowSelectedSession = sel.sid;
-      }
-      renderWbFlowTab(latestWbSummary, payload);
-    });
-  });
-  document.getElementById("wbFlowStage")?.addEventListener("click", (e) => {
-    if (e.target.closest(".pool-card, .task-card, .inst-card")) return;
-    if (wbFlowFocusedSession || wbFlowSelectedModel) {
-      wbFlowFocusedSession = "";
-      wbFlowSelectedModel = "";
-      renderWbFlowTab(latestWbSummary, payload);
-    }
-  });
-  const taskScrollEl = document.getElementById("wbTaskScroll");
-  const dcNodesEl = document.getElementById("wbDcNodes");
-  taskScrollEl?.addEventListener("scroll", () => requestAnimationFrame(drawWbFlowWires));
-  dcNodesEl?.addEventListener("scroll", () => requestAnimationFrame(drawWbFlowWires));
-  requestAnimationFrame(drawWbFlowWires);
-}
-
-function drawWbFlowWires() {
-  const stage = document.getElementById("wbFlowStage");
-  const svg = document.getElementById("wbFlowWires");
-  if (!stage || !svg) return;
-  const sRect = stage.getBoundingClientRect();
-  if (sRect.width <= 0 || sRect.height <= 0) return;
-  svg.setAttribute("viewBox", `0 0 ${sRect.width.toFixed(1)} ${sRect.height.toFixed(1)}`);
-  const taskScroll = document.getElementById("wbTaskScroll");
-  const dcNodesEl = document.getElementById("wbDcNodes");
-  const detailEl = document.getElementById("wbFlowDetailCard");
-  const scrollRect = taskScroll?.getBoundingClientRect() || sRect;
-  let paths = "";
-  const poolEl = document.getElementById("poolCard_wb");
-  const pr = poolEl?.getBoundingClientRect();
-  if (pr) {
-    const x1 = pr.right - sRect.left;
-    const y1 = pr.top + pr.height / 2 - sRect.top;
-    stage.querySelectorAll("[data-wb-sess-id]").forEach((el) => {
-      const tr = el.getBoundingClientRect();
-      const cy = tr.top + tr.height / 2;
-      if (cy < scrollRect.top - 4 || cy > scrollRect.bottom + 4) return;
-      const sid = el.dataset.wbSessId;
-      const focused = Boolean(wbFlowFocusedSession && sid === wbFlowFocusedSession);
-      const isSel = !wbFlowFocusedSession && sid === wbFlowSelectedSession;
-      const op = wbFlowFocusedSession ? (focused ? 0.82 : 0.12) : (isSel ? 0.62 : 0.24);
-      const sw = focused ? 1.9 : 1.2;
-      const x2 = tr.left - sRect.left;
-      const y2 = cy - sRect.top;
-      const dx = (x2 - x1) * 0.52;
-      paths += `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="#9b7bff" stroke-width="${sw}" stroke-opacity="${op}" stroke-linecap="round"/>`;
-    });
-  }
-  const detailSid = wbFlowFocusedSession || wbFlowSelectedSession;
-  const selEl = detailSid ? stage.querySelector(`[data-wb-sess-id="${detailSid}"]`) : null;
-  if (selEl && detailEl) {
-    const tr = selEl.getBoundingClientRect();
-    const cy = tr.top + tr.height / 2;
-    if (cy >= scrollRect.top - 4 && cy <= scrollRect.bottom + 4) {
-      const dcRect = (dcNodesEl || detailEl).getBoundingClientRect();
-      const x1 = tr.right - sRect.left;
-      const y1 = cy - sRect.top;
-      stage.querySelectorAll("[data-wb-inst-id]").forEach((el) => {
-        const ir = el.getBoundingClientRect();
-        const iy = ir.top + ir.height / 2;
-        if (iy < dcRect.top - 4 || iy > dcRect.bottom + 4) return;
-        const mid = el.dataset.wbInstId;
-        let op = 0.34;
-        let sw = 1.3;
-        if (wbFlowSelectedModel) {
-          const hit = mid === wbFlowSelectedModel;
-          op = hit ? 0.88 : 0.12;
-          sw = hit ? 1.9 : 1.1;
-        } else if (wbFlowFocusedSession) {
-          op = 0.62;
-        }
-        const x2 = ir.left - sRect.left;
-        const y2 = iy - sRect.top;
-        const dx = (x2 - x1) * 0.52;
-        paths += `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="#9b7bff" stroke-width="${sw}" stroke-opacity="${op}" stroke-linecap="round"/>`;
-      });
-    }
-  }
-  svg.innerHTML = paths;
-}
-
-function renderWbModelsTab(s, payload) {
-  stopFlowFiberAnim();
-  const body = document.getElementById("bottomBody");
-  if (!body) return;
-  const reqs = Array.isArray(payload?.requests) ? payload.requests : [];
-  const metaByModel = new Map();
-  (Array.isArray(s?.models) ? s.models : []).forEach((m) => metaByModel.set(m.model, m));
-  const agg = new Map();
-  for (const r of reqs) {
-    const mid = r.model || "unknown";
-    let a = agg.get(mid);
-    if (!a) {
-      a = {
-        model: mid,
-        display_name: r.display_name || metaByModel.get(mid)?.display_name || mid,
-        requests: 0,
-        credits: 0,
-        prompt: 0,
-        hit: 0,
-        miss: 0,
-        comp: 0,
-        steps: 0,
-        list: [],
-      };
-      agg.set(mid, a);
-    }
-    const prompt = Number(r.prompt_tokens || 0);
-    const hit = Math.min(Number(r.cache_hit_tokens || 0), prompt);
-    const miss = Math.max(0, prompt - hit);
-    a.requests += 1;
-    a.credits += Number(r.credits || 0);
-    a.prompt += prompt;
-    a.hit += hit;
-    a.miss += miss;
-    a.comp += Number(r.completion_tokens || 0);
-    a.steps += Number(r.steps || 0);
-    a.list.push(r);
-  }
-  const allRows = [...agg.values()];
-  if (!allRows.length) {
-    body.innerHTML = `<div class="empty-box">该时间范围暂无 WorkBuddy 模型记录</div>`;
-    return;
-  }
-
-  const vendorOrder = ["Gemini", "Claude", "GPT", "其他"];
-  const vendorCounts = new Map();
-  allRows.forEach((a) => {
-    const v = classifyModelVendor(a.model, a.display_name);
-    vendorCounts.set(v, (vendorCounts.get(v) || 0) + 1);
-  });
-  const presentVendors = vendorOrder.filter((v) => (vendorCounts.get(v) || 0) > 0);
-  if (wbModelVendorFilter !== "all" && !presentVendors.includes(wbModelVendorFilter)) {
-    wbModelVendorFilter = "all";
-  }
-  const q = wbModelFilterText.trim().toLowerCase();
-  const rowsData = allRows
-    .filter((a) => {
-      if (wbModelVendorFilter !== "all" && classifyModelVendor(a.model, a.display_name) !== wbModelVendorFilter) return false;
-      if (wbHideLowModels && Number(a.requests || 0) < 5) return false;
-      if (q && !(a.display_name || "").toLowerCase().includes(q) && !(a.model || "").toLowerCase().includes(q)) return false;
-      return true;
-    })
-    .sort((a, b) => b.credits - a.credits);
-
-  const vendorTabsHtml = [
-    `<button type="button" class="seg-btn ${wbModelVendorFilter === "all" ? "active" : ""}" data-wbvendor="all">全部 (${allRows.length})</button>`,
-    ...presentVendors.map((v) => `<button type="button" class="seg-btn ${wbModelVendorFilter === v ? "active" : ""}" data-wbvendor="${esc(v)}">${esc(v)} (${vendorCounts.get(v)})</button>`),
-  ].join("");
-
-  const totalCredits = rowsData.reduce((sum, x) => sum + x.credits, 0);
-  const multHtml = (v) => {
-    if (v === null || v === undefined) return `<span style="color:var(--text-muted);">—</span>`;
-    const num = Number(v);
-    return `<span class="mult-pill ${num === 1 ? "base" : "gt"}">x${num.toFixed(2)}</span>`;
+    if (!b.ts && src.ts) b.ts = Number(src.ts);
+    b.input_tokens += Number(src.input_tokens || 0);
+    b.cache_read_tokens += Number(src.cache_read_tokens || 0);
+    b.output_tokens += Number(src.output_tokens || 0);
+    b.total_tokens += Number(src.total_tokens || 0);
+    b.equiv_usd += Number(src.equiv_usd || 0);
+    b.wb_credits += Number(src.wb_credits || 0);
   };
-  const rows = rowsData.length === 0
-    ? `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:24px;">暂无匹配的模型记录</td></tr>`
-    : rowsData.map((a) => {
-        const meta = metaByModel.get(a.model) || {};
-        const hitPct = a.prompt > 0 ? (a.hit / a.prompt) * 100 : 0;
-        const avgCredits = a.requests > 0 ? a.credits / a.requests : 0;
-        const hasRate = meta.usd_per_credit !== null && meta.usd_per_credit !== undefined && Number(meta.usd_per_credit) > 0;
-        const usdCell = hasRate
-          ? `<span title="$1 ≈ ${(1 / Number(meta.usd_per_credit)).toFixed(0)} 积分">${fmtUsdPerCredit(meta.usd_per_credit)}</span>`
-          : `<span style="color:var(--text-muted);" title="未匹配到公开 API 单价，可同步 LiteLLM 费率后重试">待补全</span>`;
-        const expKey = a.model;
-        const open = expandedWbModels.has(expKey);
-        const mainRow = `
-          <tr class="${open ? "model-row-open" : ""}">
-            <td title="${esc(a.model)}"><button type="button" class="model-toggle" data-wbm-toggle="${esc(expKey)}">${open ? "▾" : "▸"}</button><span class="pool-dot" style="display:inline-block;margin-right:5px;background:#9b7bff"></span>${esc(a.display_name || a.model)}</td>
-            <td>${a.requests} / ${a.steps}</td>
-            <td>${fmtTok(a.miss)}</td>
-            <td>${fmtTok(a.hit)}</td>
-            <td>${fmtTok(a.comp)}</td>
-            <td>${multHtml(meta.nominal_multiplier)}</td>
-            <td title="均次 ${fmtWbCredits(avgCredits)} 积分">${fmtWbCredits(a.credits)}</td>
-            <td>${usdCell}</td>
-            <td title="均次 ${fmtWbCredits(avgCredits)} 积分">${totalCredits > 0 ? ((a.credits / totalCredits) * 100).toFixed(1) : "0.0"}%</td>
-          </tr>`;
-        if (!open) return mainRow;
-        const shown = a.list.slice(0, 30);
-        const subRows = shown.map((r) => {
-          const prompt = Number(r.prompt_tokens || 0);
-          const hit = Math.min(Number(r.cache_hit_tokens || 0), prompt);
-          const miss = Math.max(0, prompt - hit);
-          const comp = Number(r.completion_tokens || 0);
-          const pct = prompt > 0 ? (hit / prompt) * 100 : 0;
-          const sid = r.session_id || "—";
-          const sidShort = sid.length > 12 ? `${sid.slice(0, 8)}…` : sid;
-          return `<tr>
-            <td title="${esc(sid)}">${esc(fmtWbClock(r.ts))} · ${esc(sidShort)}</td>
-            <td>${fmtTok(miss)}</td>
-            <td>${fmtTok(hit)}</td>
-            <td>${fmtTok(comp)}</td>
-            <td>${pct.toFixed(2)}%</td>
-            <td>${fmtWbCredits(r.credits)}</td>
-            <td>${Number(r.api_equiv_usd || 0) > 0 ? `$${Number(r.api_equiv_usd).toFixed(4)}` : "—"}</td>
-            <td>${Number(r.steps || 0)}</td>
-          </tr>`;
-        }).join("");
-        const subTable = `
-          <tr class="turn-expand-row"><td colspan="9">
-            <table class="turn-table">
-              <colgroup>
-                <col style="width:21%;">
-                <col style="width:7%;">
-                <col style="width:9%;">
-                <col style="width:9.5%;">
-                <col style="width:8.5%;">
-                <col style="width:13%;">
-                <col style="width:11%;">
-                <col style="width:11%;">
-                <col style="width:10%;">
-              </colgroup>
-              <thead>
-                <tr><th colspan="2">时间 · 会话</th><th>未命中</th><th>缓存命中</th><th>输出</th><th>缓存命中率</th><th>积分</th><th>API 折算</th><th>步数</th></tr>
-              </thead>
-              <tbody>${subRows}</tbody>
-            </table>
-            <div class="turn-note">${a.list.length > shown.length ? `共 ${a.list.length} 次请求，仅显示最近 ${shown.length} 次` : `共 ${a.list.length} 次请求`} · 累计 ${fmtWbCredits(a.credits)} 积分 · 均次 ${fmtWbCredits(avgCredits)} 积分${hasRate ? "" : " · 该模型缺少公开 API 单价，1 积分美元价值待补全"}</div>
-          </td></tr>`;
-        return mainRow + subTable;
-      }).join("");
+  (Array.isArray(ag.series) ? ag.series : []).forEach(addBucket);
+  wb.series.forEach(addBucket);
 
-  body.innerHTML = `
-    <div style="flex:1 1 auto;min-height:0;display:flex;flex-direction:column;">
-      <div class="models-toolbar">
-        <div class="models-toolbar-left">
-          <div class="seg-group" id="wbModelVendorTabs">${vendorTabsHtml}</div>
-        </div>
-        <div class="models-toolbar-right">
-          <input type="text" class="search-input" id="wbModelSearchInp" placeholder="筛选模型..." value="${wbModelFilterText.replace(/"/g, "&quot;")}" />
-          <label class="chk-label">
-            <input type="checkbox" id="wbChkHideLow" ${wbHideLowModels ? "checked" : ""} />
-            <span>隐藏低用量 (&lt;5次)</span>
-          </label>
-        </div>
-      </div>
-      <div class="table-box scroll-y">
-        <table class="data-table">
-          <colgroup>
-            <col style="width:21%;">
-            <col style="width:7%;">
-            <col style="width:9%;">
-            <col style="width:9.5%;">
-            <col style="width:8.5%;">
-            <col style="width:13%;">
-            <col style="width:11%;">
-            <col style="width:11%;">
-            <col style="width:10%;">
-          </colgroup>
-          <thead>
-            <tr><th>模型</th><th>请求 / 步</th><th>未命中</th><th>缓存命中</th><th>输出</th><th>标称倍率</th><th>累计积分</th><th title="按公开 API 单价折算：该模型下 1 积分对应的 API 等值美元">1 积分 ≈</th><th>占比</th></tr>
-          </thead>
-          <tbody id="wbModelBody">${rows}</tbody>
-        </table>
-        <div class="wb-note">点击模型行前的箭头可展开该模型下逐次对话请求（时间、会话、未命中/缓存/输出、缓存命中率、积分与步数）；均次积分见累计积分悬停提示；1 积分美元价值按公开 API 单价与该模型实测用量加权计算，仅供参考。</div>
-      </div>
-    </div>`;
-  document.getElementById("wbModelBody")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-wbm-toggle]");
-    if (!btn) return;
-    const key = btn.dataset.wbmToggle;
-    if (expandedWbModels.has(key)) expandedWbModels.delete(key);
-    else expandedWbModels.add(key);
-    renderWbModelsTab(latestWbSummary, payload);
+  const series = [...bucketMap.values()]
+    .sort((a, b) => isDayOrMonth
+      ? String(a.full_label || "").localeCompare(String(b.full_label || ""))
+      : (a.ts - b.ts))
+    .map((b) => {
+      const den = b.input_tokens + b.cache_read_tokens;
+      return { ...b, cache_hit_pct: den > 0 ? (b.cache_read_tokens / den) * 100 : 0 };
+    });
+
+  const sessions = [
+    ...(Array.isArray(ag.sessions) ? ag.sessions : []),
+    ...wb.sessions,
+  ].sort((a, b) => {
+    const aBusy = isBusyWorkState(a.work_state) || (!a.work_state && a.is_active) ? 1 : 0;
+    const bBusy = isBusyWorkState(b.work_state) || (!b.work_state && b.is_active) ? 1 : 0;
+    if (aBusy !== bBusy) return bBusy - aBusy;
+    return Number(b.last_ts || 0) - Number(a.last_ts || 0);
   });
-  document.getElementById("wbModelVendorTabs")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-wbvendor]");
-    if (!btn) return;
-    wbModelVendorFilter = btn.dataset.wbvendor || "all";
-    renderWbModelsTab(latestWbSummary, payload);
-  });
-  document.getElementById("wbModelSearchInp")?.addEventListener("input", (e) => {
-    wbModelFilterText = e.target.value || "";
-    const pos = e.target.selectionStart;
-    renderWbModelsTab(latestWbSummary, payload);
-    const nextInp = document.getElementById("wbModelSearchInp");
-    if (nextInp) {
-      nextInp.focus();
-      if (pos !== null) nextInp.setSelectionRange(pos, pos);
-    }
-  });
-  document.getElementById("wbChkHideLow")?.addEventListener("change", (e) => {
-    wbHideLowModels = Boolean(e.target.checked);
-    renderWbModelsTab(latestWbSummary, payload);
-  });
+
+  const modelTotal = (m) => Number(m.total_tokens || (Number(m.input_tokens || 0) + Number(m.cache_read_tokens || 0) + Number(m.output_tokens || 0)));
+  const models = [
+    ...(Array.isArray(ag.models) ? ag.models : []),
+    ...wb.models,
+  ].sort((a, b) => (Number(b.equiv_usd || 0) - Number(a.equiv_usd || 0)) || (modelTotal(b) - modelTotal(a)));
+
+  const turnDetails = [
+    ...(Array.isArray(ag.turn_details) ? ag.turn_details : []),
+    ...wb.turn_details,
+  ].sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+
+  return {
+    ...ag,
+    pool: "all",
+    window: ag.window || winKey,
+    granularity: resolvedGran,
+    cycle_aligned: false,
+    has_data: Boolean(ag.has_data) || wb.has_data,
+    input_tokens: input,
+    cache_read_tokens: cache,
+    output_tokens: output,
+    total_tokens: total,
+    cache_hit_pct: hitDen > 0 ? (cache / hitDen) * 100 : 0,
+    cache_drop_count: Number(ag.cache_drop_count || 0) + wb.cache_drop_count,
+    turns: Number(ag.turns || 0) + wb.turns,
+    active_secs: Number(ag.active_secs || 0),
+    equiv_usd: Number(ag.equiv_usd || 0) + wb.equiv_usd,
+    wb_credits: wb.wb_credits,
+    task_count: Number(ag.task_count || 0) + wb.task_count,
+    series,
+    sessions,
+    models,
+    turn_details: turnDetails,
+  };
 }
 
 function wbBillingDate(ts) {
@@ -4372,73 +4488,6 @@ function wbBillingBatchesHtml() {
     <div style="font-size:11px;font-weight:600;color:var(--text-2);margin-bottom:2px;">积分批次与到期（余额 ${Number(b.remaining || 0).toFixed(1)} / 总额 ${Number(b.total || 0).toFixed(1)}）</div>
     ${rows}
   </div>`;
-}
-
-function renderWbCreditTab(s, payload) {
-  stopFlowFiberAnim();
-  const body = document.getElementById("bottomBody");
-  if (!body) return;
-  const summary = s || {};
-  const models = Array.isArray(summary.models) ? summary.models : [];
-  const priced = models.filter((m) => m.usd_per_credit !== null && m.usd_per_credit !== undefined && Number(m.usd_per_credit) > 0);
-  const topPriced = priced.length ? priced.slice().sort((a, b) => Number(b.credits || 0) - Number(a.credits || 0))[0] : null;
-  const available = Boolean(summary.available);
-  const billing = latestWbBilling;
-  body.innerHTML = `
-    <div class="cap-wrap">
-      <div class="cap-top-row">
-        <div class="cap-mini">
-          <div class="cap-mini-head"><span class="cap-mini-name"><span class="pool-dot" style="background:#9b7bff"></span>WorkBuddy 积分池</span></div>
-          <div class="cap-mini-dual">
-            <div class="cap-slot">
-              <div class="cap-slot-top"><span class="cap-slot-lbl">本机累计消耗</span><span class="cap-slot-val">${fmtWbCredits(summary.total_credits)} 积分</span></div>
-              <div class="cap-slot-sub">${Number(summary.total_requests || 0)} 次请求</div>
-            </div>
-            ${wbBillingSlotHtml()}
-          </div>
-        </div>
-        <div class="cap-mini">
-          <div class="cap-mini-head"><span class="cap-mini-name"><span class="pool-dot" style="background:#9b7bff"></span>1 积分 API 参考价值</span></div>
-          <div class="cap-mini-dual">
-            <div class="cap-slot">
-              <div class="cap-slot-top"><span class="cap-slot-lbl">参考汇率</span><span class="cap-slot-val">${topPriced ? fmtUsdPerCredit(topPriced.usd_per_credit) : "待补全"}</span></div>
-              <div class="cap-slot-sub">${topPriced ? esc(topPriced.display_name || topPriced.model) + " · 按公开单价加权" : "缺少模型公开单价"}</div>
-            </div>
-            <div class="cap-slot">
-              <div class="cap-slot-top"><span class="cap-slot-lbl">今日消耗</span><span class="cap-slot-val">${fmtWbCredits(summary.today_credits)} 积分</span></div>
-              <div class="cap-slot-sub">今日 ${Number(summary.today_requests || 0)} 次请求</div>
-            </div>
-          </div>
-        </div>
-      </div>
-      ${wbBillingBatchesHtml()}
-      <div class="cap-chart-card">
-        <div class="cap-chart-hdr">
-          <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">按天积分消耗（按模型堆叠）</span>
-          <div class="seg-group" id="wbCapSpanTabs">
-            <button type="button" class="seg-btn ${capSpanDays === 30 ? "active" : ""}" data-wbspan="30">近 30 天</button>
-            <button type="button" class="seg-btn ${capSpanDays === 90 ? "active" : ""}" data-wbspan="90">近 90 天</button>
-            <button type="button" class="seg-btn ${capSpanDays === 365 ? "active" : ""}" data-wbspan="365">近 1 年</button>
-            <button type="button" class="seg-btn ${capSpanDays === 0 ? "active" : ""}" data-wbspan="0">全部</button>
-          </div>
-        </div>
-        <div class="cap-chart-svg-wrap" id="wbCapWrap">
-          <svg id="wbCapSvg" style="width:100%;height:100%;display:block;overflow:hidden;"></svg>
-          <div class="chart-tooltip" id="wbCapTooltip"></div>
-        </div>
-      </div>
-      <div class="health-strip">
-        <span class="h-badge ok">本机已记录 ${Number(summary.total_requests || 0)} 次请求</span>
-        <span style="color:var(--text-3);">${billing && billing.logged_in ? `云端账单更新于 ${wbBillingDate(billing.updated_at)}；本机消耗走势为本地记录` : (available ? "余额与到期批次待同步：请到设置 → 账号与同步登录 WorkBuddy 账号" : "尚未读取到 WorkBuddy 本机记录")}</span>
-      </div>
-    </div>`;
-  document.getElementById("wbCapSpanTabs")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-wbspan]");
-    if (!btn) return;
-    capSpanDays = Number(btn.dataset.wbspan);
-    renderWbCreditTab(s, payload);
-  });
-  renderWbStackChart(summary, "wbCapSvg", "wbCapTooltip", "wbCapWrap");
 }
 
 function renderWbStackChart(s, svgId, tooltipId, wrapId) {
@@ -4568,7 +4617,8 @@ function renderWbStackChart(s, svgId, tooltipId, wrapId) {
   svg.onmouseleave = () => tooltip.classList.remove("show");
 }
 
-function syncWbTabVisibility(enabled) {
+function syncWbTabVisibility(enabled, skipRefresh = false) {
+  const prev = wbTabEnabled;
   wbTabEnabled = Boolean(enabled);
   const tab = document.getElementById("poolTabWb");
   if (tab) tab.style.display = wbTabEnabled ? "" : "none";
@@ -4576,41 +4626,49 @@ function syncWbTabVisibility(enabled) {
     activePool = "all";
     document.querySelectorAll("#poolTabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.pool === "all"));
     syncWinTabsState();
-    refreshInsights();
+    if (!skipRefresh) refreshInsights();
+    return;
+  }
+  if (!skipRefresh && prev !== wbTabEnabled && activePool === "all" && latestUnified) {
+    scheduleRefreshInsights(50);
   }
 }
 
 function renderActiveTab(d) {
   const hint = document.getElementById("subHint");
   const privBtn = document.getElementById("btnPrivacyToggle");
-  if (activePool === "wb") {
-    if (privBtn) privBtn.style.display = "none";
-    if (activeTab === "flow") {
-      hint.textContent = "左池余额与积分 · 中栏会话 · 右侧模型拆解";
-      renderWbFlowTab(latestWbSummary, d);
-    } else if (activeTab === "models") {
-      hint.textContent = "标称倍率取自 WorkBuddy 配置 · 点击模型行展开逐次请求与缓存命中率";
-      renderWbModelsTab(latestWbSummary, d);
-    } else {
-      hint.textContent = "积分池：1 积分 API 参考价值与按天积分消耗 · 余额/到期待联网同步";
-      renderWbCreditTab(latestWbSummary, d);
-    }
-    return;
-  }
   if (activeTab === "flow") {
-    hint.textContent = "左池筛选 · 中栏聚光聚焦 · 右侧实例分叉";
-    privBtn.style.display = "inline-flex";
-    privBtn.textContent = hideTitles ? "显示任务标题" : "隐藏任务标题";
+    hint.textContent = activePool === "wb"
+      ? "左池余额与积分 · 中栏会话 · 右侧模型拆解"
+      : "左池筛选 · 中栏聚光聚焦 · 右侧实例分叉";
+    if (privBtn) {
+      privBtn.style.display = "inline-flex";
+      privBtn.textContent = hideTitles ? "显示任务标题" : "隐藏任务标题";
+    }
     renderFlowTab(d);
   } else if (activeTab === "models") {
-    hint.textContent = "同池最省达标模型为池内基准 1.0x · 随日常使用自动校准";
-    privBtn.style.display = "none";
+    hint.textContent = activePool === "wb"
+      ? "标称倍率取自 WorkBuddy 配置 · 点击模型行展开逐轮明细"
+      : (activePool === "all"
+          ? "AG 显示实测基准倍率 · WB 显示标称积分倍率 · 点击行展开逐轮明细"
+          : "同池最省达标模型为池内基准 1.0x · 随日常使用自动校准");
+    if (privBtn) privBtn.style.display = "none";
     renderModelsTab(d);
   } else {
-    hint.textContent = "实测 5h / 7 天等效容量按天走势 · 随日常使用自动校准";
-    privBtn.style.display = "none";
+    hint.textContent = activePool === "wb"
+      ? "积分池：1 积分 API 参考价值与按天积分消耗 · 余额/到期待联网同步"
+      : "实测 5h / 7 天等效容量按天走势 · 随日常使用自动校准";
+    if (privBtn) privBtn.style.display = "none";
     renderCapacityTab(d);
   }
+}
+
+function applyUnifiedRender() {
+  const unified = buildUnifiedInsights(latestInsights, latestWbSummary, activePool, activeWin, activeGran);
+  latestUnified = unified;
+  renderKPIs(unified);
+  renderRatioAndLineChart(unified);
+  renderActiveTab(unified);
 }
 
 function scheduleRefreshInsights(delayMs = 400) {
@@ -4623,7 +4681,8 @@ function scheduleRefreshInsights(delayMs = 400) {
 
 async function refreshInsights() {
   if (!window.__TAURI__) return;
-  if (activePool === "wb") {
+  const reqPool = activePool;
+  if (reqPool === "wb") {
     try {
       const [summary, billing] = await Promise.all([
         invoke("get_workbuddy_summary"),
@@ -4632,21 +4691,34 @@ async function refreshInsights() {
       if (activePool !== "wb") return;
       latestWbSummary = summary;
       if (billing) latestWbBilling = billing;
-      renderWbUnified(summary);
+      applyUnifiedRender();
+    } catch (_) {}
+    return;
+  }
+  if (reqPool === "all" && wbTabEnabled) {
+    try {
+      const [insRes, wbRes, billRes] = await Promise.allSettled([
+        invoke("get_insights_data", { pool: reqPool, window: activeWin, granularity: activeGran }),
+        invoke("get_workbuddy_summary"),
+        invoke("get_wb_billing"),
+      ]);
+      if (activePool !== reqPool) return;
+      if (insRes.status === "fulfilled" && insRes.value) latestInsights = insRes.value;
+      if (wbRes.status === "fulfilled" && wbRes.value) latestWbSummary = wbRes.value;
+      if (billRes.status === "fulfilled" && billRes.value) latestWbBilling = billRes.value;
+      applyUnifiedRender();
     } catch (_) {}
     return;
   }
   try {
     const data = await invoke("get_insights_data", {
-      pool: activePool,
+      pool: reqPool,
       window: activeWin,
       granularity: activeGran,
     });
-    if (activePool === "wb") return;
+    if (activePool !== reqPool) return;
     latestInsights = data;
-    renderKPIs(data);
-    renderRatioAndLineChart(data);
-    renderActiveTab(data);
+    applyUnifiedRender();
   } catch (_) {}
 }
 
@@ -4679,9 +4751,6 @@ document.getElementById("poolTabs").addEventListener("click", (e) => {
   focusedSessionId = "";
   selectedInstanceId = "";
   document.querySelectorAll("#poolTabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.pool === activePool));
-  if (activePool === "wb" && (activeWin === "cycle_5h" || activeWin === "cycle_7d")) {
-    activeWin = "5h";
-  }
   syncWinTabsState();
   refreshInsights();
 });
@@ -4710,17 +4779,12 @@ document.getElementById("subTabs").addEventListener("click", (e) => {
   if (!btn) return;
   activeTab = btn.dataset.tab;
   document.querySelectorAll("#subTabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === activeTab));
-  if (activePool === "wb") {
-    if (latestWbPayload) renderActiveTab(latestWbPayload);
-  } else if (latestInsights) {
-    renderActiveTab(latestInsights);
-  }
+  if (latestUnified) renderActiveTab(latestUnified);
 });
 
 document.getElementById("btnPrivacyToggle").addEventListener("click", () => {
-  if (activePool === "wb") return;
   hideTitles = !hideTitles;
-  if (latestInsights && activeTab === "flow") renderActiveTab(latestInsights);
+  if (latestUnified && activeTab === "flow") renderActiveTab(latestUnified);
 });
 
 const exportPop = document.getElementById("exportPop");
@@ -4835,13 +4899,9 @@ window.addEventListener("keydown", async (e) => {
 
 if (window.__TAURI__) {
   const rerenderChartsForTheme = () => {
-    if (activePool === "wb") {
-      if (latestWbSummary) renderWbUnified(latestWbSummary);
-      return;
-    }
-    if (!latestInsights) return;
-    renderRatioAndLineChart(latestInsights);
-    renderActiveTab(latestInsights);
+    if (!latestUnified) return;
+    renderRatioAndLineChart(latestUnified);
+    renderActiveTab(latestUnified);
   };
   listen("config-updated", (e) => {
     if (e.payload?.screenshot_hotkey?.trim()) {
@@ -4884,12 +4944,16 @@ if (window.__TAURI__) {
   listen("workbuddy-updated", (e) => {
     if (!e.payload) return;
     latestWbSummary = e.payload;
-    if (activePool === "wb") renderWbUnified(e.payload);
+    if (activePool === "wb" || (activePool === "all" && wbTabEnabled)) {
+      applyUnifiedRender();
+    }
   });
   listen("wb-billing-updated", (e) => {
     if (!e.payload) return;
     latestWbBilling = e.payload;
-    if (activePool === "wb" && latestWbSummary) renderWbUnified(latestWbSummary);
+    if (activePool === "wb" || (activePool === "all" && wbTabEnabled)) {
+      applyUnifiedRender();
+    }
   });
 
   setInterval(() => {
@@ -4946,7 +5010,7 @@ if (window.__TAURI__) {
         applyWindowMaterial(cfgRes.value.window_material);
       }
       glass?.setColorScheme(cfgRes.value.color_scheme || "system");
-      syncWbTabVisibility(Boolean(cfgRes.value.show_workbuddy));
+      syncWbTabVisibility(Boolean(cfgRes.value.show_workbuddy), true);
     }
     if (snapRes.status === "fulfilled" && snapRes.value) {
       latestSnap = snapRes.value;
@@ -4954,13 +5018,11 @@ if (window.__TAURI__) {
     if (priceRes.status === "fulfilled" && priceRes.value) {
       renderPricingModal(priceRes.value);
     }
-    if (activePool === "wb") {
-      if (latestWbSummary) renderWbUnified(latestWbSummary);
-    } else if (insRes.status === "fulfilled" && insRes.value) {
+    if (insRes.status === "fulfilled" && insRes.value) {
       latestInsights = insRes.value;
-      renderKPIs(insRes.value);
-      renderRatioAndLineChart(insRes.value);
-      renderActiveTab(insRes.value);
+    }
+    if (latestInsights || latestWbSummary) {
+      applyUnifiedRender();
     }
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     try {
