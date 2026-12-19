@@ -10,6 +10,7 @@ mod foreground;
 mod local_telemetry;
 mod scheduler;
 mod turn_log;
+mod workbuddy_billing;
 mod workbuddy_telemetry;
 
 use config::{AppConfig, ChannelStates, QuotaCache, QuotaSnapshot};
@@ -123,6 +124,9 @@ struct AppState {
     active_mica_rgb: Mutex<Option<(u8, u8, u8, bool)>>,
     telemetry: Mutex<local_telemetry::LocalTelemetry>,
     workbuddy: Mutex<workbuddy_telemetry::WorkbuddyTelemetry>,
+    wb_billing: Mutex<workbuddy_billing::WbBilling>,
+    wb_login_watching: AtomicBool,
+    last_pricing_try_secs: AtomicU64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3726,27 +3730,34 @@ fn record_telemetry_observations(
         return;
     }
     let now = api_client::now_unix_secs();
+    let plan_sig = if snapshot.plan_badge.trim().is_empty() {
+        cache.agy.plan.clone()
+    } else {
+        snapshot.plan_badge.clone()
+    };
     let updated_badges = state.telemetry.lock().ok().and_then(|mut tel| {
         let mut changed = false;
         if cfg.show_ag_gemini && snapshot.flash_ids.iter().any(|id| id == "ag_gem") {
             if let Some(pct) = cache.agy.gem_cur_raw_pct.or(cache.agy.gem_cur_pct) {
-                if tel.record_quota_observation(
+                if tel.record_quota_observation_with_plan(
                     &state.data_dir,
                     "ag_gem",
                     pct,
                     cache.agy.gem_cur_reset_ts,
                     now,
+                    &plan_sig,
                 ) {
                     changed = true;
                 }
             }
             if let Some(wk_pct) = cache.agy.gem_wk_raw_pct.or(cache.agy.gem_wk_pct) {
-                if tel.record_quota_observation(
+                if tel.record_quota_observation_with_plan(
                     &state.data_dir,
                     "ag_gem_wk",
                     wk_pct,
                     cache.agy.gem_wk_reset_ts,
                     now,
+                    &plan_sig,
                 ) {
                     changed = true;
                 }
@@ -3754,23 +3765,25 @@ fn record_telemetry_observations(
         }
         if cfg.show_ag_cg && snapshot.flash_ids.iter().any(|id| id == "ag_cg") {
             if let Some(pct) = cache.agy.cg_cur_raw_pct.or(cache.agy.cg_cur_pct) {
-                if tel.record_quota_observation(
+                if tel.record_quota_observation_with_plan(
                     &state.data_dir,
                     "ag_cg",
                     pct,
                     cache.agy.cg_cur_reset_ts,
                     now,
+                    &plan_sig,
                 ) {
                     changed = true;
                 }
             }
             if let Some(wk_pct) = cache.agy.cg_wk_raw_pct.or(cache.agy.cg_wk_pct) {
-                if tel.record_quota_observation(
+                if tel.record_quota_observation_with_plan(
                     &state.data_dir,
                     "ag_cg_wk",
                     wk_pct,
                     cache.agy.cg_wk_reset_ts,
                     now,
+                    &plan_sig,
                 ) {
                     changed = true;
                 }
@@ -4090,6 +4103,38 @@ async fn sync_pricing_now(
     Ok(pricing)
 }
 
+async fn try_sync_pricing(app: &AppHandle, state: &Arc<AppState>) -> bool {
+    let need = state
+        .telemetry
+        .lock()
+        .map(|t| t.pricing_needs_sync())
+        .unwrap_or(false);
+    if !need {
+        return false;
+    }
+    let now = api_client::now_unix_secs() as u64;
+    let last = state.last_pricing_try_secs.load(Ordering::SeqCst);
+    if last > 0 && now.saturating_sub(last) < 1800 {
+        return false;
+    }
+    state.last_pricing_try_secs.store(now, Ordering::SeqCst);
+    let client = { state.http_client.lock().await.clone() };
+    match local_telemetry::sync_pricing_from_litellm(&client).await {
+        Ok(pricing) => {
+            let badges = state.telemetry.lock().ok().map(|mut tel| {
+                tel.set_pricing(pricing.clone());
+                tel.build_pool_badges()
+            });
+            if let Some(b) = badges {
+                let _ = app.emit("telemetry-updated", &b);
+            }
+            let _ = app.emit("pricing-updated", &pricing);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 #[tauri::command]
 fn export_telemetry_data(
     state: tauri::State<'_, Arc<AppState>>,
@@ -4227,6 +4272,189 @@ fn get_workbuddy_summary(
         return s;
     }
     workbuddy_telemetry::WorkbuddySummary::default()
+}
+
+fn notify_wb_expiry(app: &AppHandle, state: &Arc<AppState>, billing: &workbuddy_billing::WbBilling) {
+    if !billing.logged_in {
+        return;
+    }
+    let cfg = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+    if !cfg.show_workbuddy || !cfg.bubble_enabled || !cfg.bubble_on_warn {
+        return;
+    }
+    let now = api_client::now_unix_secs();
+    let fresh = workbuddy_billing::take_new_expiry_alerts(&state.data_dir, billing, now);
+    if fresh.is_empty() {
+        return;
+    }
+    let first = &fresh[0];
+    let days = first
+        .expire_at
+        .map(|t| ((t - now) / 86_400.0).ceil().max(0.0) as i64)
+        .unwrap_or(0);
+    let text = if fresh.len() > 1 {
+        format!(
+            "{} 等 {} 个积分批次将在 7 天内到期（最近批次剩余 {:.0} 分）",
+            first.name,
+            fresh.len(),
+            first.remaining
+        )
+    } else if days <= 1 {
+        format!(
+            "{} 积分今天到期，剩余 {:.0} 分，请尽快使用",
+            first.name, first.remaining
+        )
+    } else {
+        format!(
+            "{} 积分将在 {} 天后到期，剩余 {:.0} 分",
+            first.name, days, first.remaining
+        )
+    };
+    let items = fresh
+        .iter()
+        .take(3)
+        .map(|p| bubble::ToastItem {
+            label: p.name.clone(),
+            accent: "#9b7bff".to_string(),
+            pct: format!("{:.1}", p.remaining),
+            delta: p
+                .expire_at
+                .map(|t| format!("{} 天后到期", ((t - now) / 86_400.0).ceil().max(0.0) as i64))
+                .unwrap_or_default(),
+        })
+        .collect();
+    let payload = bubble::ToastPayload {
+        source_label: "WorkBuddy".to_string(),
+        badge_text: "积分到期".to_string(),
+        text,
+        accent: "#9b7bff".to_string(),
+        duration_ms: 10000,
+        anchor: "top".to_string(),
+        pointer_offset: 0.0,
+        items,
+    };
+    enqueue_toast(app, state, payload, false);
+}
+
+#[tauri::command]
+fn get_wb_billing(state: tauri::State<'_, Arc<AppState>>) -> workbuddy_billing::WbBilling {
+    state
+        .wb_billing
+        .lock()
+        .map(|b| b.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn refresh_wb_billing(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<workbuddy_billing::WbBilling, String> {
+    let client = { state.http_client.lock().await.clone() };
+    let data_dir = state.data_dir.clone();
+    match workbuddy_billing::fetch_billing(&client, &data_dir).await {
+        Ok(b) => {
+            if let Ok(mut g) = state.wb_billing.lock() {
+                *g = b.clone();
+            }
+            let _ = app.emit("wb-billing-updated", &b);
+            notify_wb_expiry(&app, &state, &b);
+            Ok(b)
+        }
+        Err(e) => {
+            let prev = state
+                .wb_billing
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let next = workbuddy_billing::save_error_billing(&data_dir, &prev, &e);
+            if let Ok(mut g) = state.wb_billing.lock() {
+                *g = next.clone();
+            }
+            let _ = app.emit("wb-billing-updated", &next);
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Result<String, String> {
+    let wait_msg = "请在新打开的 WorkBuddy 登录窗口完成登录，成功后会自动同步积分余额与到期批次".to_string();
+    if state
+        .wb_login_watching
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(wait_msg);
+    }
+    let (mut child, port) = match workbuddy_billing::open_login_window(&state.data_dir) {
+        Ok(v) => v,
+        Err(e) => {
+            state.wb_login_watching.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+    };
+    let _ = app.emit("wb-login-status", "waiting");
+    let app_bg = app.clone();
+    let state_bg = Arc::clone(&*state);
+    tauri::async_runtime::spawn(async move {
+        let _guard = RefreshGuard(&state_bg.wb_login_watching);
+        let data_dir = state_bg.data_dir.clone();
+        let mut consecutive: u8 = 0;
+        for _ in 0..600 {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = app_bg.emit("wb-login-status", "done");
+                return;
+            }
+            if workbuddy_billing::probe_login(port).await {
+                consecutive += 1;
+                if consecutive >= 2 {
+                    let _ = app_bg.emit("wb-login-status", "calibrating");
+                    if let Ok(cookies) = workbuddy_billing::capture_cookies(port).await {
+                        let _ = workbuddy_billing::save_captured_cookies(&data_dir, &cookies);
+                    }
+                    cdp::close_browser_on_port(port).await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    })
+                    .await;
+                    let client = { state_bg.http_client.lock().await.clone() };
+                    match workbuddy_billing::fetch_billing(&client, &data_dir).await {
+                        Ok(b) => {
+                            if let Ok(mut g) = state_bg.wb_billing.lock() {
+                                *g = b.clone();
+                            }
+                            let _ = app_bg.emit("wb-billing-updated", &b);
+                            notify_wb_expiry(&app_bg, &state_bg, &b);
+                            let _ = app_bg.emit("wb-login-status", "done");
+                        }
+                        Err(e) => {
+                            let prev = state_bg
+                                .wb_billing
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            let next =
+                                workbuddy_billing::save_error_billing(&data_dir, &prev, &e);
+                            if let Ok(mut g) = state_bg.wb_billing.lock() {
+                                *g = next.clone();
+                            }
+                            let _ = app_bg.emit("wb-billing-updated", &next);
+                            let _ = app_bg.emit("wb-login-status", "error");
+                        }
+                    }
+                    return;
+                }
+            } else {
+                consecutive = 0;
+            }
+            tokio::time::sleep(Duration::from_millis(1400)).await;
+        }
+        let _ = app_bg.emit("wb-login-status", "done");
+    });
+    Ok(wait_msg)
 }
 
 #[tauri::command]
@@ -5255,6 +5483,7 @@ fn main() {
     let mut telemetry = local_telemetry::LocalTelemetry::new(&data_dir);
     let _ = telemetry.scan_incremental();
     let wb_telemetry = workbuddy_telemetry::WorkbuddyTelemetry::new(&data_dir);
+    let wb_billing_cache = workbuddy_billing::load_cached_billing(&data_dir);
 
     let has_cached = (cfg.show_gemini && (cache.current_pct.is_some() || cache.weekly_pct.is_some()))
         || (cfg.show_ag_gemini && (cache.agy.gem_cur_pct.is_some() || cache.agy.gem_wk_pct.is_some()))
@@ -5313,6 +5542,9 @@ fn main() {
         active_mica_rgb: Mutex::new(None),
         telemetry: Mutex::new(telemetry),
         workbuddy: Mutex::new(wb_telemetry),
+        wb_billing: Mutex::new(wb_billing_cache),
+        wb_login_watching: AtomicBool::new(false),
+        last_pricing_try_secs: AtomicU64::new(0),
     });
 
     let state_for_setup = Arc::clone(&state);
@@ -5726,32 +5958,65 @@ fn main() {
                 }
             });
 
-            // 3c. 启动每日一次静默 LiteLLM 费率同步
+            // 3c. LiteLLM 费率：启动静默同步 + 运行期每 10 分钟检查 24h 续期（失败 30 分钟退避）
             let app_price = app.handle().clone();
             let state_price = Arc::clone(&state_for_setup);
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                let need_sync = state_price
-                    .telemetry
-                    .lock()
-                    .map(|tel| tel.pricing_needs_sync())
-                    .unwrap_or(false);
-                if !need_sync {
-                    return;
-                }
-                let client = {
-                    let guard = state_price.http_client.lock().await;
-                    guard.clone()
-                };
-                if let Ok(pricing) = local_telemetry::sync_pricing_from_litellm(&client).await {
-                    let badges = state_price.telemetry.lock().ok().map(|mut tel| {
-                        tel.set_pricing(pricing.clone());
-                        tel.build_pool_badges()
-                    });
-                    if let Some(b) = badges {
-                        let _ = app_price.emit("telemetry-updated", &b);
+                let _ = try_sync_pricing(&app_price, &state_price).await;
+                loop {
+                    tokio::time::sleep(Duration::from_secs(600)).await;
+                    let need = state_price
+                        .telemetry
+                        .lock()
+                        .map(|t| t.pricing_needs_sync())
+                        .unwrap_or(false);
+                    if need {
+                        let _ = try_sync_pricing(&app_price, &state_price).await;
                     }
-                    let _ = app_price.emit("pricing-updated", &pricing);
+                }
+            });
+
+            // 3d. WorkBuddy 云端账单：启动同步一次 + 运行期每 30 分钟刷新（仅已登录会话）
+            let app_wbb = app.handle().clone();
+            let state_wbb = Arc::clone(&state_for_setup);
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                loop {
+                    let enabled = state_wbb
+                        .config
+                        .lock()
+                        .map(|c| c.show_workbuddy)
+                        .unwrap_or(false);
+                    if enabled && workbuddy_billing::has_saved_session(&state_wbb.data_dir) {
+                        let client = { state_wbb.http_client.lock().await.clone() };
+                        match workbuddy_billing::fetch_billing(&client, &state_wbb.data_dir).await {
+                            Ok(b) => {
+                                if let Ok(mut g) = state_wbb.wb_billing.lock() {
+                                    *g = b.clone();
+                                }
+                                let _ = app_wbb.emit("wb-billing-updated", &b);
+                                notify_wb_expiry(&app_wbb, &state_wbb, &b);
+                            }
+                            Err(e) => {
+                                let prev = state_wbb
+                                    .wb_billing
+                                    .lock()
+                                    .map(|g| g.clone())
+                                    .unwrap_or_default();
+                                let next = workbuddy_billing::save_error_billing(
+                                    &state_wbb.data_dir,
+                                    &prev,
+                                    &e,
+                                );
+                                if let Ok(mut g) = state_wbb.wb_billing.lock() {
+                                    *g = next.clone();
+                                }
+                                let _ = app_wbb.emit("wb-billing-updated", &next);
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(1800)).await;
                 }
             });
 
@@ -6155,6 +6420,9 @@ fn main() {
             get_quota_snapshot,
             get_refresh_sched_status,
             get_workbuddy_summary,
+            get_wb_billing,
+            refresh_wb_billing,
+            open_wb_login,
             get_local_telemetry,
             get_telemetry_badges,
             get_live_work_summary,

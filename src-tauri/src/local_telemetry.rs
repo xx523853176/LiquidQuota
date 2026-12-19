@@ -99,6 +99,25 @@ pub struct PoolCapSample {
     pub delta_pct: f64,
     pub delta_usd: f64,
     pub delta_weighted: f64,
+    /// 该样本采集时所处套餐（如 PRO / ULTRA）；旧数据为空
+    pub plan: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PlanChangePoint {
+    pub ts: f64,
+    pub plan: String,
+}
+
+/// 每个额度池的套餐纪元：套餐变化时开启新纪元，旧纪元校准不再混入当前容量预估。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PoolPlanEpoch {
+    pub plan: String,
+    pub epoch: u32,
+    pub since_ts: f64,
+    pub history: Vec<PlanChangePoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -108,6 +127,7 @@ pub struct TelemetryCalib {
     pub weekly_models: HashMap<String, ModelCalibEntry>,
     pub pool_anchors: HashMap<String, PoolObsAnchor>,
     pub recent_samples: HashMap<String, Vec<PoolCapSample>>,
+    pub pool_plans: HashMap<String, PoolPlanEpoch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -135,6 +155,8 @@ pub struct DailyPoolCap {
     pub sum_usd: f64,
     pub sum_pct: f64,
     pub samples: u32,
+    /// 当日样本对应套餐（同一天跨套餐切换时会拆成两条，避免容量口径混算）
+    pub plan: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -371,6 +393,7 @@ pub struct DailyCapPoint {
     pub date_ymd: String,
     pub est_capacity_tokens: Option<f64>,
     pub samples: u32,
+    pub plan: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -382,6 +405,11 @@ pub struct PoolCapacitySummary {
     pub baseline_model: Option<String>,
     pub total_samples: u32,
     pub daily_series: Vec<DailyCapPoint>,
+    /// 当前套餐标识（如 PRO / ULTRA）与纪元信息
+    pub plan: String,
+    pub plan_epoch: u32,
+    pub plan_since_ts: Option<f64>,
+    pub plan_history: Vec<PlanChangePoint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2007,6 +2035,7 @@ impl LocalTelemetry {
         delta
     }
 
+    #[cfg(test)]
     pub fn record_quota_observation(
         &mut self,
         data_dir: &Path,
@@ -2015,6 +2044,20 @@ impl LocalTelemetry {
         reset_ts: Option<f64>,
         now_ts: f64,
     ) -> bool {
+        self.record_quota_observation_with_plan(
+            data_dir, obs_pool, new_pct, reset_ts, now_ts, "",
+        )
+    }
+
+    pub fn record_quota_observation_with_plan(
+        &mut self,
+        data_dir: &Path,
+        obs_pool: &str,
+        new_pct: f64,
+        reset_ts: Option<f64>,
+        now_ts: f64,
+        plan: &str,
+    ) -> bool {
         if !new_pct.is_finite() || !now_ts.is_finite() {
             return false;
         }
@@ -2022,6 +2065,69 @@ impl LocalTelemetry {
         let save_calib = |calib: &TelemetryCalib| {
             let _ = atomic_write_json(&data_dir.join("telemetry_calib.json"), calib);
         };
+
+        let base_pool = obs_pool.strip_suffix("_wk").unwrap_or(obs_pool);
+        let norm_plan = plan.trim().to_ascii_uppercase();
+        if !norm_plan.is_empty() {
+            let existing = self
+                .calib
+                .pool_plans
+                .get(base_pool)
+                .cloned()
+                .unwrap_or_default();
+            if existing.plan.is_empty() {
+                self.calib.pool_plans.insert(
+                    base_pool.to_string(),
+                    PoolPlanEpoch {
+                        plan: norm_plan,
+                        epoch: existing.epoch.max(1),
+                        since_ts: if existing.since_ts > 0.0 {
+                            existing.since_ts
+                        } else {
+                            now_ts
+                        },
+                        history: existing.history,
+                    },
+                );
+            } else if !existing.plan.eq_ignore_ascii_case(&norm_plan) {
+                let epoch = existing.epoch.saturating_add(1).max(2);
+                let mut history = existing.history.clone();
+                history.push(PlanChangePoint {
+                    ts: now_ts,
+                    plan: norm_plan.clone(),
+                });
+                if history.len() > 24 {
+                    let cut = history.len() - 24;
+                    history.drain(0..cut);
+                }
+                self.calib.pool_plans.insert(
+                    base_pool.to_string(),
+                    PoolPlanEpoch {
+                        plan: norm_plan,
+                        epoch,
+                        since_ts: now_ts,
+                        history,
+                    },
+                );
+                // 新套餐纪元：旧套餐下的锚点、容量样本与模型倍率校准不再混用
+                for key in [base_pool.to_string(), format!("{base_pool}_wk")] {
+                    self.calib.pool_anchors.remove(&key);
+                    self.calib.recent_samples.remove(&key);
+                }
+                self.calib
+                    .models
+                    .retain(|mid, _| classify_model_pool(mid) != base_pool);
+                self.calib
+                    .weekly_models
+                    .retain(|mid, _| classify_model_pool(mid) != base_pool);
+            }
+        }
+        let active_plan = self
+            .calib
+            .pool_plans
+            .get(base_pool)
+            .map(|e| e.plan.clone())
+            .unwrap_or_default();
 
         let Some(prev) = self.calib.pool_anchors.get(obs_pool).cloned() else {
             self.calib.pool_anchors.insert(
@@ -2258,6 +2364,7 @@ impl LocalTelemetry {
             delta_pct,
             delta_usd: sum_usd,
             delta_weighted: total_weighted,
+            plan: active_plan.clone(),
         });
         if q.len() > MAX_RECENT_POOL_SAMPLES {
             let excess = q.len() - MAX_RECENT_POOL_SAMPLES;
@@ -2268,7 +2375,7 @@ impl LocalTelemetry {
             .history
             .daily_pool_caps
             .iter_mut()
-            .find(|c| c.date_ymd == date_ymd && c.pool == obs_pool)
+            .find(|c| c.date_ymd == date_ymd && c.pool == obs_pool && c.plan == active_plan)
         {
             cap.sum_weighted += total_weighted;
             cap.sum_usd += sum_usd;
@@ -2282,6 +2389,7 @@ impl LocalTelemetry {
                 sum_usd,
                 sum_pct: delta_pct,
                 samples: 1,
+                plan: active_plan,
             });
         }
 
@@ -3707,6 +3815,12 @@ impl LocalTelemetry {
         };
         let mut pool_caps = HashMap::with_capacity(2);
         for pool in ["ag_gem", "ag_cg"] {
+            let plan_state = self
+                .calib
+                .pool_plans
+                .get(pool)
+                .cloned()
+                .unwrap_or_default();
             let base = Self::pool_base_info_in(calib_map, pool, is_weekly);
             let mut total_samples = 0u32;
             let mut total_sum_pct = 0.0_f64;
@@ -3748,6 +3862,16 @@ impl LocalTelemetry {
                                 s.delta_pct > 0.0 && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
                             })
                             .filter(|s| s.ts >= cutoff_14d)
+                            .filter(|s| {
+                                plan_state.plan.is_empty()
+                                    || s.plan.is_empty()
+                                    || s.plan.eq_ignore_ascii_case(&plan_state.plan)
+                            })
+                            .filter(|s| {
+                                plan_state.epoch < 2
+                                    || plan_state.since_ts <= 0.0
+                                    || s.ts >= plan_state.since_ts - 1.0
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
@@ -3899,13 +4023,14 @@ impl LocalTelemetry {
                 let mut daily_map: BTreeMap<String, &DailyPoolCap> = BTreeMap::new();
                 for cap in &self.history.daily_pool_caps {
                     if cap.pool == cap_pool_key {
-                        daily_map.insert(cap.date_ymd.clone(), cap);
+                        daily_map.insert(format!("{}|{}", cap.date_ymd, cap.plan), cap);
                     }
                 }
                 let days: Vec<(String, &DailyPoolCap)> = daily_map.into_iter().collect();
                 let mut pts = Vec::with_capacity(days.len());
                 for i in 0..days.len() {
-                    let (ref date_ymd, cap) = days[i];
+                    let cap = days[i].1;
+                    let date_ymd = &cap.date_ymd;
                     if cap.samples == 0 || cap.sum_pct <= 0.0 || cap.sum_weighted <= 0.0 {
                         continue;
                     }
@@ -3931,6 +4056,7 @@ impl LocalTelemetry {
                                 _ => true,
                             };
                             if within_3d
+                                && prev_cap.plan == cap.plan
                                 && prev_cap.samples > 0
                                 && prev_cap.sum_pct > 0.0
                                 && prev_cap.sum_weighted > 0.0
@@ -3954,9 +4080,31 @@ impl LocalTelemetry {
                         date_ymd: date_ymd.clone(),
                         est_capacity_tokens: Some(est),
                         samples: used_samples,
+                        plan: cap.plan.clone(),
                     });
                 }
-                pts
+                // 同一天跨套餐切换时只保留一个点：优先当前套餐，其次较晚纪元
+                let current_plan = plan_state.plan.clone();
+                let mut by_date: BTreeMap<String, DailyCapPoint> = BTreeMap::new();
+                for p in pts {
+                    let keep_new = match by_date.get(&p.date_ymd) {
+                        None => true,
+                        Some(existing) => {
+                            if !current_plan.is_empty()
+                                && existing.plan.eq_ignore_ascii_case(&current_plan)
+                                && !p.plan.eq_ignore_ascii_case(&current_plan)
+                            {
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    };
+                    if keep_new {
+                        by_date.insert(p.date_ymd.clone(), p);
+                    }
+                }
+                by_date.into_values().collect()
             } else {
                 Vec::new()
             };
@@ -3978,6 +4126,14 @@ impl LocalTelemetry {
                     baseline_model,
                     total_samples,
                     daily_series,
+                    plan: plan_state.plan.clone(),
+                    plan_epoch: plan_state.epoch,
+                    plan_since_ts: if plan_state.since_ts > 0.0 {
+                        Some(plan_state.since_ts)
+                    } else {
+                        None
+                    },
+                    plan_history: plan_state.history.clone(),
                 },
             );
         }
@@ -5721,6 +5877,7 @@ mod tests {
                 delta_pct: 0.5,
                 delta_usd: 2.5,
                 delta_weighted: 800_000.0,
+                plan: String::new(),
             }],
         );
         let fallback_cap = &tel_cap.build_pool_caps_map(true)["ag_cg"];
@@ -5733,20 +5890,20 @@ mod tests {
         tel_cap.calib.recent_samples.insert(
             "ag_cg_wk".to_string(),
             vec![
-                PoolCapSample { ts: now - 700.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.04, delta_weighted: 13_333.0 },
-                PoolCapSample { ts: now - 600.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0 },
-                PoolCapSample { ts: now - 500.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0 },
-                PoolCapSample { ts: now - 400.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0 },
-                PoolCapSample { ts: now - 300.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0 },
-                PoolCapSample { ts: now - 200.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0 },
-                PoolCapSample { ts: now - 100.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.90, delta_weighted: 300_000.0 },
+                PoolCapSample { ts: now - 700.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.04, delta_weighted: 13_333.0, plan: String::new() },
+                PoolCapSample { ts: now - 600.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0, plan: String::new() },
+                PoolCapSample { ts: now - 500.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0, plan: String::new() },
+                PoolCapSample { ts: now - 400.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0, plan: String::new() },
+                PoolCapSample { ts: now - 300.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0, plan: String::new() },
+                PoolCapSample { ts: now - 200.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.20, delta_weighted: 66_667.0, plan: String::new() },
+                PoolCapSample { ts: now - 100.0, date_ymd: today.clone(), delta_pct: 1.0, delta_usd: 0.90, delta_weighted: 300_000.0, plan: String::new() },
             ],
         );
         // 历史有效天保留：2 天历史 + 今天 1 条稀疏 (samples=1, sum_pct=0.2 < 0.3) -> 历史 2 天必须完整保留
         tel_cap.history.daily_pool_caps = vec![
-            DailyPoolCap { date_ymd: d1.clone(), pool: "ag_cg_wk".to_string(), sum_weighted: 20_000.0, sum_usd: 0.06, sum_pct: 0.3, samples: 1 },
-            DailyPoolCap { date_ymd: d2.clone(), pool: "ag_cg_wk".to_string(), sum_weighted: 40_000.0, sum_usd: 0.12, sum_pct: 0.6, samples: 2 },
-            DailyPoolCap { date_ymd: today.clone(), pool: "ag_cg_wk".to_string(), sum_weighted: 15_000.0, sum_usd: 0.05, sum_pct: 0.2, samples: 1 },
+            DailyPoolCap { date_ymd: d1.clone(), pool: "ag_cg_wk".to_string(), sum_weighted: 20_000.0, sum_usd: 0.06, sum_pct: 0.3, samples: 1, plan: String::new() },
+            DailyPoolCap { date_ymd: d2.clone(), pool: "ag_cg_wk".to_string(), sum_weighted: 40_000.0, sum_usd: 0.12, sum_pct: 0.6, samples: 2, plan: String::new() },
+            DailyPoolCap { date_ymd: today.clone(), pool: "ag_cg_wk".to_string(), sum_weighted: 15_000.0, sum_usd: 0.05, sum_pct: 0.2, samples: 1, plan: String::new() },
         ];
         let trimmed_cap = &tel_cap.build_pool_caps_map(true)["ag_cg"];
         assert!((trimmed_cap.est_capacity_usd.unwrap() - 20.0).abs() < 1e-6);
@@ -5813,6 +5970,88 @@ mod tests {
         );
         let usd_ready_cap = &tel_usd_ready.build_pool_caps_map(true)["ag_gem"];
         assert!((usd_ready_cap.est_capacity_usd.unwrap() - 15.0).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn test_plan_epoch_change_resets_calibration_and_tags_series() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_plan_epoch_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let data_dir = tmp_root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+        let now = now_unix_secs();
+        let reset = now + 10_000.0;
+
+        let push_pro_ev = |tel: &mut LocalTelemetry, ts: f64| {
+            tel.events.push(TokenEvent {
+                ts,
+                model: "gemini-2.5-pro".to_string(),
+                pool: "ag_gem".to_string(),
+                input_tokens: 50_000,
+                cache_read_tokens: 0,
+                output_tokens: 0,
+                session_id: "s-plan".to_string(),
+                is_cache_drop: false,
+            });
+        };
+        assert!(!tel.record_quota_observation_with_plan(
+            &data_dir, "ag_gem", 10.0, Some(reset), now - 500.0, "Pro"
+        ));
+        push_pro_ev(&mut tel, now - 495.0);
+        assert!(!tel.record_quota_observation_with_plan(
+            &data_dir, "ag_gem", 11.0, Some(reset), now - 490.0, "PRO"
+        ));
+        push_pro_ev(&mut tel, now - 450.0);
+        assert!(tel.record_quota_observation_with_plan(
+            &data_dir, "ag_gem", 12.0, Some(reset), now - 400.0, "Pro"
+        ));
+        let pro_epoch = tel.calib.pool_plans.get("ag_gem").cloned().unwrap();
+        assert_eq!(pro_epoch.plan, "PRO");
+        assert_eq!(pro_epoch.epoch, 1);
+        assert!(!tel.calib.recent_samples.get("ag_gem").unwrap().is_empty());
+        assert!(tel.calib.pool_anchors.contains_key("ag_gem"));
+
+        // 切到 Ultra：开启新纪元并清空旧套餐校准，避免 Pro 的容量口径污染 Ultra
+        assert!(!tel.record_quota_observation_with_plan(
+            &data_dir, "ag_gem", 5.0, Some(reset), now - 300.0, "Ultra"
+        ));
+        let ultra_epoch = tel.calib.pool_plans.get("ag_gem").cloned().unwrap();
+        assert_eq!(ultra_epoch.plan, "ULTRA");
+        assert_eq!(ultra_epoch.epoch, 2);
+        assert!(ultra_epoch.history.len() == 1);
+        assert!(tel.calib.recent_samples.get("ag_gem").is_none());
+        assert!(!tel.calib.models.keys().any(|m| classify_model_pool(m) == "ag_gem"));
+        assert!(tel.calib.pool_anchors.get("ag_gem").unwrap().cold_anchor);
+        push_pro_ev(&mut tel, now - 250.0);
+        // 新纪元首跳为整数跳变，按冷启动过滤仅推进锚点
+        assert!(!tel.record_quota_observation_with_plan(
+            &data_dir, "ag_gem", 6.0, Some(reset), now - 200.0, "Ultra"
+        ));
+        push_pro_ev(&mut tel, now - 150.0);
+        assert!(tel.record_quota_observation_with_plan(
+            &data_dir, "ag_gem", 7.0, Some(reset), now - 100.0, "Ultra"
+        ));
+        push_pro_ev(&mut tel, now - 75.0);
+        assert!(tel.record_quota_observation_with_plan(
+            &data_dir, "ag_gem", 9.0, Some(reset), now - 50.0, "Ultra"
+        ));
+        push_pro_ev(&mut tel, now - 30.0);
+        assert!(tel.record_quota_observation_with_plan(
+            &data_dir, "ag_gem", 11.0, Some(reset), now - 10.0, "Ultra"
+        ));
+
+        let caps = tel.build_pool_caps_map(false);
+        let cap = caps.get("ag_gem").unwrap();
+        assert_eq!(cap.plan, "ULTRA");
+        assert_eq!(cap.plan_epoch, 2);
+        assert_eq!(cap.plan_history.len(), 1);
+        let last = cap.daily_series.last().unwrap();
+        assert_eq!(last.plan, "ULTRA");
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

@@ -762,7 +762,7 @@ impl Drop for ChildGuard {
     }
 }
 
-fn free_local_port() -> Result<u16, String> {
+pub(crate) fn free_local_port() -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("分配本地调试端口失败: {e}"))?;
     let port = listener
@@ -844,7 +844,7 @@ async fn fetch_page_targets(port: u16) -> Option<Vec<(String, String)>> {
     Some(pages)
 }
 
-async fn find_page_ws_on_port(port: u16, prefer_hosts: &[&str]) -> Result<String, String> {
+pub(crate) async fn find_page_ws_on_port(port: u16, prefer_hosts: &[&str]) -> Result<String, String> {
     let pages = fetch_page_targets(port)
         .await
         .ok_or_else(|| format!("无法连接浏览器调试端口 {port}"))?;
@@ -1645,7 +1645,7 @@ fn fingerprint_api_response(
     Some((hit.score, fp))
 }
 
-async fn get_cookies_map(cdp: &mut MiniCdpClient, urls: &[&str]) -> Map<String, Value> {
+pub(crate) async fn get_cookies_map(cdp: &mut MiniCdpClient, urls: &[&str]) -> Map<String, Value> {
     let mut map = Map::new();
     if let Ok(res) = cdp
         .call(

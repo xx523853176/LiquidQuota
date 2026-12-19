@@ -1784,6 +1784,7 @@ let latestPricing = null;
 let latestWorkSummary = null;
 let latestWbSummary = null;
 let latestWbPayload = null;
+let latestWbBilling = null;
 let wbTabEnabled = false;
 const expandedModels = new Set();
 const expandedWbModels = new Set();
@@ -3250,9 +3251,14 @@ function renderCapacityTab(d) {
       ? `${tok}<span class="cap-slot-usd">≈ $${Number(c.est_capacity_usd).toFixed(2)}</span>`
       : tok;
   };
+  const capPlanLabel = (c) => {
+    if (!c || !c.plan) return "";
+    const epochTxt = Number(c.plan_epoch || 0) > 1 ? ` · 纪元 ${c.plan_epoch}` : "";
+    return `套餐 ${esc(c.plan)}${epochTxt}`;
+  };
   const capSubStr = (c) => isCapQualified(c)
-    ? `池内基准 ${esc(c.baseline_model || "—")} · ${c.total_samples || 0} 次校准`
-    : `随日常使用自动校准（当前 ${c.total_samples || 0} 次）`;
+    ? `${capPlanLabel(c) ? capPlanLabel(c) + " · " : ""}池内基准 ${esc(c.baseline_model || "—")} · ${c.total_samples || 0} 次校准`
+    : `${capPlanLabel(c) ? capPlanLabel(c) + " · " : ""}随日常使用自动校准（当前 ${c.total_samples || 0} 次）`;
 
   const cutoffDateStr = (() => {
     if (capSpanDays <= 0) return "";
@@ -3300,7 +3306,7 @@ function renderCapacityTab(d) {
       (sd.capObj.daily_series || []).forEach((p) => {
         if ((!cutoffDateStr || p.date_ymd >= cutoffDateStr) && p.est_capacity_tokens) {
           allDatesSet.add(p.date_ymd);
-          m.set(p.date_ymd, Number(p.est_capacity_tokens));
+          m.set(p.date_ymd, { v: Number(p.est_capacity_tokens), plan: p.plan || "" });
         }
       });
     }
@@ -3392,7 +3398,7 @@ function renderCapacityTab(d) {
   seriesDefs.forEach((sd) => {
     const info = seriesMaps.get(sd.key);
     if (isSeriesVisible(sd.key) && info?.qualified) {
-      info.map.forEach((v) => allVals.push(v));
+      info.map.forEach((e) => allVals.push(e.v));
     }
   });
   const maxCap = Math.max(1, ...allVals) * 1.18;
@@ -3416,6 +3422,7 @@ function renderCapacityTab(d) {
     }
   });
 
+  const planBoundaries = new Map();
   const drawSeries = (sd, valMap) => {
     const validPts = [];
     const contiguousRuns = [];
@@ -3424,13 +3431,19 @@ function renderCapacityTab(d) {
     let prevValid = null;
 
     dates.forEach((dt, i) => {
-      const v = valMap.get(dt);
+      const entry = valMap.get(dt);
+      const v = entry ? entry.v : undefined;
       const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
       if (v !== undefined && v !== null) {
         const y = padT + plotH - (v / maxCap) * plotH;
-        const pt = { x, y, i, v, dt };
+        const plan = entry.plan || "";
+        const pt = { x, y, i, v, dt, plan };
         validPts.push(pt);
-        if (prevValid && prevValid.i === i - 1) {
+        const planChanged = Boolean(prevValid && prevValid.i === i - 1 && plan && prevValid.plan && plan !== prevValid.plan);
+        if (planChanged) {
+          planBoundaries.set(`${i}|${plan}`, { i, from: prevValid.plan, to: plan });
+        }
+        if (prevValid && prevValid.i === i - 1 && !planChanged) {
           curRun.push(pt);
         } else {
           if (curRun.length > 0) contiguousRuns.push(curRun);
@@ -3477,6 +3490,14 @@ function renderCapacityTab(d) {
     if (isSeriesVisible(sd.key) && info?.qualified) {
       drawSeries(sd, info.map);
     }
+  });
+
+  planBoundaries.forEach((b) => {
+    const x = dates.length === 1
+      ? padL + plotW / 2
+      : padL + (plotW * (b.i - 0.5)) / (dates.length - 1);
+    svgHtml += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="3 3" opacity="0.55"/>`;
+    svgHtml += `<text x="${(x + 3).toFixed(1)}" y="${(padT + 9).toFixed(1)}" class="chart-x-txt" style="font-weight:600;">${esc(b.to)}</text>`;
   });
 
   const dateXs = dates.map((dt, i) => {
@@ -3530,14 +3551,16 @@ function renderCapacityTab(d) {
         ttRows += `<div class="tt-row"><span>${sd.symbol} ${sd.label}</span><b style="color:var(--text-muted)">采集中 (${sd.capObj.total_samples || 0} 次)</b></div>`;
         return;
       }
-      const val = info.map.get(best.dt);
+      const entry = info.map.get(best.dt);
+      const val = entry ? entry.v : undefined;
       if (val !== undefined) {
         if (dotEl) {
           dotEl.setAttribute("cx", best.x.toFixed(1));
           dotEl.setAttribute("cy", (padT + plotH - (val / maxCap) * plotH).toFixed(1));
           dotEl.style.display = "";
         }
-        ttRows += `<div class="tt-row"><span>${sd.symbol} ${sd.label}</span><b>≈ ${fmtTok(val)}</b></div>`;
+        const planTxt = entry.plan ? ` <span style="color:var(--text-muted);font-weight:500;">${esc(entry.plan)}</span>` : "";
+        ttRows += `<div class="tt-row"><span>${sd.symbol} ${sd.label}</span><b>≈ ${fmtTok(val)}${planTxt}</b></div>`;
       } else {
         if (dotEl) dotEl.style.display = "none";
         ttRows += `<div class="tt-row"><span>${sd.symbol} ${sd.label}</span><b style="color:var(--text-muted)">无样本</b></div>`;
@@ -3919,6 +3942,62 @@ function renderWbModelsTab(s, payload) {
   });
 }
 
+function wbBillingDate(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function wbBillingDaysLeft(ts) {
+  if (!ts) return "";
+  const days = Math.ceil((ts * 1000 - Date.now()) / 86400000);
+  if (days < 0) return "已过期";
+  if (days === 0) return "今天到期";
+  return `还剩 ${days} 天`;
+}
+
+function wbBillingSlotHtml() {
+  const b = latestWbBilling;
+  if (b && b.logged_in) {
+    const soon = Array.isArray(b.expiring_soon) && b.expiring_soon.length > 0;
+    const sub = [];
+    if (b.plan_name) sub.push(b.plan_name);
+    if (b.nearest_expire_at) sub.push(`${wbBillingDate(b.nearest_expire_at)} 到期（${wbBillingDaysLeft(b.nearest_expire_at)}）`);
+    return `
+      <div class="cap-slot">
+        <div class="cap-slot-top"><span class="cap-slot-lbl">积分余额 / 到期</span><span class="cap-slot-val"${soon ? ' style="color:#e5a34b;"' : ""}>${Number(b.remaining || 0).toFixed(1)} 积分</span></div>
+        <div class="cap-slot-sub">${esc(sub.join(" · ") || "暂无到期批次")}${soon ? " · 7 天内到期" : ""}</div>
+      </div>`;
+  }
+  return `
+      <div class="cap-slot">
+        <div class="cap-slot-top"><span class="cap-slot-lbl">积分余额 / 到期</span><span class="cap-slot-val">${b && b.error ? "登录已失效" : "待登录同步"}</span></div>
+        <div class="cap-slot-sub">在设置 → 账号与同步中登录 WorkBuddy 账号</div>
+      </div>`;
+}
+
+function wbBillingBatchesHtml() {
+  const b = latestWbBilling;
+  if (!b || !b.logged_in || !Array.isArray(b.packages) || !b.packages.length) return "";
+  const rows = b.packages.map((p) => {
+    const rem = Number(p.remaining || 0);
+    const total = Number(p.total || 0);
+    const soon = p.expire_at && p.expire_at * 1000 - Date.now() <= 7 * 86400000 && p.expire_at * 1000 > Date.now() - 300000;
+    const exp = p.expire_at ? `${wbBillingDate(p.expire_at)} 到期 · ${wbBillingDaysLeft(p.expire_at)}` : "长期有效";
+    const tag = p.source === "paid" ? "付费" : p.source === "free" ? "免费/赠送" : "套餐";
+    return `<div class="wb-batch-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;font-size:11px;color:var(--text-2);">
+      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name || "积分包")} <span style="color:var(--text-3);">· ${tag}</span>${p.auto_renew ? ' <span style="color:var(--c-gem);">自动续</span>' : ""}</span>
+      <span style="white-space:nowrap;${soon ? "color:#e5a34b;" : ""}">${rem.toFixed(1)} / ${total.toFixed(1)} · ${esc(exp)}</span>
+    </div>`;
+  }).join("");
+  return `<div class="wb-batch-card" style="margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--bg-soft,rgba(127,127,127,.08));">
+    <div style="font-size:11px;font-weight:600;color:var(--text-2);margin-bottom:2px;">积分批次与到期（余额 ${Number(b.remaining || 0).toFixed(1)} / 总额 ${Number(b.total || 0).toFixed(1)}）</div>
+    ${rows}
+  </div>`;
+}
+
 function renderWbCreditTab(s, payload) {
   stopFlowFiberAnim();
   const body = document.getElementById("bottomBody");
@@ -3928,6 +4007,7 @@ function renderWbCreditTab(s, payload) {
   const priced = models.filter((m) => m.usd_per_credit !== null && m.usd_per_credit !== undefined && Number(m.usd_per_credit) > 0);
   const topPriced = priced.length ? priced.slice().sort((a, b) => Number(b.credits || 0) - Number(a.credits || 0))[0] : null;
   const available = Boolean(summary.available);
+  const billing = latestWbBilling;
   body.innerHTML = `
     <div class="cap-wrap">
       <div class="cap-top-row">
@@ -3938,10 +4018,7 @@ function renderWbCreditTab(s, payload) {
               <div class="cap-slot-top"><span class="cap-slot-lbl">本机累计消耗</span><span class="cap-slot-val">${fmtWbCredits(summary.total_credits)} 积分</span></div>
               <div class="cap-slot-sub">${Number(summary.total_requests || 0)} 次请求</div>
             </div>
-            <div class="cap-slot">
-              <div class="cap-slot-top"><span class="cap-slot-lbl">积分余额 / 到期</span><span class="cap-slot-val">待联网同步</span></div>
-              <div class="cap-slot-sub">接入账号账单后显示各批次与到期时间</div>
-            </div>
+            ${wbBillingSlotHtml()}
           </div>
         </div>
         <div class="cap-mini">
@@ -3958,6 +4035,7 @@ function renderWbCreditTab(s, payload) {
           </div>
         </div>
       </div>
+      ${wbBillingBatchesHtml()}
       <div class="cap-chart-card">
         <div class="cap-chart-hdr">
           <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">按天积分消耗（按模型堆叠）</span>
@@ -3975,7 +4053,7 @@ function renderWbCreditTab(s, payload) {
       </div>
       <div class="health-strip">
         <span class="h-badge ok">本机已记录 ${Number(summary.total_requests || 0)} 次请求</span>
-        <span style="color:var(--text-3);">${available ? "余额与到期批次待接入云端账单后显示；当前走势仅统计本机消耗流水" : "尚未读取到 WorkBuddy 本机记录"}</span>
+        <span style="color:var(--text-3);">${billing && billing.logged_in ? `云端账单更新于 ${wbBillingDate(billing.updated_at)}；本机消耗走势为本地记录` : (available ? "余额与到期批次待同步：请到设置 → 账号与同步登录 WorkBuddy 账号" : "尚未读取到 WorkBuddy 本机记录")}</span>
       </div>
     </div>`;
   document.getElementById("wbCapSpanTabs")?.addEventListener("click", (e) => {
@@ -4171,9 +4249,13 @@ async function refreshInsights() {
   if (!window.__TAURI__) return;
   if (activePool === "wb") {
     try {
-      const summary = await invoke("get_workbuddy_summary");
+      const [summary, billing] = await Promise.all([
+        invoke("get_workbuddy_summary"),
+        invoke("get_wb_billing").catch(() => null),
+      ]);
       if (activePool !== "wb") return;
       latestWbSummary = summary;
+      if (billing) latestWbBilling = billing;
       renderWbUnified(summary);
     } catch (_) {}
     return;
@@ -4428,6 +4510,11 @@ if (window.__TAURI__) {
     latestWbSummary = e.payload;
     if (activePool === "wb") renderWbUnified(e.payload);
   });
+  listen("wb-billing-updated", (e) => {
+    if (!e.payload) return;
+    latestWbBilling = e.payload;
+    if (activePool === "wb" && latestWbSummary) renderWbUnified(latestWbSummary);
+  });
 
   setInterval(() => {
     if (document.visibilityState === "visible") {
@@ -4457,16 +4544,20 @@ if (window.__TAURI__) {
   });
 
   (async () => {
-    const [cfgRes, snapRes, priceRes, insRes, workRes, wbRes] = await Promise.allSettled([
+    const [cfgRes, snapRes, priceRes, insRes, workRes, wbRes, wbBillRes] = await Promise.allSettled([
       invoke("get_config"),
       invoke("get_quota_snapshot"),
       invoke("get_pricing_info"),
       invoke("get_insights_data", { pool: activePool, window: activeWin, granularity: activeGran }),
       invoke("get_live_work_summary"),
       invoke("get_workbuddy_summary"),
+      invoke("get_wb_billing"),
     ]);
     if (wbRes.status === "fulfilled" && wbRes.value) {
       latestWbSummary = wbRes.value;
+    }
+    if (wbBillRes.status === "fulfilled" && wbBillRes.value) {
+      latestWbBilling = wbBillRes.value;
     }
     if (workRes.status === "fulfilled" && workRes.value) {
       latestWorkSummary = workRes.value;

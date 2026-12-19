@@ -496,6 +496,48 @@
   .acct-body {
     margin-top: 2px;
   }
+  .wb-acct {
+    margin-top: 9px;
+    padding-top: 9px;
+    border-top: 1px solid var(--div);
+  }
+  .wb-acct-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--txt2);
+  }
+  .wb-acct-status {
+    font-size: 11px;
+    color: var(--txt3);
+    text-align: right;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wb-acct-status.ok { color: var(--c-gem); }
+  .wb-acct-status.warn { color: #e5a34b; }
+  .wb-acct-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 7px;
+  }
+  .wb-acct-actions .btn {
+    flex: 1;
+    height: 30px;
+    font-size: 12px;
+    padding: 0 8px;
+  }
+  .wb-acct-hint {
+    margin-top: 5px;
+    font-size: 11px;
+    color: var(--txt3);
+    line-height: 1.45;
+  }
   .acct-body[hidden] {
     display: none;
   }
@@ -1398,6 +1440,18 @@
             <button class="btn" id="btnCalibrateAll">强制校准</button>
           </div>
           <div class="status-msg" id="statusMsg">就绪</div>
+
+          <div class="wb-acct" id="wbAcctBox">
+            <div class="wb-acct-head">
+              <span>WorkBuddy 积分余额与到期</span>
+              <span class="wb-acct-status" id="wbAcctStatus">未登录</span>
+            </div>
+            <div class="wb-acct-actions">
+              <button class="btn" id="btnWbLogin">登录 WorkBuddy 账号</button>
+              <button class="btn" id="btnWbRefresh">刷新余额</button>
+            </div>
+            <div class="wb-acct-hint" id="wbAcctHint">登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间（仅只读账单）</div>
+          </div>
         </div>
       </section>
     </div>
@@ -1879,6 +1933,78 @@ function updateAcctHealth() {
   }
 }
 
+let wbBillingCache = null;
+let wbLoginBusy = false;
+
+function fmtWbDate(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function wbExpireDayText(ts) {
+  if (!ts) return "";
+  const days = Math.ceil((ts * 1000 - Date.now()) / 86400000);
+  if (days < 0) return "已过期";
+  if (days === 0) return "今天到期";
+  return `还剩 ${days} 天`;
+}
+
+function renderWbBilling() {
+  const stEl = document.getElementById("wbAcctStatus");
+  const hintEl = document.getElementById("wbAcctHint");
+  const btnLogin = document.getElementById("btnWbLogin");
+  const btnRefresh = document.getElementById("btnWbRefresh");
+  if (!stEl || !hintEl) return;
+  const b = wbBillingCache;
+  if (wbLoginBusy) {
+    stEl.textContent = "等待登录...";
+    stEl.className = "wb-acct-status";
+    if (btnLogin) btnLogin.disabled = true;
+    if (btnRefresh) btnRefresh.disabled = true;
+    return;
+  }
+  if (btnLogin) btnLogin.disabled = false;
+  if (btnRefresh) btnRefresh.disabled = false;
+  if (!b || (!b.logged_in && !b.updated_at && !b.error)) {
+    stEl.textContent = "未登录";
+    stEl.className = "wb-acct-status";
+    hintEl.textContent = "登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间（仅只读账单）";
+    if (btnLogin) btnLogin.textContent = "登录 WorkBuddy 账号";
+    return;
+  }
+  if (!b.logged_in) {
+    stEl.textContent = b.error ? "登录已失效" : "未登录";
+    stEl.className = "wb-acct-status warn";
+    hintEl.textContent = b.error || "请点击「登录 WorkBuddy 账号」重新登录";
+    if (btnLogin) btnLogin.textContent = "重新登录 WorkBuddy";
+    return;
+  }
+  const rem = Number(b.remaining || 0);
+  const near = b.nearest_expire_at ? `${fmtWbDate(b.nearest_expire_at)} ${wbExpireDayText(b.nearest_expire_at)}` : "";
+  stEl.textContent = `余额 ${rem.toFixed(1)} 积分`;
+  stEl.className = b.expiring_soon && b.expiring_soon.length ? "wb-acct-status warn" : "wb-acct-status ok";
+  const parts = [];
+  if (b.plan_name) parts.push(`套餐 ${b.plan_name}`);
+  if (b.nearest_expire_at) parts.push(`最近到期 ${near}`);
+  if (b.expiring_soon && b.expiring_soon.length) {
+    const names = b.expiring_soon.slice(0, 2).map((p) => `${p.name} ${Number(p.remaining || 0).toFixed(1)} 分`).join("、");
+    parts.push(`7 天内到期：${names}`);
+  }
+  if (b.updated_at) parts.push(`更新于 ${fmtWbDate(b.updated_at).slice(6)}`);
+  hintEl.textContent = parts.length ? parts.join(" · ") : "已登录，暂无积分批次";
+  if (btnLogin) btnLogin.textContent = "重新登录 WorkBuddy";
+}
+
+async function loadWbBilling() {
+  try {
+    wbBillingCache = await invoke("get_wb_billing");
+  } catch (_) {}
+  renderWbBilling();
+}
+
 function refreshActionButtons() {
   const busy = isSyncing || loginState === "waiting" || loginState === "calibrating";
   btnLoginEl.disabled = busy;
@@ -2165,6 +2291,35 @@ document.getElementById("btnEditBubbles").addEventListener("click", async () => 
 });
 
 // 登录与校准按钮
+document.getElementById("btnWbLogin")?.addEventListener("click", async () => {
+  try {
+    wbLoginBusy = true;
+    renderWbBilling();
+    await invoke("open_wb_login");
+  } catch (err) {
+    wbLoginBusy = false;
+    renderWbBilling();
+    const hintEl = document.getElementById("wbAcctHint");
+    if (hintEl) hintEl.textContent = String(err || "启动登录窗口失败");
+  }
+});
+
+document.getElementById("btnWbRefresh")?.addEventListener("click", async () => {
+  const hintEl = document.getElementById("wbAcctHint");
+  if (hintEl) hintEl.textContent = "正在刷新 WorkBuddy 余额...";
+  try {
+    wbBillingCache = await invoke("refresh_wb_billing");
+  } catch (err) {
+    const msg = String(err || "刷新失败");
+    if (hintEl) hintEl.textContent = msg;
+  }
+  renderWbBilling();
+  if (wbBillingCache && wbBillingCache.error) {
+    const h2 = document.getElementById("wbAcctHint");
+    if (h2) h2.textContent = wbBillingCache.error;
+  }
+});
+
 btnLoginEl.addEventListener("click", async () => {
   if (!window.__TAURI__) return;
   try {
@@ -2339,6 +2494,27 @@ if (window.__TAURI__) {
     }
   });
 
+  listen("wb-billing-updated", (e) => {
+    wbBillingCache = e.payload || null;
+    wbLoginBusy = false;
+    renderWbBilling();
+  });
+  listen("wb-login-status", (e) => {
+    const st = e.payload;
+    if (st === "waiting") {
+      wbLoginBusy = true;
+      renderWbBilling();
+      const hintEl = document.getElementById("wbAcctHint");
+      if (hintEl) hintEl.textContent = "请在新打开的窗口完成 WorkBuddy 登录，成功后自动同步余额";
+    } else if (st === "calibrating") {
+      wbLoginBusy = true;
+      const hintEl = document.getElementById("wbAcctHint");
+      if (hintEl) hintEl.textContent = "已检测到登录，正在同步积分余额与到期批次...";
+    } else {
+      wbLoginBusy = false;
+      renderWbBilling();
+    }
+  });
   listen("login-status", (e) => {
     const st = e.payload;
     if (st === "waiting") {
@@ -2358,6 +2534,7 @@ if (window.__TAURI__) {
   });
 
   const initCfg = invoke("get_config").then(syncConfigControls).catch(() => {});
+  const initWb = loadWbBilling();
   const initSnap = invoke("get_quota_snapshot")
     .then((snap) => {
       lastSnap = snap || lastSnap;
