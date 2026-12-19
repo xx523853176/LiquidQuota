@@ -1449,8 +1449,8 @@
     flex-direction: column;
     gap: 4px;
   }
-  .cap-chart-hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: nowrap; }
-  .cap-leg-bar { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+  .cap-chart-hdr { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: nowrap; }
+  .cap-leg-bar { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; row-gap: 3px; }
   .cap-leg-pill {
     display: inline-flex;
     align-items: center;
@@ -3216,6 +3216,8 @@ const CAP_POOL_META = {
   ag_gem: { name: "AG · Gemini 池", short: "AG·Gem", color: "var(--c-gem)" },
   ag_cg: { name: "AG · C&G 池", short: "AG·C&G", color: "var(--c-cg)" },
 };
+// 套餐曲线颜色池：首个套餐沿用该额度池主色，后续每出现一个新套餐按顺序取色，不预设套餐数量
+const PLAN_LINE_COLORS = ["#e5a34b", "#4cc9a7", "#8b6bff", "#ef7b8a", "#4f9df7", "#a3d977", "#f2b45e", "#64c7e8"];
 
 function getCapPoolMeta(pid) {
   return CAP_POOL_META[pid] || { name: pid, short: pid, color: "var(--c-blue)" };
@@ -3266,15 +3268,47 @@ function renderCapacityTab(d) {
     return dt.toISOString().slice(0, 10);
   })();
 
-  const seriesDefs = [];
-  const capCardsHtml = visiblePoolIds.map((pid) => {
+  const normPlan = (p) => String(p || "").trim().toUpperCase();
+  const baseDefs = [];
+  const plansByPool = new Map();
+  const planColorByPool = new Map();
+  const capCardsHtml = visiblePoolIds.map((pid, poolIdx) => {
     const meta = getCapPoolMeta(pid);
     const c5 = caps5h[pid] || {};
     const c7 = capsWk[pid] || {};
-    seriesDefs.push(
-      { key: `${pid}_5h`, label: `${meta.short} 5h`, symbol: "●", color: meta.color, dashed: false, capObj: c5, labelOff: -6 },
-      { key: `${pid}_7d`, label: `${meta.short} 7d`, symbol: "◌", color: meta.color, dashed: true, capObj: c7, labelOff: 10 },
+    baseDefs.push(
+      { key: `${pid}_5h`, period: "5h", pid, label: `${meta.short} 5h`, symbol: "●", color: meta.color, dashed: false, capObj: c5, labelOff: -6 },
+      { key: `${pid}_7d`, period: "7d", pid, label: `${meta.short} 7d`, symbol: "◌", color: meta.color, dashed: true, capObj: c7, labelOff: 10 },
     );
+    // 套餐列表完全由实际数据驱动：历史日点出现过的套餐 + 当前套餐，按时间先后排序，随使用自动增长
+    const planSeen = new Map();
+    const dated = [];
+    [c5, c7].forEach((c) => {
+      (c?.daily_series || []).forEach((pt) => {
+        if (pt && pt.plan) dated.push({ d: pt.date_ymd || "", p: pt.plan });
+      });
+    });
+    dated.sort((a, b) => String(a.d).localeCompare(String(b.d)));
+    dated.forEach((x) => {
+      const up = normPlan(x.p);
+      if (up && !planSeen.has(up)) planSeen.set(up, up);
+    });
+    [c5, c7].forEach((c) => {
+      const up = normPlan(c?.plan);
+      if (up && !planSeen.has(up)) planSeen.set(up, up);
+    });
+    const plans = Array.from(planSeen.keys());
+    plansByPool.set(pid, plans);
+    const colorMap = new Map();
+    plans.forEach((pl, idx) => {
+      colorMap.set(
+        pl,
+        idx === 0
+          ? meta.color
+          : PLAN_LINE_COLORS[(poolIdx * 2 + idx - 1) % PLAN_LINE_COLORS.length],
+      );
+    });
+    planColorByPool.set(pid, colorMap);
     return `
       <div class="cap-mini">
         <div class="cap-mini-head">
@@ -3294,24 +3328,50 @@ function renderCapacityTab(d) {
     `;
   }).join("");
 
+  const seriesDefs = [];
+  baseDefs.forEach((def) => {
+    const plans = plansByPool.get(def.pid) || [];
+    const colorMap = planColorByPool.get(def.pid) || new Map();
+    if (plans.length === 0) {
+      seriesDefs.push({ ...def, plan: "" });
+      return;
+    }
+    plans.forEach((pl) => {
+      seriesDefs.push({
+        ...def,
+        key: `${def.key}@${pl}`,
+        label: `${def.label} · ${pl}`,
+        color: colorMap.get(pl) || def.color,
+        plan: pl,
+      });
+    });
+  });
+
   const isSeriesVisible = (k) => capVisible[k] !== false;
   const allDatesSet = new Set();
   const seriesMaps = new Map();
   let anyQualifiedInData = false;
   seriesDefs.forEach((sd) => {
-    const qualified = isCapQualified(sd.capObj);
-    const hasHist = qualified || (Array.isArray(sd.capObj.daily_series) && sd.capObj.daily_series.length > 0);
+    const capObj = sd.capObj || {};
+    const curPlan = normPlan(capObj.plan);
+    const curQualified = isCapQualified(capObj) && (!sd.plan || !curPlan || sd.plan === curPlan);
+    const planPoints = (capObj.daily_series || []).filter((p) => {
+      if (!p || !p.est_capacity_tokens) return false;
+      if (!sd.plan) return true;
+      return normPlan(p.plan) === sd.plan;
+    });
+    const hasHist = curQualified || planPoints.length > 0;
     if (hasHist) anyQualifiedInData = true;
     const m = new Map();
-    if (hasHist && isSeriesVisible(sd.key)) {
-      (sd.capObj.daily_series || []).forEach((p) => {
-        if ((!cutoffDateStr || p.date_ymd >= cutoffDateStr) && p.est_capacity_tokens) {
+    if (planPoints.length > 0 && isSeriesVisible(sd.key)) {
+      planPoints.forEach((p) => {
+        if (!cutoffDateStr || p.date_ymd >= cutoffDateStr) {
           allDatesSet.add(p.date_ymd);
-          m.set(p.date_ymd, { v: Number(p.est_capacity_tokens), plan: p.plan || "" });
+          m.set(p.date_ymd, { v: Number(p.est_capacity_tokens), plan: sd.plan || normPlan(p.plan) });
         }
       });
     }
-    seriesMaps.set(sd.key, { qualified, hasHist, map: m });
+    seriesMaps.set(sd.key, { qualified: curQualified, hasHist, map: m });
   });
   const dates = Array.from(allDatesSet).sort();
 
@@ -3335,7 +3395,7 @@ function renderCapacityTab(d) {
 
       <div class="cap-chart-card">
         <div class="cap-chart-hdr">
-          <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;flex-wrap:wrap;">
             <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">按天容量走势</span>
             <div class="cap-leg-bar" id="capLegBar">${legendHtml}</div>
           </div>
@@ -3423,7 +3483,6 @@ function renderCapacityTab(d) {
     }
   });
 
-  const planBoundaries = new Map();
   const drawSeries = (sd, valMap) => {
     const validPts = [];
     const contiguousRuns = [];
@@ -3437,19 +3496,14 @@ function renderCapacityTab(d) {
       const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
       if (v !== undefined && v !== null) {
         const y = padT + plotH - (v / maxCap) * plotH;
-        const plan = entry.plan || "";
-        const pt = { x, y, i, v, dt, plan };
+        const pt = { x, y, i, v, dt, plan: entry.plan || "" };
         validPts.push(pt);
-        const planChanged = Boolean(prevValid && plan && prevValid.plan && plan !== prevValid.plan);
-        if (planChanged) {
-          planBoundaries.set(`${i}|${plan}`, { i, from: prevValid.plan, to: plan });
-        }
-        if (prevValid && prevValid.i === i - 1 && !planChanged) {
+        if (prevValid && prevValid.i === i - 1) {
           curRun.push(pt);
         } else {
           if (curRun.length > 0) contiguousRuns.push(curRun);
           curRun = [pt];
-          if (!planChanged && prevValid && prevValid.i < i - 1) {
+          if (prevValid && prevValid.i < i - 1) {
             missingSegments.push([prevValid, pt]);
           }
         }
@@ -3466,7 +3520,7 @@ function renderCapacityTab(d) {
       svgHtml += sd.dashed
         ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="1.6"/>`
         : `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.5" fill="${sd.color}" stroke="#FFFFFF" stroke-width="1.1"/>`;
-      svgHtml += `<text x="${(pt.x + 8).toFixed(1)}" y="${(pt.y + sd.labelOff).toFixed(1)}" class="chart-x-txt" style="fill:${sd.color};font-weight:600;">${sd.key.endsWith("7d") ? "7d " : "5h "}≈ ${fmtTok(pt.v)}</text>`;
+      svgHtml += `<text x="${(pt.x + 8).toFixed(1)}" y="${(pt.y + sd.labelOff).toFixed(1)}" class="chart-x-txt" style="fill:${sd.color};font-weight:600;">${sd.dashed ? "7d " : "5h "}≈ ${fmtTok(pt.v)}</text>`;
       return;
     }
 
@@ -3491,14 +3545,6 @@ function renderCapacityTab(d) {
     if (isSeriesVisible(sd.key) && info?.hasHist) {
       drawSeries(sd, info.map);
     }
-  });
-
-  planBoundaries.forEach((b) => {
-    const x = dates.length === 1
-      ? padL + plotW / 2
-      : padL + (plotW * b.i) / (dates.length - 1);
-    svgHtml += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="3 3" opacity="0.55"/>`;
-    svgHtml += `<text x="${(x + 3).toFixed(1)}" y="${(padT + 9).toFixed(1)}" class="chart-x-txt" style="font-weight:600;">${esc(b.to)}</text>`;
   });
 
   const dateXs = dates.map((dt, i) => {
@@ -3560,8 +3606,7 @@ function renderCapacityTab(d) {
           dotEl.setAttribute("cy", (padT + plotH - (val / maxCap) * plotH).toFixed(1));
           dotEl.style.display = "";
         }
-        const planTxt = entry.plan ? ` <span style="color:var(--text-muted);font-weight:500;">${esc(entry.plan)}</span>` : "";
-        ttRows += `<div class="tt-row"><span>${sd.symbol} ${sd.label}</span><b>≈ ${fmtTok(val)}${planTxt}</b></div>`;
+        ttRows += `<div class="tt-row"><span>${sd.symbol} ${sd.label}</span><b>≈ ${fmtTok(val)}</b></div>`;
       } else {
         if (dotEl) dotEl.style.display = "none";
         ttRows += `<div class="tt-row"><span>${sd.symbol} ${sd.label}</span><b style="color:var(--text-muted)">无样本</b></div>`;
