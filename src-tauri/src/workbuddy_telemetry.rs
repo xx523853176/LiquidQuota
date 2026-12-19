@@ -9,7 +9,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -65,6 +65,8 @@ pub struct WbDailyPoint {
     pub date_ymd: String,
     pub credits: f64,
     pub requests: u32,
+    /// 当日按模型拆分的积分消耗（模型 ID → 积分）。
+    pub by_model: BTreeMap<String, f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -413,6 +415,7 @@ impl WorkbuddyTelemetry {
         let today_ymd = Local::now().format("%Y-%m-%d").to_string();
         let mut models_acc: HashMap<String, (f64, u32)> = HashMap::new();
         let mut daily_acc: HashMap<String, (f64, u32)> = HashMap::new();
+        let mut daily_model_acc: HashMap<String, BTreeMap<String, f64>> = HashMap::new();
         let mut recent: Vec<WbRecentRequest> = Vec::new();
         let mut total_credits = 0.0_f64;
         let mut total_requests = 0_u32;
@@ -445,6 +448,8 @@ impl WorkbuddyTelemetry {
                 let d = daily_acc.entry(ymd.clone()).or_insert((0.0, 0));
                 d.0 += ce.credits;
                 d.1 += 1;
+                let dm = daily_model_acc.entry(ymd.clone()).or_default();
+                *dm.entry(model.clone()).or_insert(0.0) += ce.credits;
                 if ymd == today_ymd {
                     today_credits += ce.credits;
                     today_requests += 1;
@@ -479,10 +484,17 @@ impl WorkbuddyTelemetry {
 
         let mut daily: Vec<WbDailyPoint> = daily_acc
             .into_iter()
-            .map(|(date_ymd, (credits, requests))| WbDailyPoint {
-                date_ymd,
-                credits: round2(credits),
-                requests,
+            .map(|(date_ymd, (credits, requests))| {
+                let by_model = daily_model_acc
+                    .get(&date_ymd)
+                    .map(|m| m.iter().map(|(k, v)| (k.clone(), round2(*v))).collect())
+                    .unwrap_or_default();
+                WbDailyPoint {
+                    date_ymd,
+                    credits: round2(credits),
+                    requests,
+                    by_model,
+                }
             })
             .collect();
         daily.sort_by(|a, b| a.date_ymd.cmp(&b.date_ymd));
@@ -643,6 +655,8 @@ mod tests {
         assert_eq!(s.models[0].display_name, "DeepSeek-V4.1-Flash");
         assert_eq!(s.models[0].requests, 2);
         assert!((s.models[0].avg_credits - 0.81).abs() < 1e-6);
+        assert_eq!(s.daily.len(), 1);
+        assert!((s.daily[0].by_model.get("deepseek-v4.1-flash").copied().unwrap_or(0.0) - 1.61).abs() < 1e-6);
 
         // 增量追加：只读取新增行
         let extra = format!(
