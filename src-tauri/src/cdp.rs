@@ -1645,6 +1645,28 @@ fn fingerprint_api_response(
     Some((hit.score, fp))
 }
 
+/// 读取浏览器上下文中的全部 Cookie（含不同 Path/Domain，例如登录态 Path=/billing），
+/// 返回 CDP 原始 cookie 对象数组；仅当调用方明确按域过滤后才会使用。
+pub(crate) async fn get_all_cookie_objects(cdp: &mut MiniCdpClient) -> Vec<Value> {
+    for method in ["Network.getAllCookies", "Storage.getCookies"] {
+        if let Ok(res) = cdp
+            .call(method, json!({}), Duration::from_secs(4))
+            .await
+        {
+            if let Some(arr) = res
+                .get("result")
+                .and_then(|r| r.get("cookies"))
+                .and_then(|c| c.as_array())
+            {
+                if !arr.is_empty() {
+                    return arr.clone();
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
 pub(crate) async fn get_cookies_map(cdp: &mut MiniCdpClient, urls: &[&str]) -> Map<String, Value> {
     let mut map = Map::new();
     if let Ok(res) = cdp

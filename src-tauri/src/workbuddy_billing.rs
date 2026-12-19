@@ -16,7 +16,7 @@ const SESSION_FILE: &str = "wb_billing_session.json";
 const CACHE_FILE: &str = "wb_billing.json";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 
-const PROBE_JS: &str = r#"(async()=>{try{const r=await fetch('/billing/meter/get-user-resource-summary',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json','X-Client-Platform':'web','Language':'zh-CN','Accept-Language':'zh'},credentials:'include',body:'{}'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}const d=j&&j.data;const ok=r.status===200&&!!d&&Array.isArray(d.Packages);return JSON.stringify({status:r.status,ok,code:j&&j.code,packages:ok?d.Packages.length:-1});}catch(e){return JSON.stringify({status:0,ok:false,err:String(e)})}})()"#;
+const PROBE_JS: &str = r#"(async()=>{try{const r=await fetch('/billing/meter/get-user-resource-summary',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json, text/plain, */*','X-Client-Platform':'web','Language':'zh-CN','Accept-Language':'zh'},credentials:'include',body:'{}'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch(e){}const d=j&&j.data;const ok=r.status===200&&!!d&&typeof d==='object'&&!j.error&&(j.code===0||j.code===undefined);return JSON.stringify({status:r.status,ok,code:j&&j.code});}catch(e){return JSON.stringify({status:0,ok:false,err:String(e)})}})()"#;
 
 const PAID_CODES: &[&str] = &[
     "TCACA_code_002_AkiJS3ZHF5",
@@ -79,9 +79,13 @@ pub struct WbBilling {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
-struct WbCookie {
-    name: String,
-    value: String,
+pub struct WbCookie {
+    pub name: String,
+    pub value: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub domain: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -137,16 +141,10 @@ fn load_session(data_dir: &Path) -> Option<WbSession> {
     }
 }
 
-fn save_session(data_dir: &Path, cookies: &[(String, String)]) -> Result<(), String> {
+fn save_session(data_dir: &Path, cookies: &[WbCookie]) -> Result<(), String> {
     let sess = WbSession {
         saved_at: now_secs(),
-        cookies: cookies
-            .iter()
-            .map(|(n, v)| WbCookie {
-                name: n.clone(),
-                value: v.clone(),
-            })
-            .collect(),
+        cookies: cookies.to_vec(),
     };
     let text = serde_json::to_string_pretty(&sess).map_err(|e| format!("序列化会话失败: {e}"))?;
     fs::write(session_path(data_dir), text).map_err(|e| format!("写入会话失败: {e}"))
@@ -157,12 +155,21 @@ pub fn clear_session(data_dir: &Path) {
 }
 
 fn cookie_header(sess: &WbSession) -> String {
-    sess.cookies
+    let mut items: Vec<&WbCookie> = sess
+        .cookies
         .iter()
-        .filter(|c| !c.name.is_empty())
-        .map(|c| format!("{}={}", c.name, c.value))
-        .collect::<Vec<_>>()
-        .join("; ")
+        .filter(|c| !c.name.is_empty() && !c.value.is_empty())
+        .collect();
+    // 模拟浏览器顺序：Path 更深的 Cookie 排在前面
+    items.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+    let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+    let mut parts = Vec::new();
+    for c in items {
+        if seen.insert((c.name.as_str(), c.value.as_str())) {
+            parts.push(format!("{}={}", c.name, c.value));
+        }
+    }
+    parts.join("; ")
 }
 
 fn package_code_name(code: &str) -> &'static str {
@@ -553,11 +560,18 @@ fn build_billing(
 }
 
 fn auth_error(status: u16, v: &Value) -> Option<String> {
-    if status == 401 || status == 403 {
-        return Some("WorkBuddy 登录态已失效，请在设置中重新登录 WorkBuddy 账号".to_string());
-    }
-    if v.get("error").is_some() && v.get("data").and_then(|d| d.get("Packages")).is_none() {
-        return Some("WorkBuddy 登录态已失效，请在设置中重新登录 WorkBuddy 账号".to_string());
+    let server_msg = v
+        .get("data")
+        .and_then(|d| d.get("msg"))
+        .and_then(|m| m.as_str())
+        .filter(|s| !s.trim().is_empty());
+    if status == 401 || status == 403 || v.get("error").is_some() {
+        let detail = server_msg
+            .map(|m| format!("：{m}"))
+            .unwrap_or_default();
+        return Some(format!(
+            "WorkBuddy 登录态已失效{detail}，请在设置中重新登录 WorkBuddy 账号"
+        ));
     }
     None
 }
@@ -716,28 +730,65 @@ pub async fn probe_login(port: u16) -> bool {
     v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false)
 }
 
-pub async fn capture_cookies(port: u16) -> Result<Vec<(String, String)>, String> {
+pub async fn capture_cookies(port: u16) -> Result<Vec<WbCookie>, String> {
     let ws = cdp::find_page_ws_on_port(port, &["www.workbuddy.cn", "workbuddy.cn"]).await?;
     let mut client = cdp::MiniCdpClient::connect(&ws).await?;
-    let map = cdp::get_cookies_map(
-        &mut client,
-        &[
-            "https://www.workbuddy.cn/",
-            "https://www.workbuddy.cn/profile/plans-usage",
-        ],
-    )
-    .await;
-    client.close().await;
-    if map.is_empty() {
-        return Err("未捕获到 WorkBuddy 登录 Cookie".to_string());
+    let all = cdp::get_all_cookie_objects(&mut client).await;
+    let mut cookies: Vec<WbCookie> = Vec::new();
+    for ck in &all {
+        let name = ck.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let value = ck.get("value").and_then(|v| v.as_str()).unwrap_or("");
+        let domain = ck.get("domain").and_then(|v| v.as_str()).unwrap_or("");
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        let dom = domain.trim_start_matches('.').to_ascii_lowercase();
+        let keep = dom == "workbuddy.cn"
+            || dom.ends_with(".workbuddy.cn")
+            || dom == "codebuddy.cn"
+            || dom.ends_with(".codebuddy.cn");
+        if !keep {
+            continue;
+        }
+        cookies.push(WbCookie {
+            name: name.to_string(),
+            value: value.to_string(),
+            path: ck.get("path").and_then(|v| v.as_str()).unwrap_or("/").to_string(),
+            domain: dom,
+        });
     }
-    Ok(map
-        .into_iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
-        .collect())
+    // 兜底：若全量接口无结果，按常见路径再取一次（包含 /billing，避免漏掉 Path 受限的 session）
+    if cookies.is_empty() {
+        let map = cdp::get_cookies_map(
+            &mut client,
+            &[
+                "https://www.workbuddy.cn/",
+                "https://www.workbuddy.cn/profile/plans-usage",
+                "https://www.workbuddy.cn/billing/meter/get-user-resource-summary",
+            ],
+        )
+        .await;
+        for (k, v) in map {
+            if let Some(val) = v.as_str() {
+                if !k.is_empty() && !val.is_empty() {
+                    cookies.push(WbCookie {
+                        name: k,
+                        value: val.to_string(),
+                        path: "/".to_string(),
+                        domain: "www.workbuddy.cn".to_string(),
+                    });
+                }
+            }
+        }
+    }
+    client.close().await;
+    if cookies.is_empty() {
+        return Err("未捕获到 WorkBuddy 登录 Cookie，请在登录窗口完成登录后再关闭".to_string());
+    }
+    Ok(cookies)
 }
 
-pub fn save_captured_cookies(data_dir: &Path, cookies: &[(String, String)]) -> Result<(), String> {
+pub fn save_captured_cookies(data_dir: &Path, cookies: &[WbCookie]) -> Result<(), String> {
     save_session(data_dir, cookies)
 }
 

@@ -4347,9 +4347,7 @@ fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Resu
                 consecutive += 1;
                 if consecutive >= 2 {
                     let _ = app_bg.emit("wb-login-status", "calibrating");
-                    if let Ok(cookies) = workbuddy_billing::capture_cookies(port).await {
-                        let _ = workbuddy_billing::save_captured_cookies(&data_dir, &cookies);
-                    }
+                    let captured = workbuddy_billing::capture_cookies(port).await;
                     cdp::close_browser_on_port(port).await;
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -4358,7 +4356,14 @@ fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Resu
                     })
                     .await;
                     let client = { state_bg.http_client.lock().await.clone() };
-                    match workbuddy_billing::fetch_billing(&client, &data_dir).await {
+                    let fetch_res = match captured {
+                        Ok(cookies) => match workbuddy_billing::save_captured_cookies(&data_dir, &cookies) {
+                            Ok(()) => workbuddy_billing::fetch_billing(&client, &data_dir).await,
+                            Err(e) => Err(e),
+                        },
+                        Err(e) => Err(e),
+                    };
+                    match fetch_res {
                         Ok(b) => {
                             if let Ok(mut g) = state_bg.wb_billing.lock() {
                                 *g = b.clone();

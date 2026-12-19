@@ -1976,9 +1976,11 @@ function renderWbBilling() {
     return;
   }
   if (!b.logged_in) {
-    stEl.textContent = b.error ? "登录已失效" : "未登录";
+    const err = String(b.error || "");
+    const isAuthErr = /失效|尚未登录|未登录|Cookie/.test(err);
+    stEl.textContent = err ? (isAuthErr ? "登录已失效" : "同步失败") : "未登录";
     stEl.className = "wb-acct-status warn";
-    hintEl.textContent = b.error || "请点击「登录 WorkBuddy 账号」重新登录";
+    hintEl.textContent = err || "请点击「登录 WorkBuddy 账号」重新登录";
     if (btnLogin) btnLogin.textContent = "重新登录 WorkBuddy";
     return;
   }

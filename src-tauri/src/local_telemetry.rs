@@ -2079,7 +2079,7 @@ impl LocalTelemetry {
                 self.calib.pool_plans.insert(
                     base_pool.to_string(),
                     PoolPlanEpoch {
-                        plan: norm_plan,
+                        plan: norm_plan.clone(),
                         epoch: existing.epoch.max(1),
                         since_ts: if existing.since_ts > 0.0 {
                             existing.since_ts
@@ -2089,6 +2089,31 @@ impl LocalTelemetry {
                         history: existing.history,
                     },
                 );
+                // 升级前落盘的历史样本与日容量点没有套餐标签：首次识别到套餐时统一归入当前套餐，
+                // 避免旧日容量曲线因 plan 为空被前端过滤掉。
+                let wk_pool = format!("{base_pool}_wk");
+                let mut migrated = false;
+                for cap in &mut self.history.daily_pool_caps {
+                    if (cap.pool == base_pool || cap.pool == wk_pool) && cap.plan.is_empty() {
+                        cap.plan = norm_plan.clone();
+                        migrated = true;
+                    }
+                }
+                for key in [base_pool.to_string(), wk_pool] {
+                    if let Some(rs) = self.calib.recent_samples.get_mut(&key) {
+                        for sample in rs.iter_mut() {
+                            if sample.plan.is_empty() {
+                                sample.plan = norm_plan.clone();
+                            }
+                        }
+                    }
+                }
+                if migrated {
+                    let _ = atomic_write_json(
+                        &data_dir.join("telemetry_history.json"),
+                        &self.history,
+                    );
+                }
             } else if !existing.plan.eq_ignore_ascii_case(&norm_plan) {
                 let epoch = existing.epoch.saturating_add(1).max(2);
                 let mut history = existing.history.clone();
