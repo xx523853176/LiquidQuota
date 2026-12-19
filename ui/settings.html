@@ -1450,7 +1450,7 @@
               <button class="btn" id="btnWbLogin">登录 WorkBuddy 账号</button>
               <button class="btn" id="btnWbRefresh">刷新余额</button>
             </div>
-            <div class="wb-acct-hint" id="wbAcctHint">登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间（仅只读账单）</div>
+            <div class="wb-acct-hint" id="wbAcctHint">登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间</div>
           </div>
         </div>
       </section>
@@ -1971,7 +1971,7 @@ function renderWbBilling() {
   if (!b || (!b.logged_in && !b.updated_at && !b.error)) {
     stEl.textContent = "未登录";
     stEl.className = "wb-acct-status";
-    hintEl.textContent = "登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间（仅只读账单）";
+    hintEl.textContent = "登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间";
     if (btnLogin) btnLogin.textContent = "登录 WorkBuddy 账号";
     return;
   }
