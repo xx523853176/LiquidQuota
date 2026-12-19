@@ -7,8 +7,13 @@ mod config;
 #[cfg(target_os = "windows")]
 mod dxgi_capture;
 mod local_telemetry;
+mod scheduler;
 
 use config::{AppConfig, ChannelStates, QuotaCache, QuotaSnapshot};
+use scheduler::{
+    compute_due_mask, record_failure, record_success, RefreshSchedulerState, TARGET_AGY, TARGET_GEM,
+    TARGET_STUDIO,
+};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -78,18 +83,6 @@ struct ToastLayoutResponse {
     pointer_offset: f64,
     win_w: f64,
     win_h: f64,
-}
-
-#[derive(Default)]
-struct RefreshSchedulerState {
-    last_quota_fingerprint: Option<String>,
-    unchanged_rounds: u32,
-    last_refresh_ts: f64,
-    last_agy_refresh_ts: f64,
-    was_away: bool,
-    triggered_reset_ts: HashSet<i64>,
-    backoff_failures: u32,
-    backoff_until_ts: f64,
 }
 
 struct AppState {
@@ -3452,10 +3445,15 @@ async fn compact_menu_action(
         }
         "refresh" => {
             reset_refresh_backoff(&state);
+            let mask = state
+                .config
+                .lock()
+                .map(|c| enabled_refresh_mask(&c))
+                .unwrap_or(0);
             let app_r = app.clone();
             let st_r = Arc::clone(&*state);
             tauri::async_runtime::spawn(async move {
-                let _ = run_refresh_inner(&app_r, &st_r, false).await;
+                let _ = run_refresh_inner(&app_r, &st_r, mask, true).await;
             });
         }
         "insights" => {
@@ -3583,23 +3581,45 @@ fn commit_snapshot(
     snapshot
 }
 
-fn quota_fingerprint(cfg: &AppConfig, cache: &QuotaCache) -> String {
-    format!(
-        "g:{:?}/{:?}|ag:{:?}/{:?}|ac:{:?}/{:?}|st:{:?}",
-        if cfg.show_gemini { cache.current_pct } else { None },
-        if cfg.show_gemini { cache.weekly_pct } else { None },
-        if cfg.show_ag_gemini { cache.agy.gem_cur_pct } else { None },
-        if cfg.show_ag_gemini { cache.agy.gem_wk_pct } else { None },
-        if cfg.show_ag_cg { cache.agy.cg_cur_pct } else { None },
-        if cfg.show_ag_cg { cache.agy.cg_wk_pct } else { None },
-        if cfg.show_studio && cache.studio.ok { cache.studio.peak_pct } else { None },
-    )
+fn enabled_refresh_mask(cfg: &AppConfig) -> u8 {
+    let mut mask = 0u8;
+    if cfg.show_gemini {
+        mask |= TARGET_GEM;
+    }
+    if cfg.show_ag_gemini || cfg.show_ag_cg {
+        mask |= TARGET_AGY;
+    }
+    if cfg.show_studio {
+        mask |= TARGET_STUDIO;
+    }
+    mask
+}
+
+fn target_fingerprint(target: u8, cfg: &AppConfig, cache: &QuotaCache) -> String {
+    match target {
+        TARGET_GEM => format!(
+            "g:{:?}/{:?}",
+            if cfg.show_gemini { cache.current_pct } else { None },
+            if cfg.show_gemini { cache.weekly_pct } else { None },
+        ),
+        TARGET_AGY => format!(
+            "ag:{:?}/{:?}|ac:{:?}/{:?}",
+            if cfg.show_ag_gemini { cache.agy.gem_cur_pct } else { None },
+            if cfg.show_ag_gemini { cache.agy.gem_wk_pct } else { None },
+            if cfg.show_ag_cg { cache.agy.cg_cur_pct } else { None },
+            if cfg.show_ag_cg { cache.agy.cg_wk_pct } else { None },
+        ),
+        TARGET_STUDIO => format!(
+            "st:{:?}",
+            if cfg.show_studio && cache.studio.ok { cache.studio.peak_pct } else { None },
+        ),
+        _ => String::new(),
+    }
 }
 
 fn reset_refresh_backoff(state: &Arc<AppState>) {
     if let Ok(mut sched) = state.refresh_sched.lock() {
-        sched.backoff_failures = 0;
-        sched.backoff_until_ts = 0.0;
+        sched.reset_backoff();
     }
 }
 
@@ -3608,47 +3628,25 @@ fn record_refresh_outcome(
     cfg: &AppConfig,
     cache: &QuotaCache,
     snapshot: &QuotaSnapshot,
-    is_agy_only: bool,
-    included_agy: bool,
+    targets: u8,
+    track_activity: bool,
 ) {
     let now = api_client::now_unix_secs();
     let has_429 = snapshot.message.contains("429");
     let is_fail = has_429 || (snapshot.status != "live" && !snapshot.message.is_empty());
-    let fp = quota_fingerprint(cfg, cache);
+    let fps: Vec<(u8, String)> = [TARGET_GEM, TARGET_AGY, TARGET_STUDIO]
+        .into_iter()
+        .filter(|t| targets & t != 0)
+        .map(|t| (t, target_fingerprint(t, cfg, cache)))
+        .collect();
 
     if let Ok(mut sched) = state.refresh_sched.lock() {
-        if is_agy_only {
-            sched.last_agy_refresh_ts = now;
-        } else {
-            sched.last_refresh_ts = now;
-            if included_agy {
-                sched.last_agy_refresh_ts = now;
-            }
-            if let Some(prev_fp) = &sched.last_quota_fingerprint {
-                if prev_fp == &fp {
-                    sched.unchanged_rounds = sched.unchanged_rounds.saturating_add(1);
-                } else {
-                    sched.unchanged_rounds = 0;
-                }
-            } else {
-                sched.unchanged_rounds = 0;
-            }
-            sched.last_quota_fingerprint = Some(fp);
-        }
-
+        record_success(&mut sched, now, targets, track_activity, &fps);
         if is_fail {
-            sched.backoff_failures = sched.backoff_failures.saturating_add(1);
-            let backoff_secs = match sched.backoff_failures {
-                1 => 300.0,
-                2 => 900.0,
-                _ => 1800.0,
-            };
-            sched.backoff_until_ts = now + backoff_secs;
+            record_failure(&mut sched, now);
         } else {
-            sched.backoff_failures = 0;
-            sched.backoff_until_ts = 0.0;
+            sched.reset_backoff();
         }
-
         let cutoff = (now as i64) - 3600;
         sched.triggered_reset_ts.retain(|&ts| ts >= cutoff);
     }
@@ -3681,36 +3679,6 @@ fn collect_enabled_reset_ts(cfg: &AppConfig, cache: &QuotaCache) -> Vec<f64> {
         }
     }
     out
-}
-
-fn jitter_hash(seed: u64) -> u64 {
-    let mut x = seed.wrapping_add(0x9e3779b97f4a7c15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
-    x ^ (x >> 31)
-}
-
-fn fixed_interval_with_jitter(base_secs: i64, seed: u64) -> f64 {
-    let base = base_secs.max(60) as f64;
-    let max_jitter = (base * 0.10).min(60.0).round() as u64;
-    if max_jitter == 0 {
-        return base;
-    }
-    let span = max_jitter * 2 + 1;
-    let offset = (jitter_hash(seed) % span) as f64 - (max_jitter as f64);
-    (base + offset).max(30.0)
-}
-
-fn adaptive_interval_secs(unchanged_rounds: u32, idle_secs: u64, seed: u64) -> f64 {
-    let x = jitter_hash(seed);
-
-    if idle_secs >= 300 {
-        (555 + (x % 91)) as f64
-    } else if unchanged_rounds < 2 {
-        (39 + (x % 13)) as f64
-    } else {
-        (105 + (x % 31)) as f64
-    }
 }
 
 fn clear_debug_mock_state(app: &AppHandle, state: &Arc<AppState>) {
@@ -3798,66 +3766,93 @@ fn record_telemetry_observations(
 async fn run_refresh_inner(
     app: &AppHandle,
     state: &Arc<AppState>,
-    allow_skip_recent_agy: bool,
+    targets: u8,
+    queue_if_busy: bool,
 ) -> QuotaSnapshot {
-    clear_debug_mock_state(app, state);
-    let cfg = state
-        .config
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let now = api_client::now_unix_secs();
-    let recent_agy = state
+    let mut mask = targets;
+    if mask == 0 {
+        return current_snapshot(state, Vec::new());
+    }
+    let mut rounds = 0u8;
+    loop {
+        if state
+            .refreshing
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            if queue_if_busy || rounds > 0 {
+                if let Ok(mut sched) = state.refresh_sched.lock() {
+                    sched.enqueue_pending(mask);
+                }
+            }
+            return current_snapshot(state, Vec::new());
+        }
+        let guard = RefreshGuard(&state.refreshing);
+        clear_debug_mock_state(app, state);
+        let cfg = state
+            .config
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let _ = app.emit("quota-syncing", ());
+
+        let mut cache = state
+            .cache
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let mut history = state
+            .history
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        let snapshot = api_client::refresh_direct_subset(
+            &state.http_client,
+            &state.cdp_lock,
+            &state.data_dir,
+            &cfg,
+            &mut cache,
+            &mut history,
+            mask,
+        )
+        .await;
+
+        record_refresh_outcome(state, &cfg, &cache, &snapshot, mask, true);
+        record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
+        let committed = commit_snapshot(app, state, cache, history, snapshot);
+        drop(guard);
+
+        // 手动刷新排队补刷：刷新期间收到的手动请求在本次结束后合并补跑一次
+        let pending = state
+            .refresh_sched
+            .lock()
+            .ok()
+            .map(|mut s| s.take_pending())
+            .unwrap_or(0);
+        if pending != 0 && rounds < 3 {
+            mask = pending;
+            rounds += 1;
+            continue;
+        }
+        return committed;
+    }
+}
+
+fn drain_pending_refresh(app: &AppHandle, state: &Arc<AppState>) {
+    let pending = state
         .refresh_sched
         .lock()
-        .map(|s| s.last_agy_refresh_ts > 0.0 && (now - s.last_agy_refresh_ts) < 20.0)
-        .unwrap_or(false);
-    let skip_agy = allow_skip_recent_agy && recent_agy;
-    let has_non_agy = cfg.show_gemini || cfg.show_studio;
-    if skip_agy && !has_non_agy {
-        if let Ok(mut sched) = state.refresh_sched.lock() {
-            sched.last_refresh_ts = now;
-        }
-        return current_snapshot(state, Vec::new());
+        .ok()
+        .map(|mut s| s.take_pending())
+        .unwrap_or(0);
+    if pending != 0 {
+        let app_p = app.clone();
+        let state_p = Arc::clone(state);
+        tauri::async_runtime::spawn(async move {
+            let _ = run_refresh_inner(&app_p, &state_p, pending, false).await;
+        });
     }
-
-    if state
-        .refreshing
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return current_snapshot(state, Vec::new());
-    }
-    let _guard = RefreshGuard(&state.refreshing);
-    let _ = app.emit("quota-syncing", ());
-
-    let mut cache = state
-        .cache
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let mut history = state
-        .history
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-
-    let snapshot = api_client::refresh_all_direct(
-        &state.http_client,
-        &state.cdp_lock,
-        &state.data_dir,
-        &cfg,
-        &mut cache,
-        &mut history,
-        skip_agy,
-    )
-    .await;
-
-    record_refresh_outcome(state, &cfg, &cache, &snapshot, false, !skip_agy);
-    if !skip_agy {
-        record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
-    }
-    commit_snapshot(app, state, cache, history, snapshot)
 }
 
 async fn run_agy_targeted_refresh(app: &AppHandle, state: &Arc<AppState>) -> QuotaSnapshot {
@@ -3877,7 +3872,7 @@ async fn run_agy_targeted_refresh(app: &AppHandle, state: &Arc<AppState>) -> Quo
     {
         return current_snapshot(state, Vec::new());
     }
-    let _guard = RefreshGuard(&state.refreshing);
+    let guard = RefreshGuard(&state.refreshing);
     let _ = app.emit("quota-syncing", ());
 
     let mut cache = state
@@ -3901,9 +3896,12 @@ async fn run_agy_targeted_refresh(app: &AppHandle, state: &Arc<AppState>) -> Quo
     )
     .await;
 
-    record_refresh_outcome(state, &cfg, &cache, &snapshot, true, true);
+    record_refresh_outcome(state, &cfg, &cache, &snapshot, TARGET_AGY, false);
     record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
-    commit_snapshot(app, state, cache, history, snapshot)
+    let committed = commit_snapshot(app, state, cache, history, snapshot);
+    drop(guard);
+    drain_pending_refresh(app, state);
+    committed
 }
 
 #[tauri::command]
@@ -4089,7 +4087,12 @@ async fn refresh_quota(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<QuotaSnapshot, String> {
     reset_refresh_backoff(&state);
-    Ok(run_refresh_inner(&app, &state, false).await)
+    let mask = state
+        .config
+        .lock()
+        .map(|c| enabled_refresh_mask(&c))
+        .unwrap_or(0);
+    Ok(run_refresh_inner(&app, &state, mask, true).await)
 }
 
 #[tauri::command]
@@ -4503,7 +4506,7 @@ async fn calibrate_all_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSna
     {
         return current_snapshot(state, Vec::new());
     }
-    let _guard = RefreshGuard(&state.refreshing);
+    let guard = RefreshGuard(&state.refreshing);
     let _ = app.emit("quota-syncing", ());
 
     let cfg = state
@@ -4534,9 +4537,13 @@ async fn calibrate_all_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSna
     )
     .await;
 
-    record_refresh_outcome(state, &cfg, &cache, &snapshot, false, true);
+    let targets = enabled_refresh_mask(&cfg);
+    record_refresh_outcome(state, &cfg, &cache, &snapshot, targets, true);
     record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
-    commit_snapshot(app, state, cache, history, snapshot)
+    let committed = commit_snapshot(app, state, cache, history, snapshot);
+    drop(guard);
+    drain_pending_refresh(app, state);
+    committed
 }
 
 #[tauri::command]
@@ -4856,8 +4863,9 @@ fn save_config(
     {
         let app_bg = app.clone();
         let state_bg = Arc::clone(&*state);
+        let backfill_mask = enabled_refresh_mask(&new_config);
         tauri::async_runtime::spawn(async move {
-            let _ = run_refresh_inner(&app_bg, &state_bg, false).await;
+            let _ = run_refresh_inner(&app_bg, &state_bg, backfill_mask, false).await;
         });
     }
 
@@ -5254,10 +5262,15 @@ fn main() {
                     }
                     "tray_refresh" => {
                         reset_refresh_backoff(&state_for_tray);
+                        let mask = state_for_tray
+                            .config
+                            .lock()
+                            .map(|c| enabled_refresh_mask(&c))
+                            .unwrap_or(0);
                         let app_r = app.clone();
                         let st_r = Arc::clone(&state_for_tray);
                         tauri::async_runtime::spawn(async move {
-                            let _ = run_refresh_inner(&app_r, &st_r, false).await;
+                            let _ = run_refresh_inner(&app_r, &st_r, mask, true).await;
                         });
                     }
                     "tray_topmost" => {
@@ -5312,7 +5325,12 @@ fn main() {
                 if !state_bg.debug_mock_active.load(Ordering::SeqCst)
                     && !state_bg.login_watching.load(Ordering::SeqCst)
                 {
-                    let _ = run_refresh_inner(&app_bg, &state_bg, false).await;
+                    let start_mask = state_bg
+                        .config
+                        .lock()
+                        .map(|c| enabled_refresh_mask(&c))
+                        .unwrap_or(0);
+                    let _ = run_refresh_inner(&app_bg, &state_bg, start_mask, false).await;
                 }
 
                 loop {
@@ -5325,7 +5343,7 @@ fn main() {
                     }
 
                     let now = api_client::now_unix_secs();
-                    let (refresh_seconds, reset_candidates) = {
+                    let (cfg_g, cache_g) = {
                         let cfg_g = state_bg
                             .config
                             .lock()
@@ -5336,64 +5354,42 @@ fn main() {
                             .lock()
                             .map(|g| g.clone())
                             .unwrap_or_default();
-                        (cfg_g.refresh_seconds, collect_enabled_reset_ts(&cfg_g, &cache_g))
+                        (cfg_g, cache_g)
                     };
+                    let enabled_mask = enabled_refresh_mask(&cfg_g);
+                    let reset_candidates = collect_enabled_reset_ts(&cfg_g, &cache_g);
 
-                    let (should_refresh, is_reset_due) = {
+                    let due_mask = {
                         let mut sched = match state_bg.refresh_sched.lock() {
                             Ok(g) => g,
                             Err(_) => continue,
                         };
-                        if now < sched.backoff_until_ts {
-                            (false, false)
-                        } else {
-                            let mut reset_due = false;
-                            for rts in reset_candidates {
-                                if rts > 0.0 {
-                                    let past = now - rts;
-                                    if (3.0..=60.0).contains(&past) {
-                                        let key = rts.round() as i64;
-                                        if sched.triggered_reset_ts.insert(key) {
-                                            reset_due = true;
-                                        }
+                        let mut reset_due = false;
+                        for rts in reset_candidates {
+                            if rts > 0.0 {
+                                let past = now - rts;
+                                if (3.0..=60.0).contains(&past) {
+                                    let key = rts.round() as i64;
+                                    if sched.triggered_reset_ts.insert(key) {
+                                        reset_due = true;
                                     }
                                 }
                             }
-
-                            if reset_due {
-                                (true, true)
-                            } else if refresh_seconds == 0 {
-                                (false, false)
-                            } else if refresh_seconds > 0 {
-                                let seed = (sched.last_refresh_ts as u64)
-                                    ^ ((refresh_seconds as u64) << 12);
-                                let target = fixed_interval_with_jitter(refresh_seconds, seed);
-                                ((now - sched.last_refresh_ts) >= target, false)
-                            } else {
-                                let idle_secs = get_user_idle_secs();
-                                if sched.was_away
-                                    && idle_secs < 60
-                                    && (now - sched.last_refresh_ts) >= 45.0
-                                {
-                                    sched.was_away = false;
-                                    (true, false)
-                                } else {
-                                    sched.was_away = idle_secs >= 300;
-                                    let seed = (sched.last_refresh_ts as u64)
-                                        ^ ((sched.unchanged_rounds as u64) << 16);
-                                    let target = adaptive_interval_secs(
-                                        sched.unchanged_rounds,
-                                        idle_secs,
-                                        seed,
-                                    );
-                                    ((now - sched.last_refresh_ts) >= target, false)
-                                }
-                            }
                         }
+                        let idle_secs = get_user_idle_secs();
+                        compute_due_mask(
+                            &mut sched,
+                            now,
+                            enabled_mask,
+                            cfg_g.refresh_seconds,
+                            reset_due,
+                            idle_secs,
+                            0,
+                        )
                     };
 
-                    if should_refresh {
-                        let _ = run_refresh_inner(&app_bg, &state_bg, !is_reset_due).await;
+                    if due_mask != 0 {
+                        let _ = run_refresh_inner(&app_bg, &state_bg, due_mask, false).await;
                     }
                 }
             });
@@ -5520,7 +5516,7 @@ fn main() {
                     let sched_state = state_tel
                         .refresh_sched
                         .lock()
-                        .map(|s| (s.backoff_until_ts, s.last_agy_refresh_ts))
+                        .map(|s| (s.backoff_until_ts, s.agy.last_refresh_ts))
                         .unwrap_or((0.0, 0.0));
                     if now < sched_state.0 {
                         pending_agy_refresh_at = None;

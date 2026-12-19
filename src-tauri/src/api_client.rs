@@ -3,6 +3,7 @@ use crate::config::{
     atomic_write_json, AgyCache, AppConfig, ChannelStates, QuotaCache, QuotaSnapshot, SourceView,
     StudioCache,
 };
+use crate::scheduler::{TARGET_AGY, TARGET_GEM, TARGET_STUDIO};
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, COOKIE, SET_COOKIE};
 use reqwest::{Client, Method};
@@ -604,6 +605,9 @@ async fn exec_saved_req(
     let has_origin = raw_headers
         .iter()
         .any(|(k, _)| k.eq_ignore_ascii_case("origin"));
+    // 额度查询必须绕过缓存，避免拿到旧静态响应造成“已直连但数值不变”
+    raw_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("cache-control"));
+    raw_headers.push(("Cache-Control".to_string(), "no-cache".to_string()));
     if !has_origin {
         let ref_val = raw_headers
             .iter()
@@ -668,6 +672,28 @@ async fn exec_saved_req(
     Ok((status, text, cookies_changed))
 }
 
+fn gemini_fp_trusted(fp: &Value, extracted: &GeminiExtract) -> bool {
+    let version = fp.get("version").and_then(|v| v.as_i64()).unwrap_or(1);
+    let ts_locked = fp
+        .get("ts_rel_path")
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if version < 3 || !ts_locked {
+        // 旧版/无时间戳锁定的指纹可能抓到静态配置 JSON：强制回退一次 CDP 重新校准
+        return false;
+    }
+    let now = now_unix_secs();
+    extracted
+        .current_reset_ts
+        .map(|t| t > now - 300.0)
+        .unwrap_or(false)
+        || extracted
+            .weekly_reset_ts
+            .map(|t| t > now - 300.0)
+            .unwrap_or(false)
+}
+
 async fn try_direct_gemini(
     client_lock: &Arc<AsyncMutex<Client>>,
     data_dir: &Path,
@@ -712,6 +738,11 @@ async fn try_direct_gemini(
     let Some(mut extracted) = extract_with_fingerprint(&body, &fp) else {
         return AttemptOutcome::Failed("Gemini 指纹提取失败".to_string());
     };
+    if !gemini_fp_trusted(&fp, &extracted) {
+        return AttemptOutcome::Failed(
+            "Gemini 指纹缺少重置时间锁定，需重新校准".to_string(),
+        );
+    }
     extracted.elapsed = (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0;
 
     if cookies_changed {
@@ -2283,18 +2314,20 @@ pub fn snapshot_from_cdp_batch(
     )
 }
 
-pub async fn refresh_all_direct(
+/// 通用子集刷新引擎：按位掩码只刷新指定来源（直连优先，失败按需回退 CDP）。
+pub async fn refresh_direct_subset(
     client_lock: &Arc<AsyncMutex<Client>>,
     cdp_lock: &Arc<AsyncMutex<()>>,
     data_dir: &Path,
     cfg: &AppConfig,
     cache: &mut QuotaCache,
     history: &mut HashMap<String, Vec<[f64; 2]>>,
-    skip_agy: bool,
+    targets: u8,
 ) -> QuotaSnapshot {
-    let want_gem = cfg.show_gemini;
-    let want_agy = !skip_agy && (cfg.show_ag_gemini || cfg.show_ag_cg);
-    let want_studio = cfg.show_studio;
+    let want_gem = (targets & TARGET_GEM != 0) && cfg.show_gemini;
+    let want_agy =
+        (targets & TARGET_AGY != 0) && (cfg.show_ag_gemini || cfg.show_ag_cg);
+    let want_studio = (targets & TARGET_STUDIO != 0) && cfg.show_studio;
     let prev_agy = cache.agy.clone();
     let has_profile = data_dir.join("browser_profile").is_dir();
 
@@ -2441,75 +2474,11 @@ pub async fn refresh_agy_only(
     cache: &mut QuotaCache,
     history: &mut HashMap<String, Vec<[f64; 2]>>,
 ) -> QuotaSnapshot {
-    let want_agy = cfg.show_ag_gemini || cfg.show_ag_cg;
-    let prev_agy = cache.agy.clone();
-    let has_profile = data_dir.join("browser_profile").is_dir();
-
-    let agy_res = if want_agy {
-        try_direct_agy(client_lock, data_dir, &prev_agy).await
-    } else {
-        AttemptOutcome::NoSession
-    };
-
-    let mut any_ok = false;
-    let mut any_auth_fail = false;
-    let mut any_session = false;
-    let mut errors = Vec::new();
-    let mut flash_ids = Vec::new();
-    let mut channels = default_channel_states(data_dir, cache);
-
-    let mut agy_direct_err: Option<String> = None;
-    let need_agy_cdp = match agy_res {
-        AttemptOutcome::Ok(a) => {
-            any_ok = true;
-            any_session = true;
-            channels.agy = "已直连".to_string();
-            apply_agy_cache(cfg, cache, history, &mut flash_ids, a);
-            false
-        }
-        AttemptOutcome::RateLimited(msg) => {
-            any_session = true;
-            errors.push(msg);
-            false
-        }
-        AttemptOutcome::AuthFailed(msg) | AttemptOutcome::Failed(msg) => {
-            any_session = true;
-            agy_direct_err = Some(msg);
-            true
-        }
-        AttemptOutcome::NoSession => want_agy && has_profile,
-    };
-
-    if need_agy_cdp {
-        let _cdp_guard = cdp_lock.lock().await;
-        let batch = cdp::calibrate_batch_cdp(data_dir, false, true, false).await;
-        apply_cdp_batch_result(
-            cfg,
-            cache,
-            history,
-            batch,
-            &mut any_ok,
-            &mut any_session,
-            &mut any_auth_fail,
-            &mut flash_ids,
-            &mut channels,
-            &mut errors,
-            (None, agy_direct_err, None),
-        );
+    let mut targets = 0u8;
+    if cfg.show_ag_gemini || cfg.show_ag_cg {
+        targets |= TARGET_AGY;
     }
-
-    finalize_snapshot(
-        data_dir,
-        cfg,
-        cache,
-        history,
-        any_ok,
-        any_session,
-        any_auth_fail,
-        errors,
-        flash_ids,
-        channels,
-    )
+    refresh_direct_subset(client_lock, cdp_lock, data_dir, cfg, cache, history, targets).await
 }
 
 pub async fn calibrate_all_cdp<F>(

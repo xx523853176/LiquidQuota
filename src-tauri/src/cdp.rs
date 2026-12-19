@@ -1418,6 +1418,9 @@ fn detect_pool_ts_rel_path(
         if let Some(tw) = target_wk_ts {
             err += (wk_ts - tw).abs();
         }
+        if (target_cur_ts.is_some() || target_wk_ts.is_some()) && err > 12.0 * 3600.0 {
+            continue;
+        }
         let key_hint = p
             .iter()
             .map(PathKey::key_hint_str)
@@ -1464,6 +1467,8 @@ fn fingerprint_api_response(
     let mut cur_cands: Vec<(Vec<PathKey>, f64, bool, f64)> = Vec::new();
     let mut wk_cands: Vec<(Vec<PathKey>, f64, bool, f64)> = Vec::new();
     let mut has_ts_cand = false;
+    let mut has_matching_ts = false;
+    const TS_MATCH_TOL: f64 = 12.0 * 3600.0;
 
     for (path, val) in leaves {
         if let Value::Number(n) = val {
@@ -1479,6 +1484,15 @@ fn fingerprint_api_response(
         if let Some(ts_sec) = parse_any_ts(val) {
             if ts_sec >= now - 1800.0 && ts_sec <= now + 16.0 * 86400.0 {
                 has_ts_cand = true;
+                if target_cur_ts
+                    .map(|t| (ts_sec - t).abs() <= TS_MATCH_TOL)
+                    .unwrap_or(false)
+                    || target_wk_ts
+                        .map(|t| (ts_sec - t).abs() <= TS_MATCH_TOL)
+                        .unwrap_or(false)
+                {
+                    has_matching_ts = true;
+                }
             }
         }
     }
@@ -1576,27 +1590,47 @@ fn fingerprint_api_response(
                     detect_pool_discriminator(item_cur, item_wk, val_rel_path);
                 let ts_rel_path =
                     detect_pool_ts_rel_path(item_cur, item_wk, target_cur_ts, target_wk_ts);
-                let lock_bonus = (if id_rel_path.is_some() { 4.0 } else { 0.0 })
-                    + (if ts_rel_path.is_some() { 2.0 } else { 0.0 });
-                let fp = json!({
-                    "version": 3,
-                    "list_path": path_to_json(list_path),
-                    "val_rel_path": path_to_json(val_rel_path),
-                    "scale": hit.cs,
-                    "inv": hit.cinv,
-                    "id_rel_path": id_rel_path.as_ref().map(|p| path_to_json(p)).unwrap_or(Value::Null),
-                    "cur_id": cur_id,
-                    "wk_id": wk_id,
-                    "ts_rel_path": ts_rel_path.as_ref().map(|p| path_to_json(p)).unwrap_or(Value::Null),
-                    "cur_idx": cur_idx,
-                    "wk_idx": wk_idx,
-                });
-                return Some((hit.score - lock_bonus, fp));
+                // v3 同构池必须能锁定未来重置时间戳，否则拒绝（低用量下静态配置 JSON 易被 ±0.6 容差误命中）
+                if let Some(ts_rel) = ts_rel_path {
+                    let lock_bonus = (if id_rel_path.is_some() { 4.0 } else { 0.0 }) + 2.0;
+                    let fp = json!({
+                        "version": 3,
+                        "list_path": path_to_json(list_path),
+                        "val_rel_path": path_to_json(val_rel_path),
+                        "scale": hit.cs,
+                        "inv": hit.cinv,
+                        "id_rel_path": id_rel_path.as_ref().map(|p| path_to_json(p)).unwrap_or(Value::Null),
+                        "cur_id": cur_id,
+                        "wk_id": wk_id,
+                        "ts_rel_path": path_to_json(&ts_rel),
+                        "cur_idx": cur_idx,
+                        "wk_idx": wk_idx,
+                    });
+                    return Some((hit.score - lock_bonus, fp));
+                }
             }
         }
     }
 
-    if !has_ts_cand && dom_cur <= 5.0 && dom_wk <= 5.0 {
+    // v1 兜底同样要求：响应中有未来重置时间戳；已知重置时间时必须有匹配时间戳；路径需有额度语义
+    if !has_ts_cand {
+        return None;
+    }
+    let targets_unknown = target_cur_ts.is_none() && target_wk_ts.is_none();
+    if !targets_unknown && !has_matching_ts {
+        return None;
+    }
+    let path_hint = hit
+        .cp
+        .iter()
+        .chain(hit.wp.iter())
+        .map(|k| k.key_hint_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let quota_path = ["usage", "percent", "pool", "quota", "limit", "remaining", "credit"]
+        .iter()
+        .any(|k| path_hint.contains(k));
+    if targets_unknown && !quota_path {
         return None;
     }
     let fp = json!({
@@ -2817,7 +2851,39 @@ pub async fn calibrate_on_existing_port(
 
 #[cfg(test)]
 mod tests {
-    use super::is_google_login_url;
+    use super::{fingerprint_api_response, is_google_login_url};
+    use serde_json::json;
+
+    #[test]
+    fn fingerprint_rejects_low_usage_static_config() {
+        // 低用量 4% / 7%：静态配置 JSON 恰好含 4 和 7 常量，旧逻辑会被 ±0.6 容差误命中
+        let body = r#"{"config":{"min":4,"max":7,"enabled":true}}"#;
+        let fp = fingerprint_api_response(body, Some(4.0), Some(7.0), "", "");
+        assert!(fp.is_none());
+    }
+
+    #[test]
+    fn fingerprint_requires_reset_timestamp_for_sibling_pools() {
+        let now_ms = ((crate::api_client::now_unix_secs() + 3600.0) as i64) * 1000;
+        let wk_ms = ((crate::api_client::now_unix_secs() + 86_400.0) as i64) * 1000;
+        let body = json!({
+            "quota": {
+                "pools": [
+                    { "pct": 4, "remainingCredits": "100", "resetAt": now_ms },
+                    { "pct": 7, "remainingCredits": "200", "resetAt": wk_ms }
+                ]
+            }
+        })
+        .to_string();
+        let (_, fp) = fingerprint_api_response(&body, Some(4.0), Some(7.0), "", "")
+            .expect("带未来重置时间戳的真实额度结构应命中");
+        assert_eq!(fp.get("version").and_then(|v| v.as_i64()), Some(3));
+        assert!(fp
+            .get("ts_rel_path")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false));
+    }
 
     #[test]
     fn test_is_google_login_url() {
