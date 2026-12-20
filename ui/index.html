@@ -2123,6 +2123,26 @@ function fmtWbMiniDate(ts) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function fmtWbMiniNum(v) {
+  const n = Number(v || 0);
+  if (!Number.isFinite(n)) return "0";
+  return Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1);
+}
+
+function sortWbPackagesByExpire(packages) {
+  return (Array.isArray(packages) ? packages : [])
+    .filter((p) => Number(p?.total || 0) > 0)
+    .slice()
+    .sort((a, b) => {
+      const ea = Number(a?.expire_at || 0);
+      const eb = Number(b?.expire_at || 0);
+      if (ea > 0 && eb > 0) return ea - eb;
+      if (ea > 0) return -1;
+      if (eb > 0) return 1;
+      return 0;
+    });
+}
+
 function renderWbMini() {
   const el = document.getElementById("wbMini");
   const val = document.getElementById("wbMiniVal");
@@ -2137,10 +2157,27 @@ function renderWbMini() {
   const b = wbBillingCache;
   const sum = wbSummaryCache;
   let text = "";
+  let tip = "打开用量洞察查看 WorkBuddy 积分池";
   if (b && b.logged_in) {
-    text = `余额 ${Number(b.remaining || 0).toFixed(1)} 分`;
-    if (b.nearest_expire_at) {
-      text += ` · ${fmtWbMiniDate(b.nearest_expire_at)} 到期`;
+    const pkgs = sortWbPackagesByExpire(b.packages);
+    const rem = Number(b.remaining || 0);
+    if (pkgs.length > 0) {
+      const p0 = pkgs[0];
+      const t0 = Number(p0.total || 0);
+      const u0 = p0.used != null ? Number(p0.used) : Math.max(0, t0 - Number(p0.remaining || 0));
+      const exp0 = p0.expire_at ? `${fmtWbMiniDate(p0.expire_at)}到期` : "长期";
+      text = `余 ${fmtWbMiniNum(rem)} · ${exp0} ${fmtWbMiniNum(u0)}/${fmtWbMiniNum(t0)}${pkgs.length > 1 ? ` (+${pkgs.length - 1})` : ""}`;
+      tip = pkgs.map((p) => {
+        const pt = Number(p.total || 0);
+        const pu = p.used != null ? Number(p.used) : Math.max(0, pt - Number(p.remaining || 0));
+        const pe = p.expire_at ? `${fmtWbMiniDate(p.expire_at)}到期` : "长期有效";
+        return `${pe} · ${p.name || "积分包"}: 已用 ${fmtWbMiniNum(pu)}/${fmtWbMiniNum(pt)}`;
+      }).join("\n");
+    } else {
+      text = `余额 ${rem.toFixed(1)} 分`;
+      if (b.nearest_expire_at) {
+        text += ` · ${fmtWbMiniDate(b.nearest_expire_at)} 到期`;
+      }
     }
   } else if (sum && (Number(sum.total_credits || 0) > 0 || Number(sum.total_requests || 0) > 0)) {
     text = `累计 ${Number(sum.total_credits || 0).toFixed(1)} 分`;
@@ -2148,6 +2185,7 @@ function renderWbMini() {
   } else {
     text = "登录同步余额与到期";
   }
+  el.title = tip;
   val.textContent = text;
   const wasHidden = el.style.display === "none";
   if (wasHidden || text !== wbMiniLastText) {

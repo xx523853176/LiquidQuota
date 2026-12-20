@@ -1054,6 +1054,43 @@ async fn capture_cookies_from_cdp(cdp: &mut cdp::MiniCdpClient) -> (HashMap<Stri
     build_cookies_from_list(&cookies)
 }
 
+fn build_wb_trigger_fetch_js() -> String {
+    let paid_body = json!({
+        "PageNumber": 1,
+        "PageSize": 100,
+        "PackageCodes": PAID_CODES,
+        "Status": [0, 3],
+        "IsDisplayTotalInfo": true,
+        "NeedRenewInfo": true
+    })
+    .to_string();
+    let free_body = json!({
+        "PageNumber": 1,
+        "PageSize": 100,
+        "PackageCodes": FREE_CODES,
+        "Status": [0, 3],
+        "IsDisplayTotalInfo": true,
+        "OnlyValidPeriod": true
+    })
+    .to_string();
+    let paid_lit = serde_json::to_string(&paid_body).unwrap_or_else(|_| "\"{}\"".to_string());
+    let free_lit = serde_json::to_string(&free_body).unwrap_or_else(|_| "\"{}\"".to_string());
+    format!(
+        r#"(() => {{
+  const opts = (b) => ({{
+    method: 'POST',
+    credentials: 'include',
+    headers: {{ 'Content-Type': 'application/json', 'X-Client-Platform': 'web' }},
+    body: b
+  }});
+  try {{ fetch('/billing/meter/get-user-resource-summary', opts('{{}}')); }} catch (e) {{}}
+  try {{ fetch('/billing/meter/get-user-resource-paid-packages', opts({paid_lit})); }} catch (e) {{}}
+  try {{ fetch('/billing/meter/get-user-resource-free-packages', opts({free_lit})); }} catch (e) {{}}
+  return true;
+}})()"#
+    )
+}
+
 fn pick_wb_target(pages: &[(String, String)]) -> Option<(String, String)> {
     pages
         .iter()
@@ -1104,6 +1141,7 @@ where
         let mut summary_captured_at: Option<Instant> = None;
 
         let mut summary_req_seen = false;
+        let mut triggered_fetch_once = false;
         let mut reloaded_once = false;
         let mut navigated_to_plans_once = false;
         let mut navigating_emitted = false;
@@ -1367,9 +1405,27 @@ where
                         }
                         wb_other_page_since = None;
                         let since = plans_page_since.get_or_insert_with(Instant::now);
-                        if !reloaded_once
+                        if !triggered_fetch_once
+                            && summary_captured_at.is_none()
                             && !summary_req_seen
-                            && since.elapsed() >= Duration::from_secs_f64(2.5)
+                            && since.elapsed() >= Duration::from_secs_f64(1.5)
+                        {
+                            triggered_fetch_once = true;
+                            let _ = cdp_client
+                                .call(
+                                    "Runtime.evaluate",
+                                    json!({
+                                        "expression": build_wb_trigger_fetch_js(),
+                                        "awaitPromise": false,
+                                        "returnByValue": false
+                                    }),
+                                    Duration::from_secs(3),
+                                )
+                                .await;
+                        }
+                        if !reloaded_once
+                            && summary_captured_at.is_none()
+                            && since.elapsed() >= Duration::from_secs_f64(3.2)
                         {
                             reloaded_once = true;
                             let _ = cdp_client
@@ -1683,5 +1739,15 @@ mod tests {
         assert!(validate_wb_response(200, top_level, true).is_err());
         let ok = validate_wb_response(200, top_level, false).unwrap();
         assert!(ok.get("Packages").is_some());
+
+        // 4) Runtime.evaluate 主动触发 fetch 脚本包含三个只读接口、凭据与 PackageCodes
+        let js = build_wb_trigger_fetch_js();
+        assert!(js.contains("/billing/meter/get-user-resource-summary"));
+        assert!(js.contains("/billing/meter/get-user-resource-paid-packages"));
+        assert!(js.contains("/billing/meter/get-user-resource-free-packages"));
+        assert!(js.contains("credentials: 'include'"));
+        assert!(js.contains("X-Client-Platform"));
+        assert!(js.contains(PAID_CODES[0]));
+        assert!(js.contains(FREE_CODES[0]));
     }
 }

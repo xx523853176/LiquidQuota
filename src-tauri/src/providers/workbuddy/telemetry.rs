@@ -9,7 +9,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -61,6 +61,7 @@ struct ModelConfigEntry {
 
 #[derive(Clone, Debug, Default)]
 struct SessionRow {
+    id: String,
     status: String,
     last_activity_ms: i64,
     updated_ms: i64,
@@ -160,6 +161,8 @@ pub struct WorkbuddySummary {
     pub today_credits: f64,
     pub today_requests: u32,
     pub working_sessions: u32,
+    pub active_session_ids: Vec<String>,
+    pub session_states: HashMap<String, String>,
     pub latest_status: String,
     pub latest_model: String,
     pub latest_model_name: String,
@@ -693,17 +696,24 @@ impl WorkbuddyTelemetry {
         };
         let _ = con.busy_timeout(std::time::Duration::from_millis(200));
 
+        let (id_col, title_col, ws_col) = probe_sessions_columns(&con);
+        let id_expr = id_col
+            .as_ref()
+            .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
+            .unwrap_or_else(|| "''".to_string());
+        let sessions_sql = format!(
+            "SELECT {id_expr}, COALESCE(CAST(status AS TEXT), ''), COALESCE(last_activity_at, 0), COALESCE(updated_at, 0), COALESCE(deleted_at, 0), COALESCE(model, '') FROM sessions"
+        );
         let mut sessions = Vec::new();
-        if let Ok(mut stmt) = con.prepare(
-            "SELECT status, COALESCE(last_activity_at, 0), COALESCE(updated_at, 0), COALESCE(deleted_at, 0), COALESCE(model, '') FROM sessions",
-        ) {
+        if let Ok(mut stmt) = con.prepare(&sessions_sql) {
             if let Ok(rows) = stmt.query_map([], |r| {
                 Ok(SessionRow {
-                    status: r.get::<_, String>(0)?,
-                    last_activity_ms: r.get::<_, i64>(1)?,
-                    updated_ms: r.get::<_, i64>(2)?,
-                    deleted_at: r.get::<_, i64>(3)?,
-                    model: r.get::<_, String>(4)?,
+                    id: r.get::<_, String>(0)?,
+                    status: r.get::<_, String>(1)?,
+                    last_activity_ms: r.get::<_, i64>(2)?,
+                    updated_ms: r.get::<_, i64>(3)?,
+                    deleted_at: r.get::<_, i64>(4)?,
+                    model: r.get::<_, String>(5)?,
                 })
             }) {
                 for row in rows.flatten() {
@@ -715,7 +725,6 @@ impl WorkbuddyTelemetry {
             self.sessions = sessions;
         }
 
-        let (id_col, title_col, ws_col) = probe_sessions_columns(&con);
         if let Some(id_c) = id_col {
             if title_col.is_some() || ws_col.is_some() {
                 let title_expr = title_col
@@ -958,12 +967,18 @@ impl WorkbuddyTelemetry {
             }
         }
 
-        let mult_items: Vec<(String, f64, Option<f64>)> = models_acc
+        let mult_items: Vec<(String, f64, Option<f64>, f64, u32)> = models_acc
             .keys()
             .filter_map(|model| {
                 let fit = model_fits.get(model)?;
                 let nom = self.model_cfg.get(model).and_then(|c| c.nominal_multiplier);
-                Some((model.clone(), fit.composite_per_m, nom))
+                Some((
+                    model.clone(),
+                    fit.composite_per_m,
+                    nom,
+                    fit.r_squared,
+                    fit.sample_count,
+                ))
             })
             .collect();
         let (empirical_base_credits_per_m, mult_map) = compute_wb_empirical_multipliers(&mult_items);
@@ -1182,6 +1197,27 @@ impl WorkbuddyTelemetry {
             .filter(|r| r.last_ts_ms > 0)
             .max_by_key(|r| r.last_ts_ms);
         let now_ms = (unix_now_secs() * 1000.0) as i64;
+        let mut active_set: HashSet<String> = HashSet::new();
+        for s in &live_sessions {
+            if s.status.eq_ignore_ascii_case("working") && !s.id.trim().is_empty() {
+                active_set.insert(s.id.trim().to_string());
+            }
+        }
+        for req in self.requests.values() {
+            if !req.terminal
+                && req.last_ts_ms > 0
+                && now_ms - req.last_ts_ms < 180_000
+                && !req.session_id.trim().is_empty()
+            {
+                active_set.insert(req.session_id.trim().to_string());
+            }
+        }
+        let mut active_session_ids: Vec<String> = active_set.into_iter().collect();
+        active_session_ids.sort();
+        let session_states: HashMap<String, String> = active_session_ids
+            .iter()
+            .map(|id| (id.clone(), "working".to_string()))
+            .collect();
 
         let (latest_status, latest_model) = if working_sessions > 0 {
             ("working".to_string(), latest_session.map(|s| s.model.clone()).unwrap_or_default())
@@ -1216,6 +1252,8 @@ impl WorkbuddyTelemetry {
             today_credits: round2(today_credits),
             today_requests,
             working_sessions,
+            active_session_ids,
+            session_states,
             latest_status,
             latest_model,
             latest_model_name,
@@ -1238,12 +1276,13 @@ impl WorkbuddyTelemetry {
     pub fn signature(&self) -> String {
         let s = self.summary();
         format!(
-            "{}:{}:{}:{}:{}:{:?}",
+            "{}:{}:{}:{}:{}:{:?}:{:?}",
             s.total_requests,
             s.total_credits,
             s.today_credits,
             s.working_sessions,
             s.latest_status,
+            s.active_session_ids,
             s.models.iter().map(|m| (m.model.clone(), m.requests, m.credits)).collect::<Vec<_>>()
         )
     }
@@ -1428,6 +1467,11 @@ mod tests {
         assert_eq!(s.total_requests, 2);
         assert!((s.total_credits - 1.61).abs() < 1e-6, "total {}", s.total_credits);
         assert_eq!(s.working_sessions, 1);
+        assert_eq!(s.active_session_ids, vec!["sess-1".to_string()]);
+        assert_eq!(
+            s.session_states.get("sess-1").map(String::as_str),
+            Some("working")
+        );
         assert_eq!(s.latest_status, "working");
         assert_eq!(s.models.len(), 1);
         assert_eq!(s.models[0].model, "deepseek-v4.1-flash");
@@ -1626,6 +1670,22 @@ mod tests {
             ));
             jsonl.push('\n');
         }
+        // pro 模型 8 条，率 = 2.00 (标称 x1.00 -> k_i = 2.00)，落在第三簇（间隔 20s -> 7*20=140s）
+        for i in 0..8_i64 {
+            let rid = format!("p-{i}");
+            let ts = now_ms - 800_000 + i * 20_000;
+            let miss = 25_000 + (i % 4) * 12_000;
+            let hit = 180_000 + ((i * 2) % 5) * 70_000;
+            let comp = 6_000 + (i % 2) * 4_000;
+            let prompt = miss + hit;
+            let cr_exact = (miss as f64 * 2.00 + hit as f64 * 2.00 + comp as f64 * 2.00) / 1_000_000.0;
+            credit_map.insert(rid.clone(), serde_json::json!(cr_exact));
+            jsonl.push_str(&format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s-fit","providerData":{{"conversationRequestId":"{}","model":"model-pro","rawUsage":{{"prompt_tokens":{},"prompt_cache_hit_tokens":{},"completion_tokens":{}}}}}}}"#,
+                ts, rid, prompt, hit, comp
+            ));
+            jsonl.push('\n');
+        }
         // 额外 1 条孤立请求（仅有 1 条的 model-solo，落在当前 +30s）
         let ts_solo = now_ms - 10_000;
         credit_map.insert("solo-1".to_string(), serde_json::json!(0.40));
@@ -1641,6 +1701,7 @@ mod tests {
             r#"{"product-config-snapshot":{"data":{"models":[
                 {"id":"model-flash","name":"Model Flash","vendor":"ds","credits":"x0.11"},
                 {"id":"model-mid","name":"Model Mid","vendor":"ant","credits":"x0.50"},
+                {"id":"model-pro","name":"Model Pro","vendor":"ant","credits":"x1.00"},
                 {"id":"model-solo","name":"Model Solo","vendor":"oai","credits":"x1.00"}
             ]}}}"#,
         );
@@ -1670,18 +1731,97 @@ mod tests {
         let mm = s.models.iter().find(|m| m.model == "model-mid").unwrap();
         assert!((mm.composite_per_m.unwrap() - 1.30).abs() < 0.02, "mm={:?}", mm.composite_per_m);
 
-        // k_i: flash=0.22/0.11=2.0, mid=1.30/0.50=2.6 => median=2.3
-        assert!(s.empirical_base_credits_per_m.is_some());
-        assert!(mm.est_multiplier.unwrap() > 0.50);
-        assert!(mm.multiplier_dev_pct.unwrap() > 0.0);
+        // k_i: flash=0.22/0.11=2.0, pro=2.00/1.00=2.0, mid=1.30/0.50=2.6 => median=2.0
+        assert!((s.empirical_base_credits_per_m.unwrap() - 2.0).abs() < 0.02);
+        assert!((mm.est_multiplier.unwrap() - 0.65).abs() < 0.02);
+        assert!((mm.multiplier_dev_pct.unwrap() - 30.0).abs() < 2.0);
 
-        // active_secs: 210 + 140 + 30 = 380s
-        assert_eq!(s.active_secs, 380);
+        // active_secs: flash (-1200s..-990s)、pro (-800s..-660s，间隔190s<=300s)、mid (-500s..-360s，间隔160s<=300s) 合并为 840s，solo (-10s，间隔350s>300s) 为 30s => 870s
+        assert_eq!(s.active_secs, 870);
         // tier_presets
         assert_eq!(s.tier_presets.len(), 5);
         // daily_model_rates 包含 model-flash, model-mid, model-solo
         assert!(s.daily_model_rates.iter().any(|d| d.model == "model-flash" && d.sample_count == 8));
         assert!(s.daily_model_rates.iter().any(|d| d.model == "model-solo" && d.sample_count == 1 && d.composite_per_m > 0.0));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skips_wb_empirical_multipliers_when_fewer_than_three_qualified_models() {
+        let root = std::env::temp_dir().join(format!("wb_tel_two_mod_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        let mut jsonl = String::new();
+        let mut credit_map = serde_json::Map::new();
+        for (prefix, mid, rate, base_ts) in [
+            ("a", "model-a", 0.22_f64, now_ms - 900_000),
+            ("b", "model-b", 1.80_f64, now_ms - 400_000),
+        ] {
+            for i in 0..8_i64 {
+                let rid = format!("{prefix}-{i}");
+                let ts = base_ts + i * 20_000;
+                let miss = 20_000 + (i % 4) * 10_000;
+                let hit = 150_000 + ((i * 3) % 4) * 60_000;
+                let comp = 5_000 + (i % 3) * 3_000;
+                let prompt = miss + hit;
+                let cr = (miss as f64 + hit as f64 + comp as f64) * rate / 1_000_000.0;
+                credit_map.insert(rid.clone(), serde_json::json!(cr));
+                jsonl.push_str(&format!(
+                    r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s-two","providerData":{{"conversationRequestId":"{}","model":"{}","rawUsage":{{"prompt_tokens":{},"prompt_cache_hit_tokens":{},"completion_tokens":{}}}}}}}"#,
+                    ts, rid, mid, prompt, hit, comp
+                ));
+                jsonl.push('\n');
+            }
+        }
+        // 非终态活跃请求应将对应 sessionId 标记为 working（即使 sessions 表无 id 列）
+        jsonl.push_str(&format!(
+            r#"{{"type":"reasoning","timestamp":{},"sessionId":"s-live-req","providerData":{{"conversationRequestId":"req-live","model":"model-a"}}}}"#,
+            now_ms - 5_000
+        ));
+        jsonl.push('\n');
+
+        write_file(&root.join("projects").join("ws").join("two.jsonl"), &jsonl);
+        write_file(
+            &root.join("storage").join("u").join("scoped").join("c").join("wb-product-config.json"),
+            r#"{"product-config-snapshot":{"data":{"models":[
+                {"id":"model-a","name":"Model A","vendor":"ds","credits":"x0.11"},
+                {"id":"model-b","name":"Model B","vendor":"ant","credits":"x0.50"}
+            ]}}}"#,
+        );
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('completed',?1,?1,0,'model-a')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s-two',?1,?2)",
+                rusqlite::params![now_ms, serde_json::Value::Object(credit_map).to_string()],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+        assert!(s.empirical_base_credits_per_m.is_none());
+        for m in &s.models {
+            assert!(m.est_multiplier.is_none(), "model={} est={:?}", m.model, m.est_multiplier);
+            assert!(m.multiplier_dev_pct.is_none(), "model={} dev={:?}", m.model, m.multiplier_dev_pct);
+        }
+        assert!(s.active_session_ids.contains(&"s-live-req".to_string()));
+        assert_eq!(
+            s.session_states.get("s-live-req").map(String::as_str),
+            Some("working")
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

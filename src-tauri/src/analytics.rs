@@ -411,13 +411,15 @@ pub fn estimate_weekly_ratio_k(pairs: &[(f64, f64)]) -> Option<(f64, u32)> {
 }
 
 /// 基于综合每 1M 积分消耗与标称倍率，用中位数锚定 WB 全池等效 1.0x 基准，并计算各模型实测倍率与偏离度。
+/// 硬门槛：至少有 3 个高/中可信度（`r_squared >= 0.60 && sample_count >= 6`）且带 `nominal_multiplier > 0` 的模型时才计算；
+/// 不足 3 个达标模型时返回 `(None, empty)`，避免误导性假偏差。
 pub fn compute_wb_empirical_multipliers(
-    items: &[(String, f64, Option<f64>)],
+    items: &[(String, f64, Option<f64>, f64, u32)],
 ) -> (Option<f64>, HashMap<String, (f64, Option<f64>)>) {
-    let valid: Vec<(&str, f64, Option<f64>)> = items
+    let valid: Vec<(&str, f64, Option<f64>, f64, u32)> = items
         .iter()
-        .filter(|(_, comp, _)| comp.is_finite() && *comp > 0.0)
-        .map(|(id, comp, nom)| (id.as_str(), *comp, *nom))
+        .filter(|(_, comp, _, _, _)| comp.is_finite() && *comp > 0.0)
+        .map(|(id, comp, nom, r2, cnt)| (id.as_str(), *comp, *nom, *r2, *cnt))
         .collect();
     if valid.is_empty() {
         return (None, HashMap::new());
@@ -425,38 +427,31 @@ pub fn compute_wb_empirical_multipliers(
 
     let mut ks: Vec<f64> = valid
         .iter()
-        .filter_map(|(_, comp, nom)| {
+        .filter_map(|(_, comp, nom, r2, cnt)| {
+            if !r2.is_finite() || *r2 < 0.60 || *cnt < 6 {
+                return None;
+            }
             nom.filter(|n| n.is_finite() && *n > 0.0)
                 .map(|n| comp / n)
         })
         .collect();
 
-    let mut out = HashMap::with_capacity(valid.len());
-    if ks.len() >= 2 {
-        let Some(k_base) = median_f64(&mut ks).filter(|k| k.is_finite() && *k > 0.0) else {
-            return (None, HashMap::new());
-        };
-        for (id, comp, nom_opt) in valid {
-            let est_mult = comp / k_base;
-            let dev_pct = nom_opt
-                .filter(|n| n.is_finite() && *n > 0.0)
-                .map(|nom| (est_mult / nom - 1.0) * 100.0);
-            out.insert(id.to_string(), (est_mult, dev_pct));
-        }
-        (Some(k_base), out)
-    } else {
-        let min_comp = valid
-            .iter()
-            .map(|(_, comp, _)| *comp)
-            .fold(f64::INFINITY, f64::min);
-        if !min_comp.is_finite() || min_comp <= 0.0 {
-            return (None, HashMap::new());
-        }
-        for (id, comp, _) in valid {
-            out.insert(id.to_string(), (comp / min_comp, None));
-        }
-        (Some(min_comp), out)
+    if ks.len() < 3 {
+        return (None, HashMap::new());
     }
+
+    let Some(k_base) = median_f64(&mut ks).filter(|k| k.is_finite() && *k > 0.0) else {
+        return (None, HashMap::new());
+    };
+    let mut out = HashMap::with_capacity(valid.len());
+    for (id, comp, nom_opt, _, _) in valid {
+        let est_mult = comp / k_base;
+        let dev_pct = nom_opt
+            .filter(|n| n.is_finite() && *n > 0.0)
+            .map(|nom| (est_mult / nom - 1.0) * 100.0);
+        out.insert(id.to_string(), (est_mult, dev_pct));
+    }
+    (Some(k_base), out)
 }
 
 #[cfg(test)]
@@ -588,9 +583,9 @@ mod tests {
 
         // 无 1.0x 模型（只有 x0.11 / x0.50 / x2.00），其中 x0.50 实测偏高 +30%
         let items = vec![
-            ("flash".to_string(), 0.22, Some(0.11)), // k_i = 2.0
-            ("mid".to_string(), 1.30, Some(0.50)),   // k_i = 2.6 (+30%)
-            ("pro".to_string(), 4.00, Some(2.00)),   // k_i = 2.0
+            ("flash".to_string(), 0.22, Some(0.11), 0.92, 12), // k_i = 2.0
+            ("mid".to_string(), 1.30, Some(0.50), 0.88, 10),   // k_i = 2.6 (+30%)
+            ("pro".to_string(), 4.00, Some(2.00), 0.75, 6),    // k_i = 2.0
         ];
         let (base_opt, mults) = compute_wb_empirical_multipliers(&items);
         let base = base_opt.expect("median base");
@@ -602,15 +597,15 @@ mod tests {
         assert!((mults["pro"].0 - 2.00).abs() < 1e-9);
         assert!(mults["pro"].1.unwrap().abs() < 1e-9);
 
-        // 退化情形：仅 1 个带标称倍率模型 -> 最小 composite 作 1.0x，dev_pct = None
-        let single = vec![
-            ("a".to_string(), 0.5, Some(0.5)),
-            ("b".to_string(), 1.5, None),
+        // 不足 3 个达标模型（仅 2 个高可信 + 1 个样本不足/低 R²）-> 返回 (None, empty)，不输出假偏离
+        let insufficient = vec![
+            ("a".to_string(), 0.22, Some(0.11), 0.95, 10),
+            ("b".to_string(), 1.80, Some(0.50), 0.80, 8),
+            ("c".to_string(), 2.00, Some(1.00), 0.55, 10), // r_squared < 0.60
+            ("d".to_string(), 2.00, Some(1.00), 0.95, 5),  // sample_count < 6
         ];
-        let (base_deg, mults_deg) = compute_wb_empirical_multipliers(&single);
-        assert!((base_deg.unwrap() - 0.5).abs() < 1e-9);
-        assert!((mults_deg["a"].0 - 1.0).abs() < 1e-9);
-        assert!(mults_deg["a"].1.is_none());
-        assert!((mults_deg["b"].0 - 3.0).abs() < 1e-9);
+        let (base_insuff, mults_insuff) = compute_wb_empirical_multipliers(&insufficient);
+        assert!(base_insuff.is_none());
+        assert!(mults_insuff.is_empty());
     }
 }

@@ -195,6 +195,13 @@
     background: #F8FAFC;
     color: #141821;
   }
+  body.native-backdrop.native-light .ch-badge,
+  body:not(.native-backdrop).lg-light .ch-badge {
+    color: #334155;
+    border-color: rgba(15, 23, 42, 0.18);
+    background: rgba(15, 23, 42, 0.06);
+    box-shadow: none;
+  }
   body.native-backdrop.native-light .ch-badge.live,
   body:not(.native-backdrop).lg-light .ch-badge.live {
     color: #047857;
@@ -504,19 +511,19 @@
     background: var(--pill-act-bg);
   }
   .acct-body {
-    margin-top: 2px;
+    margin-top: 4px;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 8px;
   }
   .acct-sec {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
   .acct-sec-sep {
     border-top: 1px solid var(--div);
-    margin: 2px 0;
+    margin: 4px 0;
   }
   .acct-body[hidden] {
     display: none !important;
@@ -612,13 +619,13 @@
   .ch-list {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
   }
   .ch-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 21px;
+    height: 20px;
     font-size: 11.5px;
     color: var(--text-2);
   }
@@ -721,7 +728,7 @@
     font-size: 10.5px;
     line-height: 1.35;
     line-break: strict;
-    min-height: 14px;
+    min-height: 16px;
     color: var(--text-3);
     white-space: nowrap;
     overflow: hidden;
@@ -1437,8 +1444,8 @@
               </div>
             </div>
 
-            <div class="btn-row even">
-              <button class="btn" id="btnWbLogin">登录 WorkBuddy 账号</button>
+            <div class="btn-row">
+              <button class="btn primary" id="btnWbLogin">登录 WorkBuddy 账号</button>
               <button class="btn" id="btnWbRefresh">刷新余额</button>
             </div>
             <div class="status-msg" id="wbAcctHint">登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间</div>
@@ -1935,12 +1942,12 @@ let wbLoginBusy = false;
 let wbLoginState = "";
 
 const WB_LOGIN_STAGE_META = {
-  opening: { badge: "启动中...", cls: "active", hint: "正在启动 WorkBuddy 登录窗口...", kind: "info" },
-  waiting: { badge: "等待登录", cls: "active", hint: "请在新打开的窗口完成 WorkBuddy 登录，成功后自动同步余额", kind: "info" },
-  navigating: { badge: "跳转账单页", cls: "active", hint: "检测到已登录 WorkBuddy，正在自动前往积分账单页...", kind: "info" },
-  capturing: { badge: "抓取余额...", cls: "active", hint: "已进入账单页，正在抓取积分余额与到期批次...", kind: "info" },
-  calibrating: { badge: "抓取余额...", cls: "active", hint: "已进入账单页，正在抓取积分余额与到期批次...", kind: "info" },
-  verifying: { badge: "校验中...", cls: "active", hint: "正在保存并校验 WorkBuddy 登录态...", kind: "info" },
+  opening: { badge: "同步中", cls: "active", hint: "正在启动 WorkBuddy 登录窗口...", kind: "info" },
+  waiting: { badge: "同步中", cls: "active", hint: "请在新打开的窗口完成 WorkBuddy 登录，成功后自动同步余额", kind: "info" },
+  navigating: { badge: "同步中", cls: "active", hint: "检测到已登录 WorkBuddy，正在自动前往积分账单页...", kind: "info" },
+  capturing: { badge: "同步中", cls: "active", hint: "已进入账单页，正在抓取积分余额与到期批次...", kind: "info" },
+  calibrating: { badge: "同步中", cls: "active", hint: "已进入账单页，正在抓取积分余额与到期批次...", kind: "info" },
+  verifying: { badge: "同步中", cls: "active", hint: "正在保存并校验 WorkBuddy 登录态...", kind: "info" },
 };
 
 function applyWbBadge(text, badgeCls = "") {
@@ -1995,37 +2002,57 @@ function renderWbBilling() {
   if (btnLogin) btnLogin.disabled = false;
   if (btnRefresh) btnRefresh.disabled = false;
   if (wbLoginState === "cancelled") {
-    applyWbBadge("已取消", "");
-    setWbHint("已取消 WorkBuddy 登录", "");
-    if (btnLogin) btnLogin.textContent = (b && b.logged_in) ? "重新登录 WorkBuddy" : "登录 WorkBuddy 账号";
+    if (b && b.logged_in) {
+      applyWbBadge("已直连", "live");
+      setWbHint("已取消重新登录", "");
+      if (btnLogin) {
+        btnLogin.textContent = "重新登录 WorkBuddy";
+        btnLogin.classList.remove("primary");
+      }
+    } else {
+      applyWbBadge("未登录", "warn");
+      setWbHint("已取消 WorkBuddy 登录", "");
+      if (btnLogin) {
+        btnLogin.textContent = "登录 WorkBuddy 账号";
+        btnLogin.classList.add("primary");
+      }
+    }
     updateAcctHealth();
     return;
   }
   if (!b || (!b.logged_in && !b.updated_at && !b.error)) {
-    applyWbBadge("未登录", currentConfig.show_workbuddy ? "warn" : "");
+    applyWbBadge("未登录", "warn");
     setWbHint("登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间", "");
-    if (btnLogin) btnLogin.textContent = "登录 WorkBuddy 账号";
+    if (btnLogin) {
+      btnLogin.textContent = "登录 WorkBuddy 账号";
+      btnLogin.classList.add("primary");
+    }
     updateAcctHealth();
     return;
   }
   if (!b.logged_in) {
     const err = String(b.error || "");
-    const isAuthErr = /失效|尚未登录|未登录|Cookie/.test(err);
-    applyWbBadge(err ? (isAuthErr ? "登录已失效" : "同步失败") : "未登录", "warn");
+    applyWbBadge(err ? "已失效" : "未登录", "warn");
     setWbHint(err || "请点击「登录 WorkBuddy 账号」重新登录", err ? "err" : "");
-    if (btnLogin) btnLogin.textContent = "重新登录 WorkBuddy";
+    if (btnLogin) {
+      btnLogin.textContent = "重新登录 WorkBuddy";
+      btnLogin.classList.add("primary");
+    }
     updateAcctHealth();
     return;
   }
   const rem = Number(b.remaining || 0);
   const near = b.nearest_expire_at ? `${fmtWbDate(b.nearest_expire_at)} ${wbExpireDayText(b.nearest_expire_at)}` : "";
-  applyWbBadge(`已登录 · 余 ${rem.toFixed(1)} 积分`, "live");
-  const parts = [];
+  applyWbBadge("已直连", "live");
+  const parts = [`余额 ${rem.toFixed(1)} 积分`];
   if (b.plan_name) parts.push(`套餐 ${b.plan_name}`);
   if (b.nearest_expire_at) parts.push(`最近到期 ${near}`);
   if (b.updated_at) parts.push(`更新于 ${fmtWbDate(b.updated_at).slice(6)}`);
-  setWbHint(parts.length ? parts.join(" · ") : "已登录，暂无积分批次", "ok");
-  if (btnLogin) btnLogin.textContent = "重新登录 WorkBuddy";
+  setWbHint(parts.join(" · "), "ok");
+  if (btnLogin) {
+    btnLogin.textContent = "重新登录 WorkBuddy";
+    btnLogin.classList.remove("primary");
+  }
   updateAcctHealth();
 }
 
@@ -2338,7 +2365,7 @@ document.getElementById("btnWbLogin")?.addEventListener("click", async () => {
 
 document.getElementById("btnWbRefresh")?.addEventListener("click", async () => {
   wbLoginState = "refreshing";
-  applyWbBadge("刷新中...", "active");
+  applyWbBadge("同步中", "active");
   setWbHint("正在刷新 WorkBuddy 余额...", "info");
   try {
     wbBillingCache = await invoke("refresh_wb_billing");

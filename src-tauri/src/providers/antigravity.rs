@@ -1,6 +1,6 @@
 use crate::analytics::{
-    estimate_weekly_ratio_k, fit_three_rates, median_f64, solve_three_weights,
-    weighted_equiv_tokens, RawCalibObs,
+    compute_composite_per_m, estimate_weekly_ratio_k, fit_three_rates, median_f64,
+    solve_three_weights, weighted_equiv_tokens, RawCalibObs,
 };
 use crate::config::atomic_write_json;
 use crate::pricing::{
@@ -4293,21 +4293,33 @@ impl LocalTelemetry {
                     None => (None, None, None, None, None, String::new(), 0),
                 };
 
-                let cap_5h_tokens = tokens_per_pct
-                    .filter(|&v| v > 0.0)
-                    .map(|t| t * 100.0)
-                    .or_else(|| {
-                        composite_per_m
-                            .filter(|&c| c > 0.0)
-                            .map(|c| (100.0 / c) * 1_000_000.0)
-                    });
-                let cap_5h_usd = cap_5h_tokens.map(|cap_tok| {
-                    if let Some(c) = calib_entry.filter(|c| c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0)
+                let (in_rate, cache_read_rate, out_rate) =
+                    model_rates_with_pricing(&self.pricing, &model_id);
+                let blended_usd_per_m =
+                    compute_composite_per_m(in_rate, cache_read_rate, out_rate);
+
+                let has_composite = composite_per_m.filter(|&c| c > 0.0).is_some();
+                let cap_5h_tokens = composite_per_m
+                    .filter(|&c| c > 0.0)
+                    .map(|c| (100.0 / c) * 1_000_000.0)
+                    .or_else(|| tokens_per_pct.filter(|&v| v > 0.0).map(|t| t * 100.0));
+                let cap_5h_usd = cap_5h_tokens.and_then(|cap_tok| {
+                    if has_composite {
+                        if blended_usd_per_m > 0.0 {
+                            Some((cap_tok / 1_000_000.0) * blended_usd_per_m)
+                        } else {
+                            calib_entry
+                                .filter(|c| c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0)
+                                .map(|c| (c.sum_usd / c.sum_pct_usd) * 100.0)
+                        }
+                    } else if let Some(c) =
+                        calib_entry.filter(|c| c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0)
                     {
-                        (c.sum_usd / c.sum_pct_usd) * 100.0
+                        Some((c.sum_usd / c.sum_pct_usd) * 100.0)
+                    } else if blended_usd_per_m > 0.0 {
+                        Some((cap_tok / 1_000_000.0) * blended_usd_per_m)
                     } else {
-                        let (in_rate, _, _) = model_rates_with_pricing(&self.pricing, &model_id);
-                        (cap_tok / 1_000_000.0) * in_rate
+                        None
                     }
                 });
 
@@ -4322,26 +4334,50 @@ impl LocalTelemetry {
                         } else {
                             None
                         }
+                    })
+                    .or_else(|| {
+                        let u5 = pool_caps.get(&agg.pool)?.est_capacity_usd?;
+                        let u7 = pool_caps_weekly.get(&agg.pool)?.est_capacity_usd?;
+                        if u5 > 0.0 && u7 > 0.0 {
+                            Some(u7 / u5)
+                        } else {
+                            None
+                        }
                     });
                 let weekly_calib = self.calib.weekly_models.get(&model_id);
-                let (cap_7d_tokens, cap_7d_usd) = match weekly_calib.filter(|wc| {
-                    is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.sum_weighted > 0.0
-                }) {
-                    Some(wc) => {
-                        let tok7 = (wc.sum_weighted / wc.sum_pct) * 100.0;
-                        let usd7 = if wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0 {
-                            (wc.sum_usd / wc.sum_pct_usd) * 100.0
-                        } else {
-                            let (in_rate, _, _) =
-                                model_rates_with_pricing(&self.pricing, &model_id);
-                            (tok7 / 1_000_000.0) * in_rate
-                        };
-                        (Some(tok7), Some(usd7))
-                    }
-                    None => (
-                        cap_5h_tokens.zip(ratio_k).map(|(c5, k)| c5 * k),
-                        cap_5h_usd.zip(ratio_k).map(|(u5, k)| u5 * k),
-                    ),
+                let weekly_fit = weekly_calib
+                    .filter(|wc| is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.samples >= 6)
+                    .and_then(|wc| fit_three_rates(&wc.raw_obs))
+                    .filter(|wf| wf.composite_per_m > 0.0 && wf.r_squared >= 0.60);
+                let (cap_7d_tokens, cap_7d_usd) = if let Some(wf) = weekly_fit {
+                    let tok7 = (100.0 / wf.composite_per_m) * 1_000_000.0;
+                    let usd7 = if blended_usd_per_m > 0.0 {
+                        Some((tok7 / 1_000_000.0) * blended_usd_per_m)
+                    } else {
+                        weekly_calib
+                            .filter(|wc| wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0)
+                            .map(|wc| (wc.sum_usd / wc.sum_pct_usd) * 100.0)
+                    };
+                    (Some(tok7), usd7)
+                } else if let Some(k) = ratio_k {
+                    (
+                        cap_5h_tokens.map(|c5| c5 * k),
+                        cap_5h_usd.map(|u5| u5 * k),
+                    )
+                } else if let Some(wc) = weekly_calib
+                    .filter(|wc| is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.sum_weighted > 0.0)
+                {
+                    let tok7 = (wc.sum_weighted / wc.sum_pct) * 100.0;
+                    let usd7 = if wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0 {
+                        Some((wc.sum_usd / wc.sum_pct_usd) * 100.0)
+                    } else if blended_usd_per_m > 0.0 {
+                        Some((tok7 / 1_000_000.0) * blended_usd_per_m)
+                    } else {
+                        None
+                    };
+                    (Some(tok7), usd7)
+                } else {
+                    (None, None)
                 };
 
                 InsightModelRow {
@@ -6247,8 +6283,22 @@ mod tests {
         assert!(row.composite_per_m.is_some());
         assert!(row.r_squared.is_some());
         assert_eq!(row.fit_samples, 6);
-        assert!(row.cap_5h_tokens.unwrap() > 0.0);
+        let expected_cap_5h_tok = (100.0 / row.composite_per_m.unwrap()) * 1_000_000.0;
+        assert!(
+            (row.cap_5h_tokens.unwrap() - expected_cap_5h_tok).abs() < 1.0,
+            "cap_5h_tokens={:?} expected={expected_cap_5h_tok}",
+            row.cap_5h_tokens
+        );
+        let (in_r, cr_r, out_r) = model_rates_with_pricing(&tel.pricing, "gemini-4-neon");
+        let blended = compute_composite_per_m(in_r, cr_r, out_r);
+        let expected_cap_5h_usd = (expected_cap_5h_tok / 1_000_000.0) * blended;
+        assert!(
+            (row.cap_5h_usd.unwrap() - expected_cap_5h_usd).abs() < 1e-4,
+            "cap_5h_usd={:?} expected={expected_cap_5h_usd}",
+            row.cap_5h_usd
+        );
         assert!(row.cap_7d_tokens.unwrap() > row.cap_5h_tokens.unwrap() * 5.0);
+        assert!(row.cap_7d_usd.unwrap() > row.cap_5h_usd.unwrap() * 5.0);
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

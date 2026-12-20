@@ -345,12 +345,12 @@
   }
   .model-toggle:hover { color: var(--text-1); }
   .model-row-open { background: rgba(124, 156, 255, 0.06); }
-  .turn-expand-row td {
-    padding: 4px 8px 9px 8px !important;
+  .turn-expand-row > td {
+    padding: 4px 0 8px 0 !important;
     background: rgba(255, 255, 255, 0.025);
   }
-  body.native-backdrop.native-light .turn-expand-row td,
-  body:not(.native-backdrop).lg-light .turn-expand-row td {
+  body.native-backdrop.native-light .turn-expand-row > td,
+  body:not(.native-backdrop).lg-light .turn-expand-row > td {
     background: rgba(15, 23, 42, 0.03);
   }
   .turn-table {
@@ -641,6 +641,7 @@
     z-index: 25;
     pointer-events: none;
     min-width: 170px;
+    max-width: min(380px, calc(100% - 16px));
     padding: 6px 9px;
     border-radius: 9px;
     background: var(--pop-bg);
@@ -649,6 +650,7 @@
     font-size: 10px;
     color: var(--text-1);
     text-shadow: none;
+    white-space: nowrap;
     opacity: 0;
     transition: opacity 0.12s ease;
   }
@@ -660,19 +662,35 @@
   .tt-head {
     display: flex;
     justify-content: space-between;
+    gap: 12px;
     font-weight: 600;
-    padding-bottom: 3px;
-    margin-bottom: 3px;
+    padding-bottom: 4px;
+    margin-bottom: 4px;
     border-bottom: 1px solid var(--div);
   }
   .tt-row {
     display: flex;
     justify-content: space-between;
     gap: 10px;
-    line-height: 15px;
+    line-height: 16px;
     color: var(--text-3);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
   .tt-row b { font-family: var(--mono-font); color: var(--text-1); }
+  .tt-row-3 {
+    display: grid;
+    grid-template-columns: minmax(92px, auto) auto auto;
+    align-items: center;
+    gap: 10px;
+    line-height: 16px;
+    color: var(--text-3);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .tt-row-3 .tt-name { color: var(--text-2); white-space: nowrap; }
+  .tt-row-3 .tt-val { font-family: var(--mono-font); font-weight: 600; color: var(--text-1); text-align: right; white-space: nowrap; }
+  .tt-row-3 .tt-meta { font-family: var(--mono-font); font-size: 9.2px; color: var(--text-3); text-align: right; white-space: nowrap; }
 
   /* 4. 底部 Tab 区 */
   .bottom-sec {
@@ -770,6 +788,11 @@
   .pc-q-pct { font-family: var(--mono-font); font-size: 9.2px; font-weight: 650; text-align: right; color: var(--text-1); }
   .pc-bar { height: 3.5px; border-radius: 999px; background: var(--track); overflow: hidden; }
   .pc-bar-fill { height: 100%; border-radius: 999px; }
+  .pc-wb-slot { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .pc-wb-slot-top { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
+  .pc-wb-slot-lbl { font-size: 8.8px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pc-wb-slot-val { font-family: var(--mono-font); font-size: 8.9px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-1); white-space: nowrap; flex-shrink: 0; }
+  .pc-wb-more { font-family: var(--mono-font); font-size: 8.5px; color: var(--text-muted); line-height: 1.2; }
   .pc-bot { display: flex; justify-content: space-between; font-family: var(--mono-font); font-size: 9.4px; color: var(--text-3); }
   .pc-live-row {
     display: flex;
@@ -1532,7 +1555,21 @@
     border-color: var(--pill-act-bd);
     color: var(--text-1);
   }
-  .cap-chart-svg-wrap { position: relative; flex: 1 1 auto; min-height: 0; width: 100%; overflow: hidden; }
+  .cap-leg-sep {
+    display: inline-block;
+    width: 1px;
+    height: 12px;
+    margin: 0 4px;
+    background: var(--div);
+    flex-shrink: 0;
+  }
+  .cap-leg-grp-lbl {
+    font-size: 9.2px;
+    color: var(--text-3);
+    white-space: nowrap;
+    margin-right: 2px;
+  }
+  .cap-chart-svg-wrap { position: relative; flex: 1 1 auto; min-height: 0; width: 100%; overflow: visible; }
   .cap-empty-soft {
     flex: 1 1 auto;
     display: flex;
@@ -2268,6 +2305,23 @@ function buildMonotoneCubicPath(pts) {
   return path;
 }
 
+function positionTooltipAvoidCursor(ttEl, anchorX, anchorY, containerW, containerH) {
+  if (!ttEl) return { left: 4, top: 4 };
+  const gap = 16;
+  const pad = 4;
+  const w = Math.max(1, Number(containerW || 0));
+  const h = Math.max(1, Number(containerH || 0));
+  const ttW = ttEl.offsetWidth || parseFloat(ttEl.style.minWidth) || 190;
+  const ttH = ttEl.offsetHeight || 72;
+  let left = anchorX > w * 0.52 ? (anchorX - ttW - gap) : (anchorX + gap);
+  left = Math.max(pad, Math.min(Math.max(pad, w - ttW - pad), left));
+  let top = Number.isFinite(anchorY) ? Math.round(anchorY - ttH * 0.35) : pad;
+  top = Math.max(pad, Math.min(Math.max(pad, h - ttH - pad), top));
+  ttEl.style.left = `${Math.round(left)}px`;
+  ttEl.style.top = `${Math.round(top)}px`;
+  return { left: Math.round(left), top: Math.round(top) };
+}
+
 function renderRatioAndLineChart(d) {
   const tot = Math.max(1, Number(d?.total_tokens || 0));
   const has = Boolean(d?.has_data);
@@ -2432,9 +2486,8 @@ function renderRatioAndLineChart(d) {
     `;
     const wrapRect = wrap.getBoundingClientRect();
     const px = (pt.x / W) * svgRect.width;
-    const left = Math.max(4, Math.min(wrapRect.width - 182, px - 88));
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = "2px";
+    const py = (pt.y / H) * svgRect.height;
+    positionTooltipAvoidCursor(tooltip, px, py, wrapRect.width || W, wrapRect.height || H);
     tooltip.classList.add("show");
   });
 
@@ -2511,28 +2564,83 @@ function renderFlowTab(d) {
       const remPct = tot > 0 ? Math.max(0, Math.min(100, (rem / tot) * 100)) : 0;
       const expStr = billOk && bill.nearest_expire_at ? `${wbBillingDate(bill.nearest_expire_at)} 到期` : "";
       const wbReqsCnt = pTasks.reduce((sum, s) => sum + Number(s.turns || 0), 0);
+      const wbRunCnt = pTasks.filter((s) => (s.work_state || (s.is_active ? "running" : "idle")) === "running").length;
+      const sortedPkgs = billOk ? sortWbPackagesByExpire(bill.packages) : [];
+      const renderWbBatchSlot = (pkg) => {
+        const pTot = Number(pkg.total || 0);
+        const pUsed = pkg.used != null ? Number(pkg.used) : Math.max(0, pTot - Number(pkg.remaining || 0));
+        const pRem = pkg.remaining != null ? Number(pkg.remaining) : Math.max(0, pTot - pUsed);
+        const usedPct = pTot > 0 ? Math.max(0, Math.min(100, (pUsed / pTot) * 100)) : 0;
+        const barCol = usedPct >= 90 ? "var(--c-bar-crit)" : (usedPct >= 80 ? "var(--c-bar-warn)" : "#9b7bff");
+        const expShort = pkg.expire_at ? `${wbBillingMd(pkg.expire_at)} 到期` : "长期";
+        const slotLbl = `${expShort} · ${pkg.name || "积分包"}`;
+        const slotVal = `已用 ${fmtWbShort(pUsed)} / ${fmtWbShort(pTot)}`;
+        const tip = `${pkg.name || "积分包"} · 已用 ${pUsed.toFixed(1)} / ${pTot.toFixed(1)} · 余 ${pRem.toFixed(1)}${pkg.expire_at ? ` · ${wbBillingDate(pkg.expire_at)} 到期` : " · 长期有效"}`;
+        return `
+          <div class="pc-wb-slot" title="${esc(tip)}">
+            <div class="pc-wb-slot-top"><span class="pc-wb-slot-lbl">${esc(slotLbl)}</span><span class="pc-wb-slot-val">${esc(slotVal)}</span></div>
+            <div class="pc-bar"><div class="pc-bar-fill" style="width:${usedPct}%;background:${barCol}"></div></div>
+          </div>
+        `;
+      };
+      let slotsHtml = "";
+      let extraMoreHtml = "";
+      if (billOk && sortedPkgs.length >= 2) {
+        slotsHtml = renderWbBatchSlot(sortedPkgs[0]) + renderWbBatchSlot(sortedPkgs[1]);
+        if (sortedPkgs.length > 2) {
+          extraMoreHtml = `<div class="pc-wb-more">另有 ${sortedPkgs.length - 2} 个后续批次</div>`;
+        }
+      } else if (billOk && sortedPkgs.length === 1) {
+        slotsHtml = `
+          <div class="pc-wb-slot" title="云端总剩余 ${fmtWbCredits(rem)} / 总额 ${fmtWbCredits(tot)}">
+            <div class="pc-wb-slot-top"><span class="pc-wb-slot-lbl">总剩余</span><span class="pc-wb-slot-val">${fmtWbShort(rem)} / ${fmtWbShort(tot)}</span></div>
+            <div class="pc-bar"><div class="pc-bar-fill" style="width:${remPct}%;background:#4cc9a7"></div></div>
+          </div>
+          ${renderWbBatchSlot(sortedPkgs[0])}
+        `;
+      } else if (billOk) {
+        slotsHtml = `
+          <div class="pc-q-row" title="余额 ${fmtWbCredits(rem)} / 总额 ${fmtWbCredits(tot)}${expStr ? ` · ${expStr}` : ""}">
+            <span class="pc-q-lbl">余额</span>
+            <div class="pc-bar"><div class="pc-bar-fill" style="width:${remPct}%;background:#9b7bff"></div></div>
+            <span class="pc-q-pct">${fmtWbCredits(rem)}</span>
+          </div>
+          <div class="pc-q-row" title="缓存命中率 = 缓存命中 / (未命中 + 缓存命中)">
+            <span class="pc-q-lbl">命中</span>
+            <div class="pc-bar"><div class="pc-bar-fill" style="width:${Math.max(0, Math.min(100, wbHitPct))}%;background:#4cc9a7"></div></div>
+            <span class="pc-q-pct">${wbHitPct.toFixed(1)}%</span>
+          </div>
+        `;
+      } else {
+        slotsHtml = `
+          <div class="pc-q-row" title="本机累计消耗积分（登录后显示云端批次）">
+            <span class="pc-q-lbl">本机</span>
+            <div class="pc-bar"><div class="pc-bar-fill" style="width:${Math.min(100, wbHitPct)}%;background:#9b7bff"></div></div>
+            <span class="pc-q-pct">${fmtWbCredits(wbCredits)}分</span>
+          </div>
+          <div class="pc-q-row" title="缓存命中率 = 缓存命中 / (未命中 + 缓存命中)">
+            <span class="pc-q-lbl">命中</span>
+            <div class="pc-bar"><div class="pc-bar-fill" style="width:${Math.max(0, Math.min(100, wbHitPct))}%;background:#4cc9a7"></div></div>
+            <span class="pc-q-pct">${wbHitPct.toFixed(1)}%</span>
+          </div>
+        `;
+      }
+      const wbLiveRowHtml = wbRunCnt > 0
+        ? `<div class="pc-live-row"><div class="pc-live-badges"><span class="pc-badge run">${wbRunCnt} 运行</span></div></div>`
+        : "";
       return `
         <div class="pool-card ${isAct ? "active" : ""} ${isSpot ? "spotlight" : ""} ${isDim ? "dimmed" : ""}" id="poolCard_wb" data-pool-card="wb">
           <div class="pc-top">
             <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pool-dot" style="background:#9b7bff"></span>${p.name}</span>
-            <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);">${fmtWbCredits(wbCredits)} 分</span>
+            <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);">${billOk ? `余 ${fmtWbShort(rem)} 分` : `${fmtWbCredits(wbCredits)} 分`}</span>
           </div>
-          <div class="pc-quota-rows">
-            <div class="pc-q-row" title="${billOk ? `余额 ${fmtWbCredits(rem)} / 总额 ${fmtWbCredits(tot)}${expStr ? ` · ${expStr}` : ""}` : "本机累计消耗积分（登录后显示云端余额）"}">
-              <span class="pc-q-lbl">${billOk ? "余额" : "本机"}</span>
-              <div class="pc-bar"><div class="pc-bar-fill" style="width:${billOk ? remPct : Math.min(100, wbHitPct)}%;background:#9b7bff"></div></div>
-              <span class="pc-q-pct">${billOk ? fmtWbCredits(rem) : `${fmtWbCredits(wbCredits)}分`}</span>
-            </div>
-            <div class="pc-q-row" title="缓存命中率 = 缓存命中 / (未命中 + 缓存命中)">
-              <span class="pc-q-lbl">命中</span>
-              <div class="pc-bar"><div class="pc-bar-fill" style="width:${Math.max(0, Math.min(100, wbHitPct))}%;background:#4cc9a7"></div></div>
-              <span class="pc-q-pct">${wbHitPct.toFixed(1)}%</span>
-            </div>
-          </div>
+          <div class="pc-quota-rows">${slotsHtml}</div>
+          ${extraMoreHtml}
           <div class="pc-bot">
             <span>${pTasks.length} 主任务</span>
             <span>${esc(expStr || `${wbReqsCnt} 轮`)}</span>
           </div>
+          ${wbLiveRowHtml}
         </div>
       `;
     }
@@ -2656,9 +2764,7 @@ function renderFlowTab(d) {
         : "";
 
       const srcBadgeHtml = `<span class="src-badge ${isWb ? "wb" : "ag"}">${isWb ? "WB" : "AG"}</span>`;
-      const ledOrDotHtml = isWb
-        ? `<span class="pool-dot" style="background:#9b7bff;flex-shrink:0;" title="WorkBuddy 会话"></span>`
-        : `<span class="status-led ${ledCls}" title="${esc(s.action_label || (s.is_active ? "活跃中" : "已静默"))}"></span>`;
+      const ledOrDotHtml = `<span class="status-led ${ledCls}" title="${esc(s.action_label || (s.is_active ? "活跃中" : "已静默"))}"></span>`;
       const subParts = [`${Number(s.turns || 0)} 轮`];
       if (Number(s.subagent_count || 0) > 0) subParts.push(`${s.subagent_count} 子代理`);
       subParts.push(fmtTok(s.total_tokens || 0));
@@ -2815,9 +2921,7 @@ function renderFlowTab(d) {
       `
       : "";
 
-    const instLedHtml = instIsWb
-      ? `<span class="pool-dot" style="background:#9b7bff;flex-shrink:0;"></span>`
-      : `<span class="status-led ${iLedCls}" title="${esc(inst.action_label || (inst.is_active ? "活跃中" : "已静默"))}"></span>`;
+    const instLedHtml = `<span class="status-led ${iLedCls}" title="${esc(inst.action_label || (inst.is_active ? "活跃中" : "已静默"))}"></span>`;
     const instTagText = instIsWb ? "模型拆解" : (isSub ? "子代理" : "主对话");
     const instRightVal = instIsWb && Number(inst.credits || 0) > 0
       ? `${fmtWbCredits(inst.credits)} 积分`
@@ -3260,7 +3364,20 @@ function drawFlowWires() {
   }
 }
 
-/* ==================== Tab 2: 模型日志（统一 8 列主表 + 7 列逐轮明细） ==================== */
+/* ==================== Tab 2: 模型日志（统一 8 列主表 + 8 列严格对齐逐轮明细） ==================== */
+const MODEL_LOG_COLGROUP_HTML = `
+  <colgroup>
+    <col style="width:25%;">
+    <col style="width:7%;">
+    <col style="width:10%;">
+    <col style="width:11%;">
+    <col style="width:10%;">
+    <col style="width:10%;">
+    <col style="width:11%;">
+    <col style="width:16%;">
+  </colgroup>
+`;
+
 function classifyModelVendor(modelId, displayName) {
   const hay = `${modelId || ""} ${displayName || ""}`.toLowerCase();
   if (hay.includes("gemini") || hay.includes("gemma")) return "Gemini";
@@ -3314,11 +3431,12 @@ function renderTurnExpandHtml(m, d, expKey) {
       : `≈ ${getActiveModelCostStr(t.equiv_usd)}`;
     return `<tr>
       <td title="${esc(taskLabel)}">${esc(fmtWbClock(t.ts))}${esc(stepTag)} · ${esc(taskLabel)}</td>
-      <td>${fmtTok(turnTot)}</td>
+      <td></td>
       <td>${fmtTok(turnIn)}</td>
       <td>${fmtTok(turnCr)}</td>
       <td>${fmtTok(turnOut)}</td>
       <td>${hitHtml}</td>
+      <td>${fmtTok(turnTot)}</td>
       <td>${costHtml}</td>
     </tr>`;
   }).join("");
@@ -3333,23 +3451,16 @@ function renderTurnExpandHtml(m, d, expKey) {
   return `
     ${summaryBar}
     <table class="turn-table">
-      <colgroup>
-        <col style="width:26%;">
-        <col style="width:11%;">
-        <col style="width:10%;">
-        <col style="width:11%;">
-        <col style="width:10%;">
-        <col style="width:14%;">
-        <col style="width:18%;">
-      </colgroup>
+      ${MODEL_LOG_COLGROUP_HTML}
       <thead>
         <tr>
           <th title="请求时间与所属任务会话（多步自动合并会标注步数）">时间 · 任务</th>
-          <th title="本轮总 Token（未命中 + 缓存命中 + 输出）">总 Token</th>
+          <th></th>
           <th title="未命中 KV 缓存、需重新处理的输入 Token">未命中</th>
           <th title="命中 KV 缓存直接复用的输入 Token">缓存命中</th>
           <th title="模型生成的 Token">输出</th>
           <th title="缓存命中占总输入的比例；出现异常骤降时会高亮掉缓存">命中率</th>
+          <th title="本轮总 Token（未命中 + 缓存命中 + 输出）">总 Token</th>
           <th title="本轮估算成本或积分消耗">本轮消耗</th>
         </tr>
       </thead>
@@ -3416,11 +3527,11 @@ function renderModelsTab(d) {
           <tr class="${isOpen ? "model-row-open" : ""}">
             <td title="${esc(m.model_id)}"><button type="button" class="model-toggle" data-model-toggle="${esc(expKey)}">${isOpen ? "▾" : "▸"}</button><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${badgeHtml}${esc(m.display_name || m.model_id)}</td>
             <td>${m.turns}</td>
-            <td>${fmtTok(totTok)}</td>
             <td>${fmtTok(inTok)}</td>
             <td>${fmtTok(crTok)}</td>
             <td>${fmtTok(outTok)}</td>
             <td>${hitPctStr}</td>
+            <td>${fmtTok(totTok)}</td>
             <td>${costHtml}</td>
           </tr>`;
         if (!isOpen) return mainRow;
@@ -3443,25 +3554,16 @@ function renderModelsTab(d) {
       </div>
       <div class="table-box scroll-y">
         <table class="data-table">
-          <colgroup>
-            <col style="width:25%;">
-            <col style="width:7%;">
-            <col style="width:11%;">
-            <col style="width:10%;">
-            <col style="width:11%;">
-            <col style="width:10%;">
-            <col style="width:10%;">
-            <col style="width:16%;">
-          </colgroup>
+          ${MODEL_LOG_COLGROUP_HTML}
           <thead>
             <tr>
               <th title="模型显示名称（点击左侧箭头展开近 10 轮逐轮明细）">模型</th>
               <th title="该时间范围内的对话请求轮次">轮次</th>
-              <th title="总 Token（未命中 + 缓存命中 + 输出）">总 Token</th>
               <th title="未命中 KV 缓存、需重新处理的输入 Token">未命中</th>
               <th title="命中 KV 缓存直接复用的输入 Token">缓存命中</th>
               <th title="模型生成的 Token">输出</th>
               <th title="缓存命中 / (未命中 + 缓存命中)">命中率</th>
+              <th title="总 Token（未命中 + 缓存命中 + 输出）">总 Token</th>
               <th title="按公开 API 单价折算的估算等值美元（WorkBuddy 同步附带消耗积分）">估算费用</th>
             </tr>
           </thead>
@@ -3693,32 +3795,32 @@ function renderEstimateTab(d) {
         return `
           <div class="est-sec">
             <div class="est-sec-hdr">
-              <span class="est-sec-title">AG 额度池模型消耗与容量预估</span>
-              <span class="est-sec-sub">三项独立反推 · 95% 命中 / 1% 输出</span>
+              <span class="est-sec-title">单模型 5h 额度预估</span>
+              <span class="est-sec-sub">每 1M Token 占 5h 额度百分比</span>
             </div>
             <div class="table-box">
               <table class="data-table">
                 <colgroup>
-                  <col style="width:20%;">
+                  <col style="width:19%;">
+                  <col style="width:9.5%;">
+                  <col style="width:9.5%;">
+                  <col style="width:9.5%;">
                   <col style="width:10%;">
-                  <col style="width:10%;">
-                  <col style="width:10%;">
-                  <col style="width:10%;">
-                  <col style="width:10%;">
-                  <col style="width:11%;">
-                  <col style="width:11%;">
+                  <col style="width:10.5%;">
+                  <col style="width:12%;">
+                  <col style="width:12%;">
                   <col style="width:8%;">
                 </colgroup>
                 <thead>
                   <tr>
                     <th>模型</th>
-                    <th title="每 1M 未命中输入消耗的额度百分比"><div class="th-dual"><span>未命中</span><span class="th-sub">(%)/1MToken</span></div></th>
-                    <th title="每 1M 缓存命中消耗的额度百分比"><div class="th-dual"><span>缓存命中</span><span class="th-sub">(%)/1MToken</span></div></th>
-                    <th title="每 1M 输出消耗的额度百分比"><div class="th-dual"><span>输出</span><span class="th-sub">(%)/1MToken</span></div></th>
-                    <th title="95% 缓存命中、1% 输出占比下的综合额度消耗"><div class="th-dual"><span>综合消耗</span><span class="th-sub">(%)/1MToken</span></div></th>
+                    <th title="每 100 万未命中输入 Token 消耗的 5 小时额度百分比"><div class="th-dual"><span>未命中</span><span class="th-sub">5h(%)/1MToken</span></div></th>
+                    <th title="每 100 万缓存命中输入 Token 消耗的 5 小时额度百分比"><div class="th-dual"><span>缓存命中</span><span class="th-sub">5h(%)/1MToken</span></div></th>
+                    <th title="每 100 万输出 Token 消耗的 5 小时额度百分比"><div class="th-dual"><span>输出</span><span class="th-sub">5h(%)/1MToken</span></div></th>
+                    <th title="按 95% 缓存命中、1% 输出占比折算的每 100 万 Token 5 小时额度消耗"><div class="th-dual"><span>综合消耗</span><span class="th-sub">5h(%)/1MToken</span></div></th>
                     <th title="相对池内基准模型的综合消耗倍率">综合倍率</th>
-                    <th title="5 小时周期预估总可用 Token 与等效美元">5h 预估容量</th>
-                    <th title="7 天周期预估总可用 Token 与等效美元">7d 预估容量</th>
+                    <th title="按综合消耗与 95% 命中混合单价折算的 5 小时周期满额可用 Token 与等效美元">单模型 5h 预估容量</th>
+                    <th title="按 7 天周期联动倍率折算的 7 天周期满额可用 Token 与等效美元">单模型 7d 预估容量</th>
                     <th title="R² 拟合优度与校准样本数">拟合度</th>
                   </tr>
                 </thead>
@@ -3762,8 +3864,10 @@ function renderEstimateTab(d) {
                 } else {
                   multHtml = `<span>${estStr} <span class="mult-dev ok">(池内相对)</span></span>`;
                 }
-              } else if (nom !== null && nom !== undefined) {
-                multHtml = `<span class="mult-pill ${Number(nom) === 1 ? "base" : "gt"}">标称 x${Number(nom).toFixed(2)}</span>`;
+              } else if (nom !== null && nom !== undefined && Number(nom) > 0) {
+                multHtml = `<span class="mult-pill ${Number(nom) === 1 ? "base" : "gt"}">标称 x${Number(nom).toFixed(2)}</span> <span class="mult-dev ok" title="需至少 3 个 R²≥60% 且样本≥6 的模型才反推全池实测倍率">需 ≥3 个达标模型</span>`;
+              } else {
+                multHtml = `<span class="mult-dev ok" title="需至少 3 个 R²≥60% 且样本≥6 的模型才反推全池实测倍率">需 ≥3 个达标模型</span>`;
               }
               return `
                 <tr>
@@ -3816,8 +3920,8 @@ function renderEstimateTab(d) {
         return `
           <div class="est-sec">
             <div class="est-sec-hdr">
-              <span class="est-sec-title">WorkBuddy 积分池模型费率与实测倍率</span>
-              <span class="est-sec-sub">实测倍率对比标称倍率 · 防隐性涨价检测</span>
+              <span class="est-sec-title">单模型积分预估</span>
+              <span class="est-sec-sub">每 1M Token 消耗积分</span>
             </div>
             <div class="table-box">
               <table class="data-table">
@@ -4163,9 +4267,8 @@ function renderHistoryTab(d) {
       capTooltip.innerHTML = `<div class="tt-head"><span>${esc(best.dt)}</span><span>每 1M 预计积分</span></div>${ttRows || `<div class="tt-row"><span>当日无样本</span><b>—</b></div>`}`;
       const wrapRect = capWrap.getBoundingClientRect();
       const px = (best.x / W) * svgRect.width;
-      const left = Math.max(4, Math.min(Math.max(40, wrapRect.width - 248), px - 115));
-      capTooltip.style.left = `${left}px`;
-      capTooltip.style.top = "2px";
+      const py = e.clientY - svgRect.top;
+      positionTooltipAvoidCursor(capTooltip, px, py, wrapRect.width || W, wrapRect.height || H);
       capTooltip.classList.add("show");
     });
     capHit?.addEventListener("mouseleave", () => {
@@ -4255,7 +4358,7 @@ function renderHistoryTab(d) {
     });
   });
 
-  // 叠加可选不同模型独立折线（默认不勾选，可自由勾选叠加对比）
+  // 叠加可选不同模型独立参考虚线（默认不勾选，可自由勾选叠加对比）
   const agModels = (Array.isArray(d?.models) ? d.models : []).filter(
     (m) => m.pool !== "wb" && m.source !== "wb" && discoveredPools.includes(m.pool)
       && (Number(m.cap_5h_tokens || 0) > 0 || Number(m.cap_5h_usd || 0) > 0 || Array.isArray(m.daily_series)),
@@ -4267,10 +4370,10 @@ function renderHistoryTab(d) {
       key: mKey,
       pid: m.pool,
       period: "5h",
-      label: `${m.display_name || m.model_id}`,
-      symbol: "◆",
+      label: shortModelRefLabel(m.display_name || m.model_id),
+      symbol: "┄",
       color: PLAN_LINE_COLORS[(idx + 2) % PLAN_LINE_COLORS.length],
-      dashed: false,
+      dashed: true,
       capObj: c5,
       modelObj: m,
       plan: normPlan(c5.plan),
@@ -4371,12 +4474,22 @@ function renderHistoryTab(d) {
   };
   const fmtAxisVal = (v) => useUsdAxis ? `$${v >= 100 ? Math.round(v) : v.toFixed(1)}` : fmtTok(v);
 
-  const legendHtml = seriesDefs.map((sd) => `
-    <button type="button" class="cap-leg-pill ${isSeriesVisible(sd) ? "on" : ""}" data-capseries="${esc(sd.key)}" data-ismodel="${sd.isModel ? "1" : "0"}">
+  const poolLegendHtml = seriesDefs.filter((sd) => !sd.isModel).map((sd) => `
+    <button type="button" class="cap-leg-pill ${isSeriesVisible(sd) ? "on" : ""}" data-capseries="${esc(sd.key)}" data-ismodel="0">
       <span style="color:${sd.color};font-size:10px;line-height:1;">${isSeriesVisible(sd) ? "☑" : "☐"}</span>
-      <span>${sd.isModel ? `模型·${esc(sd.label)}` : esc(sd.label)}</span>
+      <span>${esc(sd.label)}</span>
     </button>
   `).join("");
+  const modelRefDefs = seriesDefs.filter((sd) => sd.isModel);
+  const modelLegendHtml = modelRefDefs.length > 0
+    ? `<span class="cap-leg-sep" aria-hidden="true"></span><span class="cap-leg-grp-lbl">单模型 5h 参考线：</span>` + modelRefDefs.map((sd) => `
+        <button type="button" class="cap-leg-pill ${isSeriesVisible(sd) ? "on" : ""}" data-capseries="${esc(sd.key)}" data-ismodel="1" title="按当前拟合测算的该模型 5h 美元容量参考虚线，用于对比池级走势">
+          <span style="color:${sd.color};font-size:10px;line-height:1;">${isSeriesVisible(sd) ? "☑" : "☐"}</span>
+          <span>${esc(sd.label)}</span>
+        </button>
+      `).join("")
+    : "";
+  const legendHtml = poolLegendHtml + modelLegendHtml;
 
   const savedUsd = (Number(d?.cache_read_tokens || 0) / 1_000_000) * 1.15;
   const drops = Number(d?.cache_drop_count || 0);
@@ -4594,7 +4707,7 @@ function renderHistoryTab(d) {
       }
       if (!info?.hasHist) {
         if (dotEl) dotEl.style.display = "none";
-        ttRows += `<div class="tt-row"><span>${sd.symbol} ${esc(sd.label)}</span><b style="color:var(--text-muted)">采集中 (${sd.capObj.total_samples || 0} 次)</b></div>`;
+        ttRows += `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">采集中 (${sd.capObj.total_samples || 0})</span></div>`;
         return;
       }
       const entry = info.map.get(best.dt);
@@ -4605,24 +4718,22 @@ function renderHistoryTab(d) {
           dotEl.setAttribute("cy", (padT + plotH - (pv / maxCap) * plotH).toFixed(1));
           dotEl.style.display = "";
         }
-        const parts = [];
-        if (entry.usd > 0) parts.push(`$${entry.usd.toFixed(2)}`);
-        if (entry.tok > 0) parts.push(`≈ ${fmtTok(entry.tok)}`);
-        if (entry.plan) parts.push(esc(entry.plan));
-        if (entry.samples > 0) parts.push(`${entry.samples} 样本`);
-        ttRows += `<div class="tt-row"><span>${sd.symbol} ${esc(sd.label)}</span><b>${parts.join(" · ")}</b></div>`;
+        const valParts = [];
+        if (entry.usd > 0) valParts.push(`$${entry.usd.toFixed(2)}`);
+        if (entry.tok > 0) valParts.push(`≈${fmtTok(entry.tok)}`);
+        const metaStr = entry.samples > 0 ? `${entry.samples} 样本` : "—";
+        ttRows += `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val">${valParts.join(" · ") || "—"}</span><span class="tt-meta">${metaStr}</span></div>`;
       } else {
         if (dotEl) dotEl.style.display = "none";
-        ttRows += `<div class="tt-row"><span>${sd.symbol} ${esc(sd.label)}</span><b style="color:var(--text-muted)">无样本</b></div>`;
+        ttRows += `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">无样本</span></div>`;
       }
     });
 
     capTooltip.innerHTML = `<div class="tt-head"><span>${esc(best.dt)}</span><span>美元与等效容量</span></div>${ttRows}`;
     const wrapRect = capWrap.getBoundingClientRect();
     const px = (best.x / W) * svgRect.width;
-    const left = Math.max(4, Math.min(Math.max(40, wrapRect.width - 236), px - 108));
-    capTooltip.style.left = `${left}px`;
-    capTooltip.style.top = "2px";
+    const py = e.clientY - svgRect.top;
+    positionTooltipAvoidCursor(capTooltip, px, py, wrapRect.width || W, wrapRect.height || H);
     capTooltip.classList.add("show");
   });
 
@@ -4763,6 +4874,11 @@ function adaptWbSlice(summary, winKey, granKey) {
   const metaByModel = new Map();
   (Array.isArray(s.models) ? s.models : []).forEach((m) => metaByModel.set(m.model, m));
 
+  const activeSidSet = new Set(Array.isArray(s.active_session_ids) ? s.active_session_ids.map(String) : []);
+  const sessStates = (s.session_states && typeof s.session_states === "object") ? s.session_states : {};
+  const isWbSessionActive = (rawSid) => activeSidSet.has(rawSid)
+    || String(sessStates[rawSid] || "").toLowerCase() === "working";
+
   let input = 0, cache = 0, output = 0, credits = 0, equivUsd = 0, dropCount = 0;
   const buckets = new Map();
   const sessMap = new Map();
@@ -4820,6 +4936,7 @@ function adaptWbSlice(summary, winKey, granKey) {
 
     let sa = sessMap.get(sid);
     if (!sa) {
+      const saWorking = isWbSessionActive(sid);
       sa = {
         raw_sid: sid,
         session_id: `wb:${sid}`,
@@ -4827,12 +4944,12 @@ function adaptWbSlice(summary, winKey, granKey) {
         title: (r.title || r.session_title || "").trim() || shortId,
         workspace_name: String(r.workspace_name || r.project_name || r.cwd || "").trim() || null,
         last_ts: 0,
-        is_active: false,
+        is_active: saWorking,
         pool: "wb",
         pools_used: ["wb"],
         source: "wb",
-        work_state: "idle",
-        action_label: "",
+        work_state: saWorking ? "running" : "idle",
+        action_label: saWorking ? "生成中" : "",
         state_secs: 0,
         subagent_count: 0,
         turns: 0,
@@ -4962,18 +5079,19 @@ function adaptWbSlice(summary, winKey, granKey) {
       });
     const topModel = breakdown[0];
     const den = sa.input_tokens + sa.cache_read_tokens;
+    const isWorking = Boolean(sa.is_active || sa.work_state === "running");
     return {
       session_id: sa.session_id,
       short_id: sa.short_id,
       title: sa.title,
       workspace_name: sa.workspace_name,
       last_ts: sa.last_ts,
-      is_active: false,
+      is_active: isWorking,
       pool: "wb",
       pools_used: ["wb"],
       source: "wb",
-      work_state: "idle",
-      action_label: "",
+      work_state: isWorking ? "running" : "idle",
+      action_label: isWorking ? "生成中" : "",
       state_secs: 0,
       primary_model: topModel?.model_id || "",
       primary_display: topModel?.display_name || "—",
@@ -4993,7 +5111,12 @@ function adaptWbSlice(summary, winKey, granKey) {
       breakdown,
       instances: [],
     };
-  }).sort((a, b) => b.last_ts - a.last_ts);
+  }).sort((a, b) => {
+    const aBusy = isBusyWorkState(a.work_state) || a.is_active ? 1 : 0;
+    const bBusy = isBusyWorkState(b.work_state) || b.is_active ? 1 : 0;
+    if (aBusy !== bBusy) return bBusy - aBusy;
+    return b.last_ts - a.last_ts;
+  });
 
   const models = [...modelMap.values()].map((ma) => {
     const den = ma.input_tokens + ma.cache_read_tokens;
@@ -5149,6 +5272,43 @@ function buildUnifiedInsights(agData, wbSummary, pool, winKey, granKey) {
   };
 }
 
+function shortModelRefLabel(raw) {
+  const s = String(raw || "").replace(/^模型[·\s]+/, "").trim();
+  const m = s.match(/^gemini-(?:\d+(?:\.\d+)?-)?([a-z0-9-]+)$/i);
+  if (m) {
+    return m[1].split("-").filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join("-");
+  }
+  return s;
+}
+
+function fmtWbShort(v) {
+  const n = Number(v || 0);
+  if (!Number.isFinite(n)) return "0";
+  return Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1);
+}
+
+function wbBillingMd(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+}
+
+function sortWbPackagesByExpire(packages) {
+  return (Array.isArray(packages) ? packages : [])
+    .filter((p) => Number(p?.total || 0) > 0)
+    .slice()
+    .sort((a, b) => {
+      const ea = Number(a?.expire_at || 0);
+      const eb = Number(b?.expire_at || 0);
+      if (ea > 0 && eb > 0) return ea - eb;
+      if (ea > 0) return -1;
+      if (eb > 0) return 1;
+      return 0;
+    });
+}
+
 function wbBillingDate(ts) {
   if (!ts) return "";
   const d = new Date(ts * 1000);
@@ -5186,15 +5346,17 @@ function wbBillingSlotHtml() {
 
 function wbBillingBatchesHtml() {
   const b = latestWbBilling;
-  if (!b || !b.logged_in || !Array.isArray(b.packages) || !b.packages.length) return "";
-  const rows = b.packages.map((p) => {
-    const rem = Number(p.remaining || 0);
+  if (!b || !b.logged_in) return "";
+  const sorted = sortWbPackagesByExpire(b.packages);
+  if (!sorted.length) return "";
+  const rows = sorted.map((p) => {
     const total = Number(p.total || 0);
+    const used = p.used != null ? Number(p.used) : Math.max(0, total - Number(p.remaining || 0));
     const exp = p.expire_at ? `${wbBillingDate(p.expire_at)} 到期 · ${wbBillingDaysLeft(p.expire_at)}` : "长期有效";
     const tag = p.source === "paid" ? "付费" : p.source === "free" ? "免费/赠送" : "套餐";
-    return `<div class="wb-batch-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;font-size:11px;color:var(--text-2);">
+    return `<div class="wb-batch-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums;">
       <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name || "积分包")} <span style="color:var(--text-3);">· ${tag}</span>${p.auto_renew ? ' <span style="color:var(--c-gem);">自动续</span>' : ""}</span>
-      <span style="white-space:nowrap;">${rem.toFixed(1)} / ${total.toFixed(1)} · ${esc(exp)}</span>
+      <span style="white-space:nowrap;">已用 ${fmtWbShort(used)} / ${fmtWbShort(total)} · ${esc(exp)}</span>
     </div>`;
   }).join("");
   return `<div class="wb-batch-card" style="margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--bg-soft,rgba(127,127,127,.08));">
