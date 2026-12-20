@@ -34,7 +34,7 @@ jobs:
         working-directory: src-tauri
         run: |
           cargo build --release
-          $exePath = "target\release\gemini_quota_r.exe"
+          $exePath = "target\release\LiquidQuota.exe"
           if (-not (Test-Path $exePath)) {
             throw "Release binary not found at $exePath"
           }
@@ -44,11 +44,11 @@ jobs:
       - name: Assemble portable directory and zip
         id: pkg
         run: |
-          $distDir = "dist\GeminiQuota"
+          $distDir = "dist\LiquidQuota"
           Remove-Item -Path "dist" -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
-          Copy-Item -Path "src-tauri\target\release\gemini_quota_r.exe" -Destination (Join-Path $distDir "GeminiQuota.exe") -Force
+          Copy-Item -Path "src-tauri\target\release\LiquidQuota.exe" -Destination (Join-Path $distDir "LiquidQuota.exe") -Force
           Copy-Item -Path "bubbles.json", "README.md", "LICENSE" -Destination $distDir -Force
 
           if ("${{ github.ref }}".StartsWith("refs/tags/")) {
@@ -57,13 +57,13 @@ jobs:
             $sha7 = "${{ github.sha }}".Substring(0, 7)
             $ver = "dev-$sha7"
           }
-          $zipName = "GeminiQuota-$ver-win64.zip"
+          $zipName = "LiquidQuota-$ver-win64.zip"
           Remove-Item -Path $zipName -Force -ErrorAction SilentlyContinue
           if (Get-Command 7z -ErrorAction SilentlyContinue) {
-            & 7z a -tzip -mx=9 "$zipName" ".\dist\GeminiQuota" | Out-Null
+            & 7z a -tzip -mx=9 "$zipName" ".\dist\LiquidQuota" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
           } else {
-            Compress-Archive -Path "dist\GeminiQuota" -DestinationPath $zipName -CompressionLevel Optimal -Force
+            Compress-Archive -Path "dist\LiquidQuota" -DestinationPath $zipName -CompressionLevel Optimal -Force
           }
           $zipMb = (Get-Item $zipName).Length / 1MB
           Write-Host ("Final zip archive: {0} ({1:N2} MB)" -f $zipName, $zipMb)
@@ -97,10 +97,10 @@ jobs:
 
           $downloadLines = @(
             "### 下载与使用"
-            ('- **解压即用**：下载下方的 `{0}` 并解压，双击里面的 **`GeminiQuota.exe`** 即可启动，基于 Rust + Tauri v2 构建、无需安装 Python，系统内置 WebView2 即可运行。' -f $zip)
-            '- **覆盖升级保留配置**：从旧版升级时，直接把新版解压覆盖到原目录即可；原有的 `config.json`、语录库 `bubbles.json` 与登录状态都会保留，不需要重新登录。'
+            ('- **解压即用**：下载下方的 `{0}` 并解压，双击里面的 **`LiquidQuota.exe`** 即可启动，基于 Rust + Tauri v2 构建、无需安装 Python，系统内置 WebView2 即可运行。' -f $zip)
+            '- **覆盖升级保留配置**：从旧版升级时，直接把新版解压覆盖到原目录即可；原有的 `config.json`、语录库 `bubbles.json`、历史数据库与登录状态都会保留，不需要重新登录。'
             '- **SmartScreen 拦截提示**：首次运行未签名软件时，Windows 可能会弹出安全提示，点击 **「更多信息」→「仍要运行」** 即可。'
-            '- **不写 C 盘**：所有配置、缓存、历史趋势与运行日志都保存在 `GeminiQuota.exe` 同级目录中，删除该文件夹即可彻底清理。'
+            '- **不写 C 盘**：所有配置、缓存、历史趋势与运行日志都保存在 `LiquidQuota.exe` 同级目录中，删除该文件夹即可彻底清理。'
           )
 
           $tagLines = @($tagBody -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
@@ -131,7 +131,7 @@ jobs:
             }
 
             $notesLines = @(
-              "## Google AI 多源用量监控 $tag（Windows 绿色便携版）"
+              "## LiquidQuota $tag · 多源 AI 用量监控（Windows 绿色便携版）"
               ""
               "### 本次更新"
             ) + $logLines + @("") + $downloadLines
@@ -142,7 +142,7 @@ jobs:
           gh release view "$tag" 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             gh release upload "$tag" "$zip" --clobber
-            gh release edit "$tag" --title "Google AI 多源用量监控 $tag（Windows 绿色便携版）" --notes-file "release_notes.md"
+            gh release edit "$tag" --title "LiquidQuota $tag · 多源 AI 用量监控（Windows 绿色便携版）" --notes-file "release_notes.md"
           } else {
-            gh release create "$tag" "$zip" --title "Google AI 多源用量监控 $tag（Windows 绿色便携版）" --notes-file "release_notes.md"
+            gh release create "$tag" "$zip" --title "LiquidQuota $tag · 多源 AI 用量监控（Windows 绿色便携版）" --notes-file "release_notes.md"
           }
