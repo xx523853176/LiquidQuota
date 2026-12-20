@@ -1,8 +1,12 @@
-use crate::api_client::{now_unix_secs, parse_any_ts};
+use crate::analytics::{median_f64, solve_three_weights, weighted_equiv_tokens, RawCalibObs};
 use crate::config::atomic_write_json;
+use crate::pricing::{
+    classify_model_pool, estimate_event_usd_with_pricing, infer_context_limit, load_pricing,
+    model_rates_with_pricing, save_pricing, PricingCache, PRICING_REFRESH_SECS,
+};
+use crate::providers::google_web::{now_unix_secs, parse_any_ts};
 use crate::turn_log::{self, AgTurnRecord};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
-use reqwest::Client;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -23,12 +27,8 @@ const MIN_CALIB_SAMPLES: u32 = 5;
 const MIN_CALIB_SUM_PCT: f64 = 3.0;
 const FAST_CALIB_SAMPLES: u32 = 3;
 const FAST_CALIB_SUM_PCT: f64 = 5.0;
-const MIN_WEIGHT_SOLVE_SAMPLES: usize = 15;
 const MAX_RAW_OBS_PER_MODEL: usize = 60;
 const MAX_RECENT_POOL_SAMPLES: usize = 40;
-const LITELLM_PRICING_URL: &str =
-    "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
-const PRICING_REFRESH_SECS: f64 = 86_400.0;
 const RECENT_CACHE_DROP_SECS: f64 = 300.0;
 const ZOMBIE_IDLE_SECS: f64 = 900.0;
 
@@ -60,15 +60,6 @@ pub struct ScanDelta {
     pub had_cache_drop: bool,
     pub touched_pools: Vec<String>,
     pub runtime_changed: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct RawCalibObs {
-    pub d_in: f64,
-    pub d_cr: f64,
-    pub d_out: f64,
-    pub d_pct: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -166,28 +157,6 @@ pub struct TelemetryHistory {
     pub daily_pool_caps: Vec<DailyPoolCap>,
     pub processed_file_offsets: HashMap<String, u64>,
     pub child_to_parent: HashMap<String, String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct ModelPriceEntry {
-    pub model_key: String,
-    pub display_name: String,
-    pub pool: String,
-    pub input_per_m: f64,
-    pub cache_read_per_m: f64,
-    pub output_per_m: f64,
-    pub max_input_tokens: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct PricingCache {
-    pub source: String,
-    pub source_url: String,
-    pub updated_at: f64,
-    pub is_fallback: bool,
-    pub prices: Vec<ModelPriceEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -609,20 +578,6 @@ pub struct LocalTelemetry {
     turn_cache: RefCell<Option<Vec<AgTurnRecord>>>,
 }
 
-pub fn classify_model_pool(model: &str) -> &'static str {
-    let lower = model.to_ascii_lowercase();
-    if [
-        "claude", "gpt", "o1", "o3", "o4", "sonnet", "opus", "haiku",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
-    {
-        "ag_cg"
-    } else {
-        "ag_gem"
-    }
-}
-
 fn format_model_display_name(model_id: &str) -> String {
     let trimmed = model_id.trim();
     let no_prefix = trimmed.strip_prefix("models/").unwrap_or(trimmed);
@@ -646,191 +601,6 @@ fn extract_thinking_level(model_id: &str) -> String {
     } else {
         String::new()
     }
-}
-
-fn infer_context_limit(model_id: &str, pricing: &PricingCache) -> u64 {
-    let lower = model_id.to_ascii_lowercase();
-    for p in &pricing.prices {
-        if let Some(lim) = p.max_input_tokens {
-            if lim > 0 && lower.contains(&p.model_key.to_ascii_lowercase()) {
-                return lim;
-            }
-        }
-    }
-    if lower.contains("claude")
-        || lower.contains("sonnet")
-        || lower.contains("opus")
-        || lower.contains("haiku")
-    {
-        200_000
-    } else if lower.contains("gpt")
-        || lower.contains("o1")
-        || lower.contains("o3")
-        || lower.contains("o4")
-    {
-        128_000
-    } else if lower.contains("flash") || lower.contains("hydrogen") {
-        1_000_000
-    } else {
-        512_000
-    }
-}
-
-fn builtin_fallback_pricing() -> PricingCache {
-    PricingCache {
-        source: "内置公开参考单价 (LiteLLM 标准)".to_string(),
-        source_url: LITELLM_PRICING_URL.to_string(),
-        updated_at: 0.0,
-        is_fallback: true,
-        prices: vec![
-            ModelPriceEntry {
-                model_key: "gemini-4-neon".to_string(),
-                display_name: "Gemini 4 Neon".to_string(),
-                pool: "ag_gem".to_string(),
-                input_per_m: 1.25,
-                cache_read_per_m: 0.125,
-                output_per_m: 10.0,
-                max_input_tokens: Some(512_000),
-            },
-            ModelPriceEntry {
-                model_key: "gemini-4-hydrogen".to_string(),
-                display_name: "Gemini 4 Hydrogen".to_string(),
-                pool: "ag_gem".to_string(),
-                input_per_m: 1.50,
-                cache_read_per_m: 0.15,
-                output_per_m: 6.00,
-                max_input_tokens: Some(1_000_000),
-            },
-            ModelPriceEntry {
-                model_key: "gemini-2.5-pro".to_string(),
-                display_name: "Gemini 2.5 Pro".to_string(),
-                pool: "ag_gem".to_string(),
-                input_per_m: 1.25,
-                cache_read_per_m: 0.125,
-                output_per_m: 10.0,
-                max_input_tokens: Some(512_000),
-            },
-            ModelPriceEntry {
-                model_key: "gemini-2.5-flash".to_string(),
-                display_name: "Gemini 2.5 Flash".to_string(),
-                pool: "ag_gem".to_string(),
-                input_per_m: 0.15,
-                cache_read_per_m: 0.015,
-                output_per_m: 0.60,
-                max_input_tokens: Some(1_000_000),
-            },
-            ModelPriceEntry {
-                model_key: "claude-sonnet-4".to_string(),
-                display_name: "Claude Sonnet 4 / 4.5".to_string(),
-                pool: "ag_cg".to_string(),
-                input_per_m: 3.00,
-                cache_read_per_m: 0.30,
-                output_per_m: 15.0,
-                max_input_tokens: Some(200_000),
-            },
-            ModelPriceEntry {
-                model_key: "claude-opus-4".to_string(),
-                display_name: "Claude Opus 4".to_string(),
-                pool: "ag_cg".to_string(),
-                input_per_m: 15.00,
-                cache_read_per_m: 1.50,
-                output_per_m: 75.0,
-                max_input_tokens: Some(200_000),
-            },
-            ModelPriceEntry {
-                model_key: "claude-haiku".to_string(),
-                display_name: "Claude Haiku".to_string(),
-                pool: "ag_cg".to_string(),
-                input_per_m: 0.80,
-                cache_read_per_m: 0.08,
-                output_per_m: 4.00,
-                max_input_tokens: Some(200_000),
-            },
-            ModelPriceEntry {
-                model_key: "gpt-4o".to_string(),
-                display_name: "GPT-4o / o3".to_string(),
-                pool: "ag_cg".to_string(),
-                input_per_m: 2.50,
-                cache_read_per_m: 0.25,
-                output_per_m: 10.0,
-                max_input_tokens: Some(128_000),
-            },
-        ],
-    }
-}
-
-fn default_model_rates(model: &str) -> (f64, f64, f64) {
-    let lower = model.to_ascii_lowercase();
-    if lower.contains("haiku") {
-        (0.80, 0.08, 4.0)
-    } else if lower.contains("opus") {
-        (15.0, 1.5, 75.0)
-    } else if lower.contains("claude") || lower.contains("sonnet") {
-        (3.0, 0.3, 15.0)
-    } else if lower.contains("gpt")
-        || lower.contains("o1")
-        || lower.contains("o3")
-        || lower.contains("o4")
-    {
-        (2.5, 0.25, 10.0)
-    } else if lower.contains("hydrogen") {
-        (1.50, 0.15, 6.00)
-    } else if lower.contains("flash") || lower.contains("lite") {
-        (0.15, 0.015, 0.6)
-    } else {
-        (1.25, 0.125, 10.0)
-    }
-}
-
-/// 按公开费率表匹配模型单价；未匹配返回 None（不套用内置兜底价，避免伪造换算）。
-pub(crate) fn lookup_model_rates(pricing: &PricingCache, model: &str) -> Option<(f64, f64, f64)> {
-    let lower = model.to_ascii_lowercase();
-    if lower.trim().is_empty() {
-        return None;
-    }
-    let mut matched: Option<&ModelPriceEntry> = None;
-    let mut best_len = 0usize;
-    for entry in &pricing.prices {
-        let ek = entry.model_key.to_ascii_lowercase();
-        if !ek.is_empty() && lower.contains(&ek) && ek.len() > best_len {
-            best_len = ek.len();
-            matched = Some(entry);
-        }
-    }
-    matched.map(|m| (m.input_per_m, m.cache_read_per_m, m.output_per_m))
-}
-
-fn model_rates_with_pricing(pricing: &PricingCache, model: &str) -> (f64, f64, f64) {
-    let lower = model.to_ascii_lowercase();
-    let mut matched: Option<&ModelPriceEntry> = None;
-    let mut best_len = 0usize;
-    for entry in &pricing.prices {
-        let ek = entry.model_key.to_ascii_lowercase();
-        if !ek.is_empty() && lower.contains(&ek) && ek.len() > best_len {
-            best_len = ek.len();
-            matched = Some(entry);
-        }
-    }
-    if let Some(m) = matched {
-        (m.input_per_m, m.cache_read_per_m, m.output_per_m)
-    } else {
-        default_model_rates(model)
-    }
-}
-
-fn estimate_event_usd_with_pricing(
-    pricing: &PricingCache,
-    model: &str,
-    input: u64,
-    cache_read: u64,
-    output: u64,
-) -> f64 {
-    let (in_rate, cr_rate, out_rate) = model_rates_with_pricing(pricing, model);
-    (input as f64 * in_rate + cache_read as f64 * cr_rate + output as f64 * out_rate) / 1_000_000.0
-}
-
-fn weighted_equiv_tokens(input: u64, cache_read: u64, output: u64) -> f64 {
-    input as f64 + cache_read as f64 * 0.1 + output as f64 * 4.0
 }
 
 fn resolve_antigravity_root() -> Option<PathBuf> {
@@ -1124,20 +894,6 @@ fn load_history(data_dir: &Path) -> TelemetryHistory {
     serde_json::from_str::<TelemetryHistory>(&text).unwrap_or_default()
 }
 
-fn load_pricing(data_dir: &Path) -> PricingCache {
-    let path = data_dir.join("pricing_cache.json");
-    let Ok(text) = fs::read_to_string(&path) else {
-        return builtin_fallback_pricing();
-    };
-    let parsed =
-        serde_json::from_str::<PricingCache>(&text).unwrap_or_else(|_| builtin_fallback_pricing());
-    if parsed.is_fallback || parsed.prices.is_empty() {
-        builtin_fallback_pricing()
-    } else {
-        parsed
-    }
-}
-
 fn unix_secs_to_ymd(ts: f64) -> String {
     let secs = ts.floor() as i64;
     DateTime::<Utc>::from_timestamp(secs, 0)
@@ -1199,137 +955,6 @@ fn normalize_pool_key(pool_filter: &str) -> &'static str {
         "ag_cg" => "ag_cg",
         _ => "all",
     }
-}
-
-fn median_f64(vals: &mut [f64]) -> Option<f64> {
-    if vals.is_empty() {
-        return None;
-    }
-    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let mid = vals.len() / 2;
-    if vals.len() % 2 == 1 {
-        Some(vals[mid])
-    } else {
-        Some((vals[mid - 1] + vals[mid]) * 0.5)
-    }
-}
-
-fn solve_weighted_normal_eq(samples: &[([f64; 3], f64)], row_weights: &[f64]) -> Option<[f64; 3]> {
-    let mut a = [[0.0_f64; 3]; 3];
-    let mut b = [0.0_f64; 3];
-    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
-        if !rw.is_finite() || rw <= 0.0 {
-            continue;
-        }
-        for i in 0..3 {
-            b[i] += rw * x[i] * y;
-            for j in 0..3 {
-                a[i][j] += rw * x[i] * x[j];
-            }
-        }
-    }
-    let trace_avg = ((a[0][0] + a[1][1] + a[2][2]) / 3.0).max(1e-9);
-    for i in 0..3 {
-        a[i][i] += (1e-4 * a[i][i]).max(1e-7 * trace_avg);
-    }
-
-    let mut m = [
-        [a[0][0], a[0][1], a[0][2], b[0]],
-        [a[1][0], a[1][1], a[1][2], b[1]],
-        [a[2][0], a[2][1], a[2][2], b[2]],
-    ];
-    for col in 0..3 {
-        let mut piv_row = col;
-        let mut piv_val = m[col][col].abs();
-        for r in (col + 1)..3 {
-            if m[r][col].abs() > piv_val {
-                piv_val = m[r][col].abs();
-                piv_row = r;
-            }
-        }
-        if piv_val < 1e-9 || !piv_val.is_finite() {
-            return None;
-        }
-        if piv_row != col {
-            m.swap(col, piv_row);
-        }
-        let diag = m[col][col];
-        for r in (col + 1)..3 {
-            let factor = m[r][col] / diag;
-            for c in col..4 {
-                m[r][c] -= factor * m[col][c];
-            }
-        }
-    }
-    let mut w = [0.0_f64; 3];
-    for i in (0..3).rev() {
-        let mut s = m[i][3];
-        for j in (i + 1)..3 {
-            s -= m[i][j] * w[j];
-        }
-        if m[i][i].abs() < 1e-9 {
-            return None;
-        }
-        w[i] = s / m[i][i];
-    }
-    if w.iter().all(|v| v.is_finite()) {
-        Some(w)
-    } else {
-        None
-    }
-}
-
-/// 3x3 正规方程 + 3 轮 Huber IRLS 鲁棒回归求解三项权重 (in=1.0, cache_w, out_w)
-fn solve_three_weights(obs: &[RawCalibObs]) -> Option<(f64, f64, f64)> {
-    let samples: Vec<([f64; 3], f64)> = obs
-        .iter()
-        .filter(|o| o.d_pct.is_finite() && o.d_pct > 0.0)
-        .map(|o| {
-            (
-                [
-                    (o.d_in / 1_000_000.0).max(0.0),
-                    (o.d_cr / 1_000_000.0).max(0.0),
-                    (o.d_out / 1_000_000.0).max(0.0),
-                ],
-                o.d_pct,
-            )
-        })
-        .collect();
-    if samples.len() < MIN_WEIGHT_SOLVE_SAMPLES {
-        return None;
-    }
-
-    let mut row_weights = vec![1.0_f64; samples.len()];
-    let mut w = solve_weighted_normal_eq(&samples, &row_weights)?;
-
-    for _ in 0..3 {
-        let residuals: Vec<f64> = samples
-            .iter()
-            .map(|(x, y)| (w[0] * x[0] + w[1] * x[1] + w[2] * x[2]) - y)
-            .collect();
-        let mut r_copy = residuals.clone();
-        let med_r = median_f64(&mut r_copy).unwrap_or(0.0);
-        let mut abs_dev: Vec<f64> = residuals.iter().map(|r| (r - med_r).abs()).collect();
-        let mad = median_f64(&mut abs_dev).unwrap_or(0.0);
-        let sigma = (1.4826 * mad).max(1e-6);
-        let delta = (1.345 * sigma).max(0.35);
-
-        for (rw, &r) in row_weights.iter_mut().zip(residuals.iter()) {
-            let ar = r.abs();
-            *rw = if ar <= delta { 1.0 } else { delta / ar };
-        }
-        match solve_weighted_normal_eq(&samples, &row_weights) {
-            Some(w_next) if w_next[0] > 1e-6 => w = w_next,
-            _ => break,
-        }
-    }
-
-    if !w.iter().all(|v| v.is_finite()) || w[0] <= 1e-6 {
-        return None;
-    }
-    let cr_w = (w[1].max(0.0) / w[0]).clamp(0.0, 2.0);
-    let out_w = (w[2].max(0.0) / w[0]).clamp(0.0, 20.0);
-    Some((1.0, cr_w, out_w))
 }
 
 fn clean_first_user_title(raw: &str) -> String {
@@ -1647,7 +1272,7 @@ impl LocalTelemetry {
 
     pub fn set_pricing(&mut self, pricing: PricingCache) {
         self.pricing = pricing;
-        let _ = atomic_write_json(&self.data_dir.join("pricing_cache.json"), &self.pricing);
+        save_pricing(&self.data_dir, &self.pricing);
     }
 
     fn accumulate_daily_record(
@@ -4845,140 +4470,6 @@ impl LocalTelemetry {
     }
 }
 
-pub async fn sync_pricing_from_litellm(client: &Client) -> Result<PricingCache, String> {
-    let resp = client
-        .get(LITELLM_PRICING_URL)
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-        .map_err(|e| format!("拉取 LiteLLM 费率失败: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("LiteLLM HTTP {}", resp.status().as_u16()));
-    }
-    let root: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("解析 LiteLLM JSON 失败: {e}"))?;
-    let Some(obj) = root.as_object() else {
-        return Err("LiteLLM 费率格式异常".to_string());
-    };
-
-    let wanted_prefixes = [
-        "gemini-2.5-pro",
-        "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-3",
-        "gemini-4",
-        "claude-sonnet-4",
-        "claude-opus-4",
-        "claude-3-7-sonnet",
-        "claude-3-5-sonnet",
-        "claude-3-5-haiku",
-        "gpt-4o",
-        "gpt-4.1",
-        "o3",
-        "o4-mini",
-        "deepseek",
-        "qwen",
-        "kimi",
-        "moonshot",
-        "glm",
-        "minimax",
-        "grok",
-        "llama",
-        "mistral",
-    ];
-
-    let mut by_key: HashMap<String, (bool, ModelPriceEntry)> = HashMap::new();
-    for (k, v) in obj {
-        let (is_gemini_official, clean_key) = if let Some(stripped) = k.strip_prefix("gemini/") {
-            if stripped.contains('/') || stripped.contains(':') {
-                continue;
-            }
-            (true, stripped)
-        } else {
-            if k.contains('/') || k.contains(':') {
-                continue;
-            }
-            (false, k.as_str())
-        };
-        let kl = clean_key.to_ascii_lowercase();
-        if !wanted_prefixes.iter().any(|p| kl.starts_with(p)) || is_dated_snapshot_suffix(&kl) {
-            continue;
-        }
-        let Some(in_tok) = v.get("input_cost_per_token").and_then(|x| x.as_f64()) else {
-            continue;
-        };
-        let Some(out_tok) = v.get("output_cost_per_token").and_then(|x| x.as_f64()) else {
-            continue;
-        };
-        if in_tok <= 0.0 || out_tok <= 0.0 {
-            continue;
-        }
-        let cr_tok = v
-            .get("cache_read_input_token_cost")
-            .and_then(|x| x.as_f64())
-            .unwrap_or(in_tok * 0.1);
-        let max_inp = v
-            .get("max_input_tokens")
-            .or_else(|| v.get("max_tokens"))
-            .and_then(|x| x.as_u64());
-        let entry = ModelPriceEntry {
-            display_name: clean_key.to_string(),
-            pool: classify_model_pool(clean_key).to_string(),
-            model_key: clean_key.to_string(),
-            input_per_m: in_tok * 1_000_000.0,
-            cache_read_per_m: cr_tok * 1_000_000.0,
-            output_per_m: out_tok * 1_000_000.0,
-            max_input_tokens: max_inp,
-        };
-        let should_insert = match by_key.get(&kl) {
-            Some((prev_gem_pref, _)) => is_gemini_official && !*prev_gem_pref,
-            None => true,
-        };
-        if should_insert {
-            by_key.insert(kl, (is_gemini_official, entry));
-        }
-    }
-
-    for fallback in builtin_fallback_pricing().prices {
-        let fl = fallback.model_key.to_ascii_lowercase();
-        by_key.entry(fl).or_insert((false, fallback));
-    }
-
-    let mut gem_prices: Vec<ModelPriceEntry> = Vec::new();
-    let mut cg_prices: Vec<ModelPriceEntry> = Vec::new();
-    for (_, (_, e)) in by_key {
-        if e.pool == "ag_cg" {
-            cg_prices.push(e);
-        } else {
-            gem_prices.push(e);
-        }
-    }
-    gem_prices.sort_by(|a, b| a.model_key.cmp(&b.model_key));
-    gem_prices.dedup_by(|a, b| a.model_key.eq_ignore_ascii_case(&b.model_key));
-    gem_prices.truncate(24);
-
-    cg_prices.sort_by(|a, b| a.model_key.cmp(&b.model_key));
-    cg_prices.dedup_by(|a, b| a.model_key.eq_ignore_ascii_case(&b.model_key));
-    cg_prices.truncate(24);
-
-    let mut prices = Vec::with_capacity(cg_prices.len() + gem_prices.len());
-    prices.extend(cg_prices);
-    prices.extend(gem_prices);
-    if prices.is_empty() {
-        return Err("未从 LiteLLM 匹配到有效模型单价".to_string());
-    }
-
-    Ok(PricingCache {
-        source: "LiteLLM 公开单价库".to_string(),
-        source_url: LITELLM_PRICING_URL.to_string(),
-        updated_at: now_unix_secs(),
-        is_fallback: false,
-        prices,
-    })
-}
-
 fn simplify_model_short_name(model_id: &str) -> String {
     let lower = model_id.trim().to_ascii_lowercase();
     if lower.is_empty() || lower == "system-aux" {
@@ -5197,59 +4688,6 @@ fn format_compact_tpm(tpm: f64) -> String {
     }
 }
 
-fn is_dated_snapshot_suffix(key: &str) -> bool {
-    let bytes = key.as_bytes();
-    let len = bytes.len();
-    if len >= 11 && bytes[len - 11] == b'-' && bytes[len - 6] == b'-' && bytes[len - 3] == b'-' {
-        let y = &bytes[len - 10..len - 6];
-        let m = &bytes[len - 5..len - 3];
-        let d = &bytes[len - 2..len];
-        if y.iter().all(|b| b.is_ascii_digit())
-            && m.iter().all(|b| b.is_ascii_digit())
-            && d.iter().all(|b| b.is_ascii_digit())
-        {
-            return true;
-        }
-    }
-    if len >= 9 && matches!(bytes[len - 9], b'-' | b'@') {
-        let tail = &bytes[len - 8..len];
-        if tail.iter().all(|b| b.is_ascii_digit())
-            && (tail.starts_with(b"20") || tail.starts_with(b"19"))
-        {
-            return true;
-        }
-    }
-    if len >= 6 && bytes[len - 6] == b'-' && bytes[len - 3] == b'-' {
-        let m = &bytes[len - 5..len - 3];
-        let d = &bytes[len - 2..len];
-        if m.iter().all(|b| b.is_ascii_digit()) && d.iter().all(|b| b.is_ascii_digit()) {
-            if let (Ok(ms), Ok(ds)) = (std::str::from_utf8(m), std::str::from_utf8(d)) {
-                if let (Ok(mv), Ok(dv)) = (ms.parse::<u8>(), ds.parse::<u8>()) {
-                    if (1..=12).contains(&mv) && (1..=31).contains(&dv) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    if len >= 5 && bytes[len - 5] == b'-' {
-        let tail = &bytes[len - 4..len];
-        if tail.iter().all(|b| b.is_ascii_digit()) {
-            if let (Ok(ms), Ok(ds)) = (
-                std::str::from_utf8(&tail[..2]),
-                std::str::from_utf8(&tail[2..]),
-            ) {
-                if let (Ok(mv), Ok(dv)) = (ms.parse::<u8>(), ds.parse::<u8>()) {
-                    if (1..=12).contains(&mv) && (1..=31).contains(&dv) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
 fn memchr_contains_conv_id(haystack: &[u8]) -> bool {
     let needle = b"conversationId";
     haystack.windows(needle.len()).any(|w| w == needle)
@@ -5270,6 +4708,7 @@ fn trim_line_bytes(raw: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pricing::{builtin_fallback_pricing, default_model_rates, is_dated_snapshot_suffix};
     use std::io::Write;
 
     #[test]

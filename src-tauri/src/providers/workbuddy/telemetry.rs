@@ -15,7 +15,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::local_telemetry::{lookup_model_rates, PricingCache};
+use crate::models::UnifiedTurn;
+use crate::pricing::{lookup_model_rates, PricingCache};
 use crate::turn_log::{self, WbTurnRecord};
 use chrono::{Local, TimeZone};
 
@@ -776,6 +777,53 @@ impl WorkbuddyTelemetry {
             s.models.iter().map(|m| (m.model.clone(), m.requests, m.credits)).collect::<Vec<_>>()
         )
     }
+
+    #[allow(dead_code)]
+    pub fn to_unified_turns(&self) -> Vec<UnifiedTurn> {
+        let mut out = Vec::with_capacity(self.credits.len());
+        for (rid, ce) in &self.credits {
+            let meta = self.requests.get(rid);
+            let model = meta
+                .map(|m| m.model.clone())
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            let ts_ms = meta
+                .map(|m| if m.first_ts_ms > 0 { m.first_ts_ms } else { m.last_ts_ms })
+                .filter(|t| *t > 0)
+                .unwrap_or(ce.updated_ms);
+            let ts = ts_ms as f64 / 1000.0;
+            let cfg = self.model_cfg.get(&model);
+            let display_name = cfg
+                .map(|c| c.display_name.clone())
+                .unwrap_or_else(|| model.clone());
+            let nominal_multiplier = cfg.and_then(|c| c.nominal_multiplier);
+            let prompt_tokens = meta.map(|m| m.prompt_tokens).unwrap_or(0);
+            let cache_hit_tokens = meta.map(|m| m.cache_hit_tokens).unwrap_or(0).min(prompt_tokens);
+            let input_tokens = prompt_tokens.saturating_sub(cache_hit_tokens);
+            let output_tokens = meta.map(|m| m.completion_tokens).unwrap_or(0);
+            let steps = meta.map(|m| m.steps).unwrap_or(0);
+            let session_id = meta.map(|m| m.session_id.clone()).unwrap_or_default();
+
+            out.push(UnifiedTurn {
+                ts,
+                source: "workbuddy".to_string(),
+                pool: "workbuddy".to_string(),
+                session_id,
+                session_title: String::new(),
+                workspace_name: String::new(),
+                model_id: model,
+                display_name,
+                input_tokens,
+                cache_read_tokens: cache_hit_tokens,
+                output_tokens,
+                credits: Some(ce.credits),
+                steps,
+                nominal_multiplier,
+            });
+        }
+        out.sort_by(|a, b| a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    }
 }
 
 /// 用公开费率表为 WB 模型/请求补充 API 等值美元与“1 积分 ≈ $X”。
@@ -920,8 +968,8 @@ mod tests {
         assert_eq!(s.models[0].cache_hit_tokens, 800);
 
         // 公开单价换算：800 命中 / 200 未命中 / 200 输出
-        let pricing = crate::local_telemetry::PricingCache {
-            prices: vec![crate::local_telemetry::ModelPriceEntry {
+        let pricing = crate::pricing::PricingCache {
+            prices: vec![crate::pricing::ModelPriceEntry {
                 model_key: "deepseek-v4.1-flash".to_string(),
                 display_name: "DeepSeek-V4.1-Flash".to_string(),
                 pool: "ag_cg".to_string(),
@@ -936,6 +984,19 @@ mod tests {
         apply_pricing(&mut s_priced, &pricing);
         assert!(s_priced.models[0].usd_per_credit.unwrap() > 0.0);
         assert!(s_priced.models[0].api_equiv_usd > 0.0);
+
+        let unified = tel.to_unified_turns();
+        assert_eq!(unified.len(), 2);
+        let u_a = unified.iter().find(|u| u.credits == Some(1.18)).unwrap();
+        assert_eq!(u_a.source, "workbuddy");
+        assert_eq!(u_a.pool, "workbuddy");
+        assert_eq!(u_a.model_id, "deepseek-v4.1-flash");
+        assert_eq!(u_a.display_name, "DeepSeek-V4.1-Flash");
+        assert_eq!(u_a.input_tokens, 200);
+        assert_eq!(u_a.cache_read_tokens, 800);
+        assert_eq!(u_a.output_tokens, 200);
+        assert_eq!(u_a.steps, 1);
+        assert_eq!(u_a.nominal_multiplier, Some(0.11));
 
         // 增量追加：只读取新增行
         let extra = format!(

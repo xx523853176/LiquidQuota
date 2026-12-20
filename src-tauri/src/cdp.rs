@@ -1,9 +1,9 @@
-use crate::api_client::{
+use crate::config::{atomic_write_json, AgyCache, StudioCache};
+use crate::providers::google_web::{
     extract_with_fingerprint, format_agy_diag_line, now_unix_secs, parse_agy_available_models,
     parse_agy_profile, parse_agy_quota_summary, parse_any_ts, parse_studio_rate_limits,
     unwrap_google_response, GeminiExtract,
 };
-use crate::config::{atomic_write_json, AgyCache, StudioCache};
 use chrono::{Duration as ChronoDur, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -2903,7 +2903,7 @@ pub async fn calibrate_on_existing_port(
 
 #[cfg(test)]
 mod tests {
-    use super::{fingerprint_api_response, is_google_login_url};
+    use super::{fingerprint_api_response, is_google_login_url, now_unix_secs};
     use serde_json::json;
 
     #[test]
@@ -2916,8 +2916,8 @@ mod tests {
 
     #[test]
     fn fingerprint_requires_reset_timestamp_for_sibling_pools() {
-        let now_ms = ((crate::api_client::now_unix_secs() + 3600.0) as i64) * 1000;
-        let wk_ms = ((crate::api_client::now_unix_secs() + 86_400.0) as i64) * 1000;
+        let now_ms = ((now_unix_secs() + 3600.0) as i64) * 1000;
+        let wk_ms = ((now_unix_secs() + 86_400.0) as i64) * 1000;
         let body = json!({
             "quota": {
                 "pools": [

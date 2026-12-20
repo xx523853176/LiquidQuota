@@ -1,17 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod api_client;
+mod analytics;
 mod bubble;
 mod cdp;
 mod config;
 #[cfg(target_os = "windows")]
 mod dxgi_capture;
 mod foreground;
-mod local_telemetry;
+mod models;
+mod pricing;
+mod providers;
 mod scheduler;
 mod turn_log;
-mod workbuddy_billing;
-mod workbuddy_telemetry;
+
+use providers::antigravity as local_telemetry;
+use providers::google_web as api_client;
+use providers::workbuddy as workbuddy_billing;
+use providers::workbuddy as workbuddy_telemetry;
 
 use config::{AppConfig, ChannelStates, QuotaCache, QuotaSnapshot};
 use scheduler::{
@@ -4074,7 +4079,7 @@ fn get_insights_data(
 }
 
 #[tauri::command]
-fn get_pricing_info(state: tauri::State<'_, Arc<AppState>>) -> local_telemetry::PricingCache {
+fn get_pricing_info(state: tauri::State<'_, Arc<AppState>>) -> pricing::PricingCache {
     state
         .telemetry
         .lock()
@@ -4086,12 +4091,12 @@ fn get_pricing_info(state: tauri::State<'_, Arc<AppState>>) -> local_telemetry::
 async fn sync_pricing_now(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
-) -> Result<local_telemetry::PricingCache, String> {
+) -> Result<pricing::PricingCache, String> {
     let client = {
         let guard = state.http_client.lock().await;
         guard.clone()
     };
-    let pricing = local_telemetry::sync_pricing_from_litellm(&client).await?;
+    let pricing = pricing::sync_pricing_from_litellm(&client).await?;
     let badges = state.telemetry.lock().ok().map(|mut tel| {
         tel.set_pricing(pricing.clone());
         tel.build_pool_badges()
@@ -4119,7 +4124,7 @@ async fn try_sync_pricing(app: &AppHandle, state: &Arc<AppState>) -> bool {
     }
     state.last_pricing_try_secs.store(now, Ordering::SeqCst);
     let client = { state.http_client.lock().await.clone() };
-    match local_telemetry::sync_pricing_from_litellm(&client).await {
+    match pricing::sync_pricing_from_litellm(&client).await {
         Ok(pricing) => {
             let badges = state.telemetry.lock().ok().map(|mut tel| {
                 tel.set_pricing(pricing.clone());

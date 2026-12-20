@@ -1,9 +1,9 @@
 //! WorkBuddy 云端账单（路线 A）：通过网页账号 Cookie 重放只读账单接口，
 //! 获取积分余额与各批次到期时间。仅读取，不进行任何购买/领取/修改操作。
 
-use crate::api_client;
 use crate::cdp;
 use crate::config::atomic_write_json;
+use crate::providers::google_web as api_client;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
