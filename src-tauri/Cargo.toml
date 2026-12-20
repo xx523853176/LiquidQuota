@@ -1,5 +1,5 @@
 [package]
-name = "gemini_quota_r"
+name = "liquid_quota"
 version = "2.2.0"
 description = "LiquidQuota 多源 AI 用量监控 (Tauri v2 + Rust)"
 edition = "2021"

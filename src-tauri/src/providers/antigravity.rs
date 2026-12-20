@@ -395,6 +395,8 @@ pub struct PoolCapacitySummary {
     pub est_capacity_usd: Option<f64>,
     pub baseline_model: Option<String>,
     pub total_samples: u32,
+    pub total_sum_pct: f64,
+    pub window_ratio_sample_count: u32,
     pub daily_series: Vec<DailyCapPoint>,
     /// 当前套餐标识（如 PRO / ULTRA）与纪元信息
     pub plan: String,
@@ -4183,7 +4185,7 @@ impl LocalTelemetry {
                 by_date.into_values().collect()
             };
 
-            let ratio_5h_7d_k = if is_weekly {
+            let (ratio_5h_7d_k, window_ratio_sample_count) = if is_weekly {
                 let filter_epoch = |vec: &Vec<(f64, f64, f64)>| -> Vec<(f64, f64)> {
                     vec.iter()
                         .filter(|(_, _, ts)| {
@@ -4194,22 +4196,27 @@ impl LocalTelemetry {
                         .map(|&(d5, d7, _)| (d5, d7))
                         .collect()
                 };
-                let win_k = self.calib.ratio_window_samples.get(pool).and_then(|vec| {
-                    let pairs = filter_epoch(vec);
-                    if pairs.len() >= 2 {
-                        estimate_weekly_ratio_k(&pairs).map(|(k, _)| k)
-                    } else {
-                        None
-                    }
-                });
-                win_k.or_else(|| {
+                let win_pairs = self
+                    .calib
+                    .ratio_window_samples
+                    .get(pool)
+                    .map(filter_epoch)
+                    .unwrap_or_default();
+                let win_cnt = win_pairs.len() as u32;
+                let win_k = if win_pairs.len() >= 2 {
+                    estimate_weekly_ratio_k(&win_pairs).map(|(k, _)| k)
+                } else {
+                    None
+                };
+                let k = win_k.or_else(|| {
                     self.calib.ratio_5h_7d_samples.get(pool).and_then(|vec| {
                         let pairs = filter_epoch(vec);
                         estimate_weekly_ratio_k(&pairs).map(|(k, _)| k)
                     })
-                })
+                });
+                (k, win_cnt)
             } else {
-                None
+                (None, 0)
             };
 
             if is_weekly && n_7d_samples < 15 {
@@ -4308,6 +4315,8 @@ impl LocalTelemetry {
                     est_capacity_usd,
                     baseline_model,
                     total_samples,
+                    total_sum_pct: (total_sum_pct * 100.0).round() / 100.0,
+                    window_ratio_sample_count,
                     daily_series,
                     plan: plan_state.plan.clone(),
                     plan_epoch: plan_state.epoch,
