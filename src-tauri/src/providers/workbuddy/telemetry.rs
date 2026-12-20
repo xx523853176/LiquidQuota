@@ -1191,26 +1191,43 @@ impl WorkbuddyTelemetry {
         let latest_session = live_sessions
             .iter()
             .max_by_key(|s| s.last_activity_ms.max(s.updated_ms));
-        let latest_request = self
+        let latest_request_entry = self
             .requests
-            .values()
-            .filter(|r| r.last_ts_ms > 0)
-            .max_by_key(|r| r.last_ts_ms);
+            .iter()
+            .filter(|(_, r)| r.last_ts_ms > 0)
+            .max_by_key(|(_, r)| r.last_ts_ms);
         let now_ms = (unix_now_secs() * 1000.0) as i64;
-        let mut active_set: HashSet<String> = HashSet::new();
+        let mut db_session_status: HashMap<String, String> = HashMap::new();
         for s in &live_sessions {
-            if s.status.eq_ignore_ascii_case("working") && !s.id.trim().is_empty() {
-                active_set.insert(s.id.trim().to_string());
+            let sid = s.id.trim();
+            if !sid.is_empty() {
+                db_session_status.insert(sid.to_string(), s.status.trim().to_ascii_lowercase());
             }
         }
-        for req in self.requests.values() {
-            if !req.terminal
-                && req.last_ts_ms > 0
-                && now_ms - req.last_ts_ms < 180_000
-                && !req.session_id.trim().is_empty()
-            {
-                active_set.insert(req.session_id.trim().to_string());
+        let mut active_set: HashSet<String> = HashSet::new();
+        for (sid, st) in &db_session_status {
+            if st == "working" {
+                active_set.insert(sid.clone());
             }
+        }
+        for (rid, req) in &self.requests {
+            if req.terminal
+                || self.credits.contains_key(rid)
+                || req.last_ts_ms <= 0
+                || now_ms - req.last_ts_ms >= 25_000
+            {
+                continue;
+            }
+            let sid = req.session_id.trim();
+            if sid.is_empty() {
+                continue;
+            }
+            if let Some(db_st) = db_session_status.get(sid) {
+                if db_st != "working" {
+                    continue;
+                }
+            }
+            active_set.insert(sid.to_string());
         }
         let mut active_session_ids: Vec<String> = active_set.into_iter().collect();
         active_session_ids.sort();
@@ -1221,8 +1238,16 @@ impl WorkbuddyTelemetry {
 
         let (latest_status, latest_model) = if working_sessions > 0 {
             ("working".to_string(), latest_session.map(|s| s.model.clone()).unwrap_or_default())
-        } else if let Some(req) = latest_request {
-            if !req.terminal && now_ms - req.last_ts_ms < 180_000 {
+        } else if let Some((rid, req)) = latest_request_entry {
+            let db_allows = db_session_status
+                .get(req.session_id.trim())
+                .map(|st| st == "working")
+                .unwrap_or(true);
+            if !req.terminal
+                && !self.credits.contains_key(rid)
+                && now_ms - req.last_ts_ms < 25_000
+                && db_allows
+            {
                 ("working".to_string(), req.model.clone())
             } else {
                 ("completed".to_string(), if req.model.is_empty() { latest_session.map(|s| s.model.clone()).unwrap_or_default() } else { req.model.clone() })
@@ -1820,6 +1845,70 @@ mod tests {
         assert!(s.active_session_ids.contains(&"s-live-req".to_string()));
         assert_eq!(
             s.session_states.get("s-live-req").map(String::as_str),
+            Some("working")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wb_working_state_respects_db_credits_and_25s_timeout() {
+        let root = std::env::temp_dir().join(format!("wb_tel_work_gate_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        let jsonl = format!(
+            "{}\n{}\n{}\n{}\n",
+            // 1) DB 已标记 completed，即使 2s 前有非终态 JSONL 也必须空闲
+            format!(
+                r#"{{"type":"reasoning","timestamp":{},"sessionId":"s-db-done","providerData":{{"conversationRequestId":"r-db-done","model":"m1"}}}}"#,
+                now_ms - 2_000
+            ),
+            // 2) 无 DB 行但已在 session_usage.credit_json 扣费，必须空闲
+            format!(
+                r#"{{"type":"reasoning","timestamp":{},"sessionId":"s-billed","providerData":{{"conversationRequestId":"r-billed","model":"m1"}}}}"#,
+                now_ms - 2_000
+            ),
+            // 3) 无 DB 行、未扣费，但已超过 25s（30s 前）-> 必须退出 working
+            format!(
+                r#"{{"type":"reasoning","timestamp":{},"sessionId":"s-stale","providerData":{{"conversationRequestId":"r-stale","model":"m1"}}}}"#,
+                now_ms - 30_000
+            ),
+            // 4) 无 DB 行、未扣费，且在 25s 内（10s 前）-> working
+            format!(
+                r#"{{"type":"reasoning","timestamp":{},"sessionId":"s-fresh","providerData":{{"conversationRequestId":"r-fresh","model":"m1"}}}}"#,
+                now_ms - 10_000
+            ),
+        );
+        write_file(&root.join("projects").join("ws").join("gate.jsonl"), &jsonl);
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('s-db-done','completed',?1,?1,0,'m1')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s-billed',?1,?2)",
+                rusqlite::params![now_ms, r#"{"r-billed":1.25}"#],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+        assert!(!s.active_session_ids.contains(&"s-db-done".to_string()));
+        assert!(!s.active_session_ids.contains(&"s-billed".to_string()));
+        assert!(!s.active_session_ids.contains(&"s-stale".to_string()));
+        assert_eq!(s.active_session_ids, vec!["s-fresh".to_string()]);
+        assert_eq!(
+            s.session_states.get("s-fresh").map(String::as_str),
             Some("working")
         );
 

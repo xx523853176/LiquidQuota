@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const FOURTEEN_DAYS_SECS: f64 = 14.0 * 86_400.0;
+const SEVEN_DAYS_SECS: f64 = 7.0 * 86_400.0;
 const FIVE_HOURS_SECS: f64 = 5.0 * 3_600.0;
 const CACHE_DROP_INPUT_THRESHOLD: u64 = 20_000;
 const ACTIVE_GAP_SECS: f64 = 600.0;
@@ -31,7 +32,7 @@ const MIN_CALIB_SUM_PCT: f64 = 3.0;
 const FAST_CALIB_SAMPLES: u32 = 3;
 const FAST_CALIB_SUM_PCT: f64 = 5.0;
 const MAX_RAW_OBS_PER_MODEL: usize = 60;
-const MAX_RECENT_POOL_SAMPLES: usize = 40;
+const MAX_RECENT_POOL_SAMPLES: usize = 500;
 const RECENT_CACHE_DROP_SECS: f64 = 300.0;
 const ZOMBIE_IDLE_SECS: f64 = 900.0;
 
@@ -376,6 +377,7 @@ pub struct InsightModelRow {
 pub struct DailyCapPoint {
     pub date_ymd: String,
     pub est_capacity_tokens: Option<f64>,
+    pub est_capacity_usd: Option<f64>,
     pub samples: u32,
     pub plan: String,
 }
@@ -617,6 +619,76 @@ fn extract_thinking_level(model_id: &str) -> String {
     } else {
         String::new()
     }
+}
+
+fn end_of_ymd_unix_secs(ymd: &str) -> Option<f64> {
+    let d = NaiveDate::parse_from_str(ymd, "%Y-%m-%d").ok()?;
+    let ndt = d.and_hms_opt(23, 59, 59)?;
+    Local
+        .from_local_datetime(&ndt)
+        .earliest()
+        .map(|dt| dt.timestamp() as f64 + 0.999)
+}
+
+fn estimate_trimmed_pool_cap(
+    samples: &[&PoolCapSample],
+    is_weekly: bool,
+) -> (Option<f64>, Option<f64>) {
+    let sum_pct: f64 = samples.iter().map(|s| s.delta_pct).sum();
+    if samples.len() < 3 || sum_pct < 2.0 {
+        return (None, None);
+    }
+    let use_usd_rank = samples.iter().all(|s| s.delta_usd > 0.0);
+    let trimmed_refs: Vec<&PoolCapSample> = if samples.len() >= 4 {
+        let mut scored: Vec<(f64, &PoolCapSample)> = samples
+            .iter()
+            .map(|&s| {
+                let metric = if use_usd_rank {
+                    (s.delta_usd / s.delta_pct) * 100.0
+                } else {
+                    (s.delta_weighted / s.delta_pct) * 100.0
+                };
+                (metric, s)
+            })
+            .collect();
+        scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let trim = ((scored.len() as f64) * 0.15).floor().max(1.0) as usize;
+        let slice = if trim * 2 < scored.len() {
+            &scored[trim..(scored.len() - trim)]
+        } else {
+            &scored[..]
+        };
+        slice.iter().map(|(_, s)| *s).collect()
+    } else {
+        samples.to_vec()
+    };
+
+    let latest_ts = trimmed_refs
+        .iter()
+        .map(|s| s.ts)
+        .fold(0.0_f64, f64::max);
+    let tau_days = if is_weekly { 5.0_f64 } else { 3.0_f64 };
+    let mut w_pct = 0.0_f64;
+    let mut w_usd = 0.0_f64;
+    let mut w_tok = 0.0_f64;
+    for s in &trimmed_refs {
+        let age_days = ((latest_ts - s.ts).max(0.0)) / 86_400.0;
+        let w = (-age_days / tau_days).exp();
+        w_pct += w * s.delta_pct;
+        w_usd += w * s.delta_usd;
+        w_tok += w * s.delta_weighted;
+    }
+    let est_tok = if w_pct > 0.0 && w_tok > 0.0 {
+        Some((w_tok / w_pct) * 100.0)
+    } else {
+        None
+    };
+    let est_usd = if w_pct > 0.0 && w_usd > 0.0 {
+        Some((w_usd / w_pct) * 100.0)
+    } else {
+        None
+    };
+    (est_tok, est_usd)
 }
 
 fn resolve_antigravity_root() -> Option<PathBuf> {
@@ -3576,7 +3648,7 @@ impl LocalTelemetry {
 
     fn build_pool_caps_map(&self, is_weekly: bool) -> HashMap<String, PoolCapacitySummary> {
         let now = now_unix_secs();
-        let cutoff_14d = now - FOURTEEN_DAYS_SECS;
+        let cutoff_7d = now - SEVEN_DAYS_SECS;
         let caps_5h_map = if is_weekly {
             Some(self.build_pool_caps_map(false))
         } else {
@@ -3666,12 +3738,13 @@ impl LocalTelemetry {
                             .filter(|s| {
                                 s.delta_pct > 0.0 && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
                             })
-                            .filter(|s| s.ts >= cutoff_14d)
+                            .filter(|s| s.ts >= cutoff_7d)
                             .filter(|s| sample_in_plan(s))
                             .collect()
                     })
                     .unwrap_or_default();
-                if active_samples.is_empty() {
+                let active_sum_pct_7d: f64 = active_samples.iter().map(|s| s.delta_pct).sum();
+                if active_samples.len() < 3 || active_sum_pct_7d < 2.0 {
                     if let Some(rs) = recent_all {
                         active_samples = rs
                             .iter()
@@ -3683,59 +3756,16 @@ impl LocalTelemetry {
                             .collect();
                     }
                 }
-                if active_samples.len() > 20 {
-                    let start = active_samples.len() - 20;
-                    active_samples = active_samples[start..].to_vec();
-                }
 
                 let active_sum_pct: f64 = active_samples.iter().map(|s| s.delta_pct).sum();
                 if active_samples.len() >= 3 && active_sum_pct >= 2.0 {
                     n_7d_samples = active_samples.len() as u32;
-                    let use_usd_rank = active_samples.iter().all(|s| s.delta_usd > 0.0);
-                    let trimmed_refs: Vec<&PoolCapSample> = if active_samples.len() >= 4 {
-                        let mut scored: Vec<(f64, &PoolCapSample)> = active_samples
-                            .iter()
-                            .map(|&s| {
-                                let metric = if use_usd_rank {
-                                    (s.delta_usd / s.delta_pct) * 100.0
-                                } else {
-                                    (s.delta_weighted / s.delta_pct) * 100.0
-                                };
-                                (metric, s)
-                            })
-                            .collect();
-                        scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-                        let trim = ((scored.len() as f64) * 0.15).floor().max(1.0) as usize;
-                        let slice = if trim * 2 < scored.len() {
-                            &scored[trim..(scored.len() - trim)]
-                        } else {
-                            &scored[..]
-                        };
-                        slice.iter().map(|(_, s)| *s).collect()
-                    } else {
-                        active_samples.clone()
-                    };
-
-                    let latest_ts = trimmed_refs
-                        .iter()
-                        .map(|s| s.ts)
-                        .fold(0.0_f64, f64::max);
-                    let tau_days = if is_weekly { 5.0_f64 } else { 3.0_f64 };
-                    let mut w_pct = 0.0_f64;
-                    let mut w_usd = 0.0_f64;
-                    let mut w_tok = 0.0_f64;
-                    for s in &trimmed_refs {
-                        let age_days = ((latest_ts - s.ts).max(0.0)) / 86_400.0;
-                        let w = (-age_days / tau_days).exp();
-                        w_pct += w * s.delta_pct;
-                        w_usd += w * s.delta_usd;
-                        w_tok += w * s.delta_weighted;
+                    let (tok_est, usd_est) = estimate_trimmed_pool_cap(&active_samples, is_weekly);
+                    if tok_est.is_some() {
+                        est_capacity_tokens = tok_est;
                     }
-                    if w_pct > 0.0 && w_tok > 0.0 {
-                        est_capacity_tokens = Some((w_tok / w_pct) * 100.0);
-                    }
-                    if w_pct > 0.0 && w_usd > 0.0 {
-                        est_capacity_usd = Some((w_usd / w_pct) * 100.0);
+                    if usd_est.is_some() {
+                        est_capacity_usd = usd_est;
                     }
                     baseline_model = if plan_state.epoch >= 2 {
                         Some("多模型综合估算".to_string())
@@ -3856,6 +3886,27 @@ impl LocalTelemetry {
                     agg.samples = agg.samples.saturating_add(cap.samples);
                 }
                 let days: Vec<((String, String), DailyPoolCap)> = daily_map.into_iter().collect();
+                let sample_matches_day_plan = |s: &PoolCapSample, target_plan: &str| -> bool {
+                    let sp = s.plan.trim();
+                    if target_plan == "历史" {
+                        return sp.is_empty();
+                    }
+                    let plan_ok = if is_first_epoch && target_plan.eq_ignore_ascii_case(&plan_state.plan) {
+                        sp.is_empty() || sp.eq_ignore_ascii_case(target_plan)
+                    } else {
+                        sp.eq_ignore_ascii_case(target_plan)
+                    };
+                    if !plan_ok {
+                        return false;
+                    }
+                    if !is_first_epoch
+                        && target_plan.eq_ignore_ascii_case(&plan_state.plan)
+                        && plan_state.since_ts > 0.0
+                    {
+                        return s.ts >= plan_state.since_ts - 1.0;
+                    }
+                    true
+                };
                 let mut pts = Vec::with_capacity(days.len());
                 for i in 0..days.len() {
                     let cap = &days[i].1;
@@ -3863,52 +3914,75 @@ impl LocalTelemetry {
                     if cap.samples == 0 || cap.sum_pct <= 0.0 || cap.sum_weighted <= 0.0 {
                         continue;
                     }
-                    let is_today_sparse =
-                        date_ymd == &today_ymd && cap.samples <= 1 && cap.sum_pct < 0.3;
-                    let (est_opt, used_samples) = if !is_today_sparse {
-                        (
-                            Some((cap.sum_weighted / cap.sum_pct) * 100.0),
-                            cap.samples,
-                        )
-                    } else {
+                    let day_end_ts = end_of_ymd_unix_secs(date_ymd);
+                    let rolling_samples: Vec<&PoolCapSample> = match (recent_all, day_end_ts) {
+                        (Some(rs), Some(end_ts)) => {
+                            let win_start = end_ts - SEVEN_DAYS_SECS;
+                            rs.iter()
+                                .filter(|s| {
+                                    s.delta_pct > 0.0
+                                        && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
+                                        && s.ts <= end_ts
+                                        && s.ts >= win_start
+                                        && sample_matches_day_plan(s, &cap.plan)
+                                })
+                                .collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    let (mut est_tok_opt, mut est_usd_opt) =
+                        estimate_trimmed_pool_cap(&rolling_samples, is_weekly);
+
+                    if est_tok_opt.is_none() {
+                        let is_today_sparse =
+                            date_ymd == &today_ymd && cap.samples <= 1 && cap.sum_pct < 0.3;
                         let cur_date = NaiveDate::parse_from_str(date_ymd, "%Y-%m-%d").ok();
-                        let start = i.saturating_sub(3);
                         let mut m_w = 0.0_f64;
+                        let mut m_usd = 0.0_f64;
                         let mut m_pct = 0.0_f64;
                         let mut m_samples = 0u32;
-                        for (_, prev_cap) in &days[start..=i] {
-                            let within_3d = match (
+                        for (_, prev_cap) in &days[..=i] {
+                            let within_7d = match (
                                 cur_date,
                                 NaiveDate::parse_from_str(&prev_cap.date_ymd, "%Y-%m-%d").ok(),
                             ) {
-                                (Some(cd), Some(pd)) => (cd - pd).num_days().abs() <= 3,
-                                _ => true,
+                                (Some(cd), Some(pd)) => {
+                                    let diff = (cd - pd).num_days();
+                                    (0..=6).contains(&diff)
+                                }
+                                _ => prev_cap.date_ymd == *date_ymd,
                             };
-                            if within_3d
+                            if within_7d
                                 && prev_cap.plan == cap.plan
                                 && prev_cap.samples > 0
                                 && prev_cap.sum_pct > 0.0
                                 && prev_cap.sum_weighted > 0.0
                             {
                                 m_w += prev_cap.sum_weighted;
+                                m_usd += prev_cap.sum_usd;
                                 m_pct += prev_cap.sum_pct;
                                 m_samples = m_samples.saturating_add(prev_cap.samples);
                             }
                         }
-                        if (m_pct >= 0.3 || m_samples >= 2) && m_pct > 0.0 && m_w > 0.0 {
-                            (Some((m_w / m_pct) * 100.0), m_samples)
-                        } else {
-                            (None, cap.samples)
+                        if (!is_today_sparse || m_pct >= 0.3 || m_samples >= 2)
+                            && m_pct > 0.0
+                            && m_w > 0.0
+                        {
+                            est_tok_opt = Some((m_w / m_pct) * 100.0);
+                            if m_usd > 0.0 {
+                                est_usd_opt = Some((m_usd / m_pct) * 100.0);
+                            }
                         }
-                    };
+                    }
 
-                    let Some(est) = est_opt.filter(|&v| v.is_finite() && v > 0.0) else {
+                    let Some(est) = est_tok_opt.filter(|&v| v.is_finite() && v > 0.0) else {
                         continue;
                     };
                     pts.push(DailyCapPoint {
                         date_ymd: date_ymd.clone(),
                         est_capacity_tokens: Some(est),
-                        samples: used_samples,
+                        est_capacity_usd: est_usd_opt.filter(|&v| v.is_finite() && v > 0.0),
+                        samples: cap.samples,
                         plan: cap.plan.clone(),
                     });
                 }
@@ -3938,18 +4012,6 @@ impl LocalTelemetry {
                 }
                 by_date.into_values().collect()
             };
-
-            if let (Some(last), Some(top_tok)) =
-                (daily_series.last_mut(), est_capacity_tokens)
-            {
-                if last.date_ymd == today_ymd
-                    && (plan_state.plan.is_empty()
-                        || last.plan.is_empty()
-                        || last.plan.eq_ignore_ascii_case(&plan_state.plan))
-                {
-                    last.est_capacity_tokens = Some(top_tok);
-                }
-            }
 
             let ratio_5h_7d_k = if is_weekly {
                 self.calib.ratio_5h_7d_samples.get(pool).and_then(|vec| {
@@ -3994,6 +4056,21 @@ impl LocalTelemetry {
                             }
                             _ => derived_usd,
                         });
+                    }
+                }
+            }
+
+            if let Some(last) = daily_series.last_mut() {
+                if last.date_ymd == today_ymd
+                    && (plan_state.plan.is_empty()
+                        || last.plan.is_empty()
+                        || last.plan.eq_ignore_ascii_case(&plan_state.plan))
+                {
+                    if let Some(top_tok) = est_capacity_tokens {
+                        last.est_capacity_tokens = Some(top_tok);
+                    }
+                    if let Some(top_usd) = est_capacity_usd {
+                        last.est_capacity_usd = Some(top_usd);
                     }
                 }
             }
@@ -6104,7 +6181,9 @@ mod tests {
             .unwrap();
         assert_eq!(pt_same.plan, "PRO");
         assert_eq!(pt_same.samples, 5);
-        assert!((pt_same.est_capacity_tokens.unwrap() - 10_000_000.0).abs() < 1e-6);
+        // 7 天滚动窗口内聚合 d_old (80k/1%) 与 d_same (300k/3%) => 380k/4% * 100 = 9_500_000.0，samples 仍为当日合并样本数 5
+        assert!((pt_same.est_capacity_tokens.unwrap() - 9_500_000.0).abs() < 1e-6);
+        assert!((pt_same.est_capacity_usd.unwrap() - 11.5).abs() < 1e-6);
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
@@ -6299,6 +6378,117 @@ mod tests {
         );
         assert!(row.cap_7d_tokens.unwrap() > row.cap_5h_tokens.unwrap() * 5.0);
         assert!(row.cap_7d_usd.unwrap() > row.cap_5h_usd.unwrap() * 5.0);
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn test_rolling_7d_pool_cap_and_daily_series_sync() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_rolling_7d_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let data_dir = tmp_root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+        let now = now_unix_secs();
+        let today = unix_secs_to_ymd(now);
+        let d_ago_2 = unix_secs_to_ymd(now - 2.0 * 86_400.0);
+        let d_ago_9 = unix_secs_to_ymd(now - 9.0 * 86_400.0);
+
+        let mut samples = Vec::new();
+        // 9 天前的老样本（估值 $100），不应进入近 7 天窗口
+        for i in 0..4 {
+            samples.push(PoolCapSample {
+                ts: now - 9.0 * 86_400.0 + (i as f64) * 60.0,
+                date_ymd: d_ago_9.clone(),
+                delta_pct: 1.0,
+                delta_usd: 1.0,
+                delta_weighted: 100_000.0,
+                plan: "PRO".to_string(),
+            });
+        }
+        // 近 2 天前共 25 条样本（超过原 20 条上限，全部保留，每条估值 $20 -> 500k tok）
+        for i in 0..25 {
+            samples.push(PoolCapSample {
+                ts: now - 2.0 * 86_400.0 + (i as f64) * 60.0,
+                date_ymd: d_ago_2.clone(),
+                delta_pct: 1.0,
+                delta_usd: 0.20,
+                delta_weighted: 50_000.0,
+                plan: "PRO".to_string(),
+            });
+        }
+        // 今天 2 条样本：1 条正常 ($20)，1 条极端离群 ($90 -> 被 15% 修剪剔除)
+        samples.push(PoolCapSample {
+            ts: now - 120.0,
+            date_ymd: today.clone(),
+            delta_pct: 1.0,
+            delta_usd: 0.20,
+            delta_weighted: 50_000.0,
+            plan: "PRO".to_string(),
+        });
+        samples.push(PoolCapSample {
+            ts: now - 60.0,
+            date_ymd: today.clone(),
+            delta_pct: 1.0,
+            delta_usd: 0.90,
+            delta_weighted: 300_000.0,
+            plan: "PRO".to_string(),
+        });
+        tel.calib.recent_samples.insert("ag_gem".to_string(), samples);
+        tel.calib.pool_plans.insert(
+            "ag_gem".to_string(),
+            PoolPlanEpoch {
+                plan: "PRO".to_string(),
+                epoch: 1,
+                since_ts: now - 10.0 * 86_400.0,
+                history: Vec::new(),
+            },
+        );
+        tel.history.daily_pool_caps = vec![
+            DailyPoolCap {
+                date_ymd: d_ago_9.clone(),
+                pool: "ag_gem".to_string(),
+                sum_weighted: 400_000.0,
+                sum_usd: 4.0,
+                sum_pct: 4.0,
+                samples: 4,
+                plan: "PRO".to_string(),
+            },
+            DailyPoolCap {
+                date_ymd: d_ago_2.clone(),
+                pool: "ag_gem".to_string(),
+                sum_weighted: 1_250_000.0,
+                sum_usd: 5.0,
+                sum_pct: 25.0,
+                samples: 25,
+                plan: "PRO".to_string(),
+            },
+            DailyPoolCap {
+                date_ymd: today.clone(),
+                pool: "ag_gem".to_string(),
+                sum_weighted: 350_000.0,
+                sum_usd: 1.1,
+                sum_pct: 2.0,
+                samples: 2,
+                plan: "PRO".to_string(),
+            },
+        ];
+
+        let caps = tel.build_pool_caps_map(false);
+        let cap = &caps["ag_gem"];
+        // 近 7 天共 27 条样本（未截断为 20 条），修剪极端离群后精确收敛至 $20.0 / 5.0M
+        assert!((cap.est_capacity_usd.unwrap() - 20.0).abs() < 1e-4, "usd={:?}", cap.est_capacity_usd);
+        assert!((cap.est_capacity_tokens.unwrap() - 5_000_000.0).abs() < 1.0, "tok={:?}", cap.est_capacity_tokens);
+
+        // 今天点与顶部估计 100% 一致，且 samples 仍记录当日新增样本数 2
+        let pt_today = cap.daily_series.iter().find(|p| p.date_ymd == today).unwrap();
+        assert_eq!(pt_today.samples, 2);
+        assert!((pt_today.est_capacity_usd.unwrap() - cap.est_capacity_usd.unwrap()).abs() < 1e-6);
+        assert!((pt_today.est_capacity_tokens.unwrap() - cap.est_capacity_tokens.unwrap()).abs() < 1e-6);
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

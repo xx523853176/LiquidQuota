@@ -590,6 +590,30 @@ pub fn find_browser_exe() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+pub fn cleanup_profile_browsers(profile_dir: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let needle = profile_dir.to_string_lossy().replace('\'', "''");
+        if needle.trim().is_empty() {
+            return;
+        }
+        let ps_script = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | Where-Object {{ $_.CommandLine -like '*{needle}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        if let Ok(mut child) = cmd.spawn() {
+            let _ = child.wait();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = profile_dir;
+}
+
 pub fn cleanup_orphan_headless(data_dir: &Path) {
     #[cfg(target_os = "windows")]
     {

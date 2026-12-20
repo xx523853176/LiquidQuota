@@ -425,8 +425,13 @@
     position: relative;
     z-index: 2;
     flex: 1;
+    min-width: 0;
     min-height: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 8px 14px 14px;
   }
   .tab-body::-webkit-scrollbar {
@@ -447,6 +452,10 @@
     display: none;
     flex-direction: column;
     gap: 9px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
   }
   .tab-panel.active {
     display: flex;
@@ -460,6 +469,10 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     transition: color 0.22s ease, background-color 0.22s ease, border-color 0.22s ease;
   }
 
@@ -515,11 +528,19 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
   }
   .acct-sec {
     display: flex;
     flex-direction: column;
     gap: 8px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
   }
   .acct-sec-sep {
     border-top: 1px solid var(--div);
@@ -620,16 +641,32 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
   }
   .ch-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     height: 20px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     font-size: 11.5px;
     color: var(--text-2);
   }
+  .ch-row > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .ch-badge {
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -675,11 +712,15 @@
 
   .btn-row {
     display: grid;
-    grid-template-columns: 1.15fr 0.85fr;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
     gap: 8px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
   }
   .btn-row.even {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 
   .btn {
@@ -687,6 +728,10 @@
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+    padding: 0 8px;
     height: 30px;
     border-radius: 7px;
     border: 1px solid rgba(255, 255, 255, 0.14);
@@ -700,6 +745,8 @@
     cursor: pointer;
     transition: background 0.15s, border-color 0.15s, transform 0.1s, opacity 0.15s;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .btn:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.14);
@@ -729,6 +776,10 @@
     line-height: 1.35;
     line-break: strict;
     min-height: 16px;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     color: var(--text-3);
     white-space: nowrap;
     overflow: hidden;

@@ -793,9 +793,10 @@ async fn exec_wb_req_with_fallback(
     cookies: &mut HashMap<String, String>,
     cookie_header_fallback: &str,
 ) -> Result<(u16, String, bool), String> {
-    let (status, text, changed) =
-        api_client::exec_saved_req(client_lock, req_val, cookies, WB_ORIGIN).await?;
-    if should_retry_with_cookie_fallback(status, &text, cookie_header_fallback) {
+    let has_exact_header = !cookie_header_fallback.trim().is_empty()
+        && count_cookie_pairs(cookie_header_fallback) > 0;
+    if has_exact_header {
+        let effective_cookie = refresh_cookie_header_from_map(cookie_header_fallback, cookies);
         let mut req_with_header = req_val.clone();
         if let Some(obj) = req_with_header.as_object_mut() {
             let headers = obj.entry("headers").or_insert_with(|| json!({}));
@@ -808,21 +809,31 @@ async fn exec_wb_req_with_fallback(
                 for k in stale_keys {
                     hobj.remove(&k);
                 }
-                hobj.insert(
-                    "Cookie".to_string(),
-                    Value::String(cookie_header_fallback.to_string()),
-                );
+                hobj.insert("Cookie".to_string(), Value::String(effective_cookie));
             }
         }
-        let mut empty_map = HashMap::new();
-        if let Ok((st2, txt2, _)) =
-            api_client::exec_saved_req(client_lock, &req_with_header, &mut empty_map, WB_ORIGIN)
-                .await
-        {
-            return Ok((st2, txt2, changed));
+        let mut temp_map = HashMap::new();
+        let (status, text, changed) =
+            api_client::exec_saved_req(client_lock, &req_with_header, &mut temp_map, WB_ORIGIN)
+                .await?;
+        if changed {
+            for (k, v) in temp_map {
+                cookies.insert(k, v);
+            }
         }
+        if should_retry_with_cookie_fallback(status, &text, cookie_header_fallback)
+            && !cookies.is_empty()
+        {
+            if let Ok((st2, txt2, ch2)) =
+                api_client::exec_saved_req(client_lock, req_val, cookies, WB_ORIGIN).await
+            {
+                return Ok((st2, txt2, changed || ch2));
+            }
+        }
+        return Ok((status, text, changed));
     }
-    Ok((status, text, changed))
+
+    api_client::exec_saved_req(client_lock, req_val, cookies, WB_ORIGIN).await
 }
 
 pub async fn fetch_billing(
@@ -981,6 +992,8 @@ pub fn open_login_window(data_dir: &Path) -> Result<(Child, u16), String> {
     let port = cdp::free_local_port()?;
     let profile_dir = data_dir.join("wb_browser_profile");
     fs::create_dir_all(&profile_dir).map_err(|e| format!("创建 WorkBuddy 登录配置目录失败: {e}"))?;
+    cdp::cleanup_profile_browsers(&profile_dir);
+    std::thread::sleep(Duration::from_millis(150));
 
     let mut cmd = Command::new(&exe);
     cmd.arg(format!("--user-data-dir={}", profile_dir.display()))
@@ -988,10 +1001,12 @@ pub fn open_login_window(data_dir: &Path) -> Result<(Child, u16), String> {
         .arg("--remote-allow-origins=*")
         .arg("--disable-component-update")
         .arg("--disable-background-networking")
+        .arg("--disable-background-mode")
         .arg("--disable-sync")
         .arg("--disable-extensions")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
+        .arg("--new-window")
         .arg("--window-size=1120,820")
         .arg(WB_LOGIN_URL)
         .stdin(Stdio::null())
@@ -1099,6 +1114,17 @@ fn pick_wb_target(pages: &[(String, String)]) -> Option<(String, String)> {
         .cloned()
 }
 
+async fn is_wb_login_cancelled(child: &mut Child, port: u16) -> bool {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        let has_pages = cdp::fetch_page_targets(port)
+            .await
+            .map(|pages| !pages.is_empty())
+            .unwrap_or(false);
+        return !has_pages;
+    }
+    false
+}
+
 pub async fn watch_and_capture_billing<F>(
     mut child: Child,
     port: u16,
@@ -1111,7 +1137,7 @@ where
     let overall_deadline = Instant::now() + Duration::from_secs(900);
 
     while Instant::now() < overall_deadline {
-        if matches!(child.try_wait(), Ok(Some(_))) {
+        if is_wb_login_cancelled(&mut child, port).await {
             return Ok(WbLoginOutcome::Cancelled);
         }
 
@@ -1140,7 +1166,6 @@ where
         let mut captured_free: Option<(SavedWbReq, Value)> = None;
         let mut summary_captured_at: Option<Instant> = None;
 
-        let mut summary_req_seen = false;
         let mut triggered_fetch_once = false;
         let mut reloaded_once = false;
         let mut navigated_to_plans_once = false;
@@ -1167,7 +1192,7 @@ where
         let mut last_target_check = Instant::now();
 
         loop {
-            if matches!(child.try_wait(), Ok(Some(_))) {
+            if is_wb_login_cancelled(&mut child, port).await {
                 cdp_client.close().await;
                 return Ok(WbLoginOutcome::Cancelled);
             }
@@ -1200,9 +1225,6 @@ where
                             extra_headers_by_rid.remove(rid);
                             continue;
                         };
-                        if kind == WbEndpointKind::Summary {
-                            summary_req_seen = true;
-                        }
                         let has_post_data = req
                             .get("hasPostData")
                             .and_then(|v| v.as_bool())
@@ -1405,10 +1427,22 @@ where
                         }
                         wb_other_page_since = None;
                         let since = plans_page_since.get_or_insert_with(Instant::now);
+                        if !reloaded_once
+                            && summary_captured_at.is_none()
+                            && since.elapsed() >= Duration::from_secs_f64(1.5)
+                        {
+                            reloaded_once = true;
+                            let _ = cdp_client
+                                .call(
+                                    "Page.reload",
+                                    json!({ "ignoreCache": true }),
+                                    Duration::from_secs(5),
+                                )
+                                .await;
+                        }
                         if !triggered_fetch_once
                             && summary_captured_at.is_none()
-                            && !summary_req_seen
-                            && since.elapsed() >= Duration::from_secs_f64(1.5)
+                            && since.elapsed() >= Duration::from_secs_f64(4.0)
                         {
                             triggered_fetch_once = true;
                             let _ = cdp_client
@@ -1423,24 +1457,11 @@ where
                                 )
                                 .await;
                         }
-                        if !reloaded_once
-                            && summary_captured_at.is_none()
-                            && since.elapsed() >= Duration::from_secs_f64(3.2)
-                        {
-                            reloaded_once = true;
-                            let _ = cdp_client
-                                .call(
-                                    "Page.reload",
-                                    json!({ "ignoreCache": true }),
-                                    Duration::from_secs(5),
-                                )
-                                .await;
-                        }
                     } else if cur_url.contains("workbuddy.cn") && !cur_url.contains("/login") {
                         plans_page_since = None;
                         let since = wb_other_page_since.get_or_insert_with(Instant::now);
                         if !navigated_to_plans_once
-                            && !summary_req_seen
+                            && summary_captured_at.is_none()
                             && since.elapsed() >= Duration::from_secs_f64(2.5)
                         {
                             navigated_to_plans_once = true;
