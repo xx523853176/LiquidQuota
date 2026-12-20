@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Google AI 多源用量监控</title>
+<title>LiquidQuota</title>
 <style>
   :root {
     --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
@@ -1304,7 +1304,7 @@
             <rect width="28" height="28" fill="url(#gBlue)"/>
           </g>
         </svg>
-        <span class="brand-label" id="heroLabel">GEMINI QUOTA</span>
+        <span class="brand-label" id="heroLabel">LIQUIDQUOTA</span>
         <span class="plan-badge" id="planBadge"></span>
         <button class="unpin-btn" id="btnUnpin"><svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
       </div>
@@ -2617,7 +2617,7 @@ function updateUI(flashIds = [], syncingPulse = false) {
     heroDelta = `${periodLabel} ${heroDelta}`;
   }
 
-  document.getElementById("heroLabel").textContent = pinned ? pinned.name.toUpperCase() : "GEMINI QUOTA";
+  document.getElementById("heroLabel").textContent = pinned ? pinned.name.toUpperCase() : "LIQUIDQUOTA";
   const badgeEl = document.getElementById("planBadge");
   if (badgeEl) {
     const showBadge = Boolean(planBadge && !pinned);

@@ -2007,7 +2007,7 @@ fn open_settings_window_inner(app: &AppHandle) -> Result<(), String> {
         "settings",
         tauri::WebviewUrl::App("settings.html".into()),
     )
-    .title("偏好设置 - Google AI 多源用量监控")
+    .title("LiquidQuota · 偏好设置")
     .inner_size(sw, sh)
     .resizable(false)
     .decorations(false)
@@ -2103,7 +2103,7 @@ fn open_insights_window_inner(app: &AppHandle) -> Result<(), String> {
         "insights",
         tauri::WebviewUrl::App("insights.html".into()),
     )
-    .title("用量洞察 - Antigravity 本机统计")
+    .title("LiquidQuota · 用量洞察")
     .inner_size(iw, ih)
     .min_inner_size(900.0, 640.0)
     .resizable(true)
@@ -2760,7 +2760,7 @@ async fn toggle_source_detail(
         "detail",
         tauri::WebviewUrl::App("detail.html".into()),
     )
-    .title("来源详情")
+    .title("LiquidQuota · 来源详情")
     .inner_size(dw, dh)
     .resizable(false)
     .decorations(false)
@@ -3276,7 +3276,7 @@ fn ensure_compact_menu_window(app: &AppHandle) -> Result<WebviewWindow, String> 
         "menu",
         tauri::WebviewUrl::App("menu.html".into()),
     )
-    .title("快捷菜单")
+    .title("LiquidQuota · 快捷菜单")
     .inner_size(156.0, 148.0)
     .resizable(false)
     .decorations(false)
@@ -5490,7 +5490,7 @@ fn main() {
                 "toast",
                 tauri::WebviewUrl::App("toast.html".into()),
             )
-            .title("猫耳梦话")
+            .title("LiquidQuota · 猫耳梦话")
             .inner_size(260.0, 68.0)
             .resizable(false)
             .decorations(false)
@@ -5553,7 +5553,7 @@ fn main() {
             )?;
 
             let mut tray_builder = TrayIconBuilder::new()
-                .tooltip("Google AI 多源用量监控")
+                .tooltip("LiquidQuota v2.2.0 · 多源 AI 用量监控")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false);
             if let Some(icon) = app.default_window_icon().cloned() {

@@ -248,7 +248,8 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
     };
 
     let subkey = to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let val_name = to_wide_null("GeminiQuotaMonitor");
+    let val_name = to_wide_null("LiquidQuota");
+    let legacy_val_name = to_wide_null("GeminiQuotaMonitor");
 
     unsafe {
         let mut hkey: HKEY = core::ptr::null_mut();
@@ -256,6 +257,9 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
         if rc != ERROR_SUCCESS {
             return Err(format!("打开开机自启注册表失败 (win32={rc})"));
         }
+
+        // 清理旧版注册表键，避免与 LiquidQuota 重复自启
+        let _ = RegDeleteValueW(hkey, legacy_val_name.as_ptr());
 
         let res = if enabled {
             let exe = std::env::current_exe()
@@ -299,14 +303,33 @@ pub fn set_windows_autostart(_enabled: bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
+fn query_run_key_exists(hkey: windows_sys::Win32::System::Registry::HKEY, name: &str) -> bool {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{RegQueryValueExW, REG_SZ};
+    let val_name = to_wide_null(name);
+    let mut val_type: u32 = 0;
+    let mut buf_bytes: u32 = 0;
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            core::ptr::null_mut(),
+            &mut val_type,
+            core::ptr::null_mut(),
+            &mut buf_bytes,
+        )
+    };
+    rc == ERROR_SUCCESS && val_type == REG_SZ && buf_bytes > 2
+}
+
+#[cfg(target_os = "windows")]
 pub fn is_windows_autostart_enabled() -> bool {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+        RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
     };
 
     let subkey = to_wide_null("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    let val_name = to_wide_null("GeminiQuotaMonitor");
 
     unsafe {
         let mut hkey: HKEY = core::ptr::null_mut();
@@ -314,18 +337,14 @@ pub fn is_windows_autostart_enabled() -> bool {
         {
             return false;
         }
-        let mut val_type: u32 = 0;
-        let mut buf_bytes: u32 = 0;
-        let rc = RegQueryValueExW(
-            hkey,
-            val_name.as_ptr(),
-            core::ptr::null_mut(),
-            &mut val_type,
-            core::ptr::null_mut(),
-            &mut buf_bytes,
-        );
+        let has_new = query_run_key_exists(hkey, "LiquidQuota");
+        let has_legacy = query_run_key_exists(hkey, "GeminiQuotaMonitor");
         let _ = RegCloseKey(hkey);
-        rc == ERROR_SUCCESS && val_type == REG_SZ && buf_bytes > 2
+        if has_legacy && !has_new {
+            let _ = set_windows_autostart(true);
+            return true;
+        }
+        has_new || has_legacy
     }
 }
 
