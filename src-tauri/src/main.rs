@@ -3837,6 +3837,8 @@ async fn run_refresh_inner(
             .map(|g| g.clone())
             .unwrap_or_default();
         let _ = app.emit("quota-syncing", ());
+        let _ = app.emit("refresh-status", "checking");
+        let _ = app.emit("calibrate-progress", "正在连接已启用的 Google 服务...");
 
         let mut cache = state
             .cache
@@ -3864,6 +3866,7 @@ async fn run_refresh_inner(
         record_refresh_outcome(state, &cfg, &cache, &snapshot, mask, true);
         record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
         let committed = commit_snapshot(app, state, cache, history, snapshot);
+        let _ = app.emit("refresh-status", "done");
         drop(guard);
 
         // 手动刷新排队补刷：刷新期间收到的手动请求在本次结束后合并补跑一次
@@ -4328,10 +4331,12 @@ fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Resu
     {
         return Ok(wait_msg);
     }
+    let _ = app.emit("wb-login-status", "opening");
     let (child, port) = match workbuddy_billing::open_login_window(&state.data_dir) {
         Ok(v) => v,
         Err(e) => {
             state.wb_login_watching.store(false, Ordering::SeqCst);
+            let _ = app.emit("wb-login-status", "error");
             return Err(e);
         }
     };
@@ -4353,7 +4358,7 @@ fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Resu
         .await
         {
             Ok(workbuddy_billing::WbLoginOutcome::Cancelled) => {
-                let _ = app_bg.emit("wb-login-status", "done");
+                let _ = app_bg.emit("wb-login-status", "cancelled");
             }
             Ok(workbuddy_billing::WbLoginOutcome::Captured(b)) => {
                 if let Ok(mut g) = state_bg.wb_billing.lock() {
@@ -4870,10 +4875,12 @@ fn open_login_browser(
         return Ok(wait_msg);
     }
 
+    let _ = app.emit("login-status", "opening");
     let (mut child, port) = match cdp::open_login_browser(&state.data_dir) {
         Ok(v) => v,
         Err(e) => {
             state.login_watching.store(false, Ordering::SeqCst);
+            let _ = app.emit("login-status", "error");
             return Err(e);
         }
     };
@@ -4902,7 +4909,7 @@ fn open_login_browser(
                         let _ = tauri::async_runtime::spawn_blocking(move || {
                             cdp::prune_browser_profile(&dir_prune);
                         });
-                        let _ = app_bg.emit("login-status", "done");
+                        let _ = app_bg.emit("login-status", "cancelled");
                         return;
                     }
                     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -4926,6 +4933,7 @@ fn open_login_browser(
                 if consecutive_ready >= 2 {
                     let _ = app_bg.emit("login-status", "calibrating");
                     let _ = app_bg.emit("quota-syncing", ());
+                    let _ = app_bg.emit("calibrate-progress", "检测到登录完成，正在收起登录窗口...");
 
                     // 登完立刻优雅关闭可视登录窗口，释放 browser_profile 文件锁后转后台无头静默校准
                     cdp::close_browser_on_port(port).await;

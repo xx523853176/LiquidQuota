@@ -495,51 +495,21 @@
   }
   .acct-body {
     margin-top: 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
   }
-  .wb-acct {
-    margin-top: 9px;
-    padding-top: 9px;
+  .acct-sec {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .acct-sec-sep {
     border-top: 1px solid var(--div);
-  }
-  .wb-acct-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--txt2);
-  }
-  .wb-acct-status {
-    font-size: 11px;
-    color: var(--txt3);
-    text-align: right;
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .wb-acct-status.ok { color: var(--c-gem); }
-  .wb-acct-status.warn { color: #e5a34b; }
-  .wb-acct-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 7px;
-  }
-  .wb-acct-actions .btn {
-    flex: 1;
-    height: 30px;
-    font-size: 12px;
-    padding: 0 8px;
-  }
-  .wb-acct-hint {
-    margin-top: 5px;
-    font-size: 11px;
-    color: var(--txt3);
-    line-height: 1.45;
+    margin: 2px 0;
   }
   .acct-body[hidden] {
-    display: none;
+    display: none !important;
   }
 
   /* 2×2 网格开关 */
@@ -1384,7 +1354,8 @@
             <span class="switch"><input type="checkbox" id="swStudio"><span class="slider"></span></span>
           </label>
         </div>
-        <div class="src-grid" style="grid-template-columns:1fr;margin-top:7px;">
+        <div class="field-label" style="margin-top:10px;">其他工具</div>
+        <div class="src-grid">
           <label class="src-tile">
             <span class="src-meta">
               <span class="src-dot" style="background:#9b7bff"></span>
@@ -1420,37 +1391,46 @@
           <button type="button" class="acct-toggle" id="btnAcctToggle">展开</button>
         </div>
         <div class="acct-body" id="acctBody">
-          <div class="ch-list">
-            <div class="ch-row">
-              <span>Gemini Web</span>
-              <span class="ch-badge" id="chGem"><span>—</span></span>
+          <div class="acct-sec">
+            <div class="field-label">Google AI</div>
+            <div class="ch-list">
+              <div class="ch-row">
+                <span>Gemini Web</span>
+                <span class="ch-badge" id="chGem"><span>—</span></span>
+              </div>
+              <div class="ch-row">
+                <span>Antigravity（两池共用登录）</span>
+                <span class="ch-badge" id="chAgy"><span>—</span></span>
+              </div>
+              <div class="ch-row">
+                <span>AI Studio</span>
+                <span class="ch-badge" id="chStudio"><span>—</span></span>
+              </div>
             </div>
-            <div class="ch-row">
-              <span>Antigravity（两池共用登录）</span>
-              <span class="ch-badge" id="chAgy"><span>—</span></span>
+
+            <div class="btn-row">
+              <button class="btn primary" id="btnOpenLogin">登录 / 切换账号</button>
+              <button class="btn" id="btnCalibrateAll">强制校准</button>
             </div>
-            <div class="ch-row">
-              <span>AI Studio</span>
-              <span class="ch-badge" id="chStudio"><span>—</span></span>
-            </div>
+            <div class="status-msg" id="statusMsg">就绪</div>
           </div>
 
-          <div class="btn-row">
-            <button class="btn primary" id="btnOpenLogin">登录 / 切换账号</button>
-            <button class="btn" id="btnCalibrateAll">强制校准</button>
-          </div>
-          <div class="status-msg" id="statusMsg">就绪</div>
+          <div class="acct-sec-sep"></div>
 
-          <div class="wb-acct" id="wbAcctBox">
-            <div class="wb-acct-head">
-              <span>WorkBuddy 积分余额与到期</span>
-              <span class="wb-acct-status" id="wbAcctStatus">未登录</span>
+          <div class="acct-sec" id="wbAcctBox">
+            <div class="field-label">WorkBuddy</div>
+            <div class="ch-list">
+              <div class="ch-row">
+                <span>WorkBuddy 积分账单</span>
+                <span class="ch-badge" id="wbAcctStatus"><span>未登录</span></span>
+              </div>
             </div>
-            <div class="wb-acct-actions">
+
+            <div class="btn-row even">
               <button class="btn" id="btnWbLogin">登录 WorkBuddy 账号</button>
               <button class="btn" id="btnWbRefresh">刷新余额</button>
             </div>
-            <div class="wb-acct-hint" id="wbAcctHint">登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间</div>
+            <div class="status-msg" id="wbAcctHint">登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间</div>
           </div>
         </div>
       </section>
@@ -1905,26 +1885,32 @@ function applyAcctExpanded(expanded, fromUser) {
 function updateAcctHealth() {
   const el = document.getElementById("acctHealth");
   if (!el) return;
-  const chans = [
+  const googleChans = [
     { on: Boolean(currentConfig.show_gemini), s: lastChannels.gemini },
     { on: Boolean(currentConfig.show_ag_gemini || currentConfig.show_ag_cg), s: lastChannels.agy },
     { on: Boolean(currentConfig.show_studio), s: lastChannels.studio },
   ].filter((x) => x.on);
-  if (!chans.length) {
-    el.textContent = "未启用 Google 来源";
+  const wbOn = Boolean(currentConfig.show_workbuddy);
+  const totalOn = googleChans.length + (wbOn ? 1 : 0);
+  if (totalOn === 0) {
+    el.textContent = "未启用数据源";
     el.className = "acct-health";
     if (!acctUserToggled) applyAcctExpanded(false);
     return;
   }
-  const known = chans.some((x) => x.s && x.s !== "需登录" && x.s !== "—");
-  const bad = chans.filter((x) => !x.s || x.s === "需登录" || x.s === "—").length;
+  const googleKnown = googleChans.some((x) => x.s && x.s !== "需登录" && x.s !== "—");
+  const wbKnown = wbOn && wbBillingCache !== null;
+  const known = googleKnown || wbKnown;
+  const badGoogle = googleChans.filter((x) => !x.s || x.s === "需登录" || x.s === "—").length;
+  const badWb = (wbOn && (!wbBillingCache || !wbBillingCache.logged_in)) ? 1 : 0;
+  const bad = badGoogle + badWb;
   if (bad > 0) {
-    el.textContent = `${bad} 个通道需登录`;
+    el.textContent = `${bad} 项需登录`;
     el.className = "acct-health warn";
     if (known) acctInitDone = true;
     if (!acctUserToggled) applyAcctExpanded(true);
   } else {
-    el.textContent = `已登录 · ${chans.length} 个通道正常`;
+    el.textContent = `已登录 · ${totalOn} 项正常`;
     el.className = "acct-health";
     if (known && !acctInitDone) {
       acctInitDone = true;
@@ -1935,6 +1921,33 @@ function updateAcctHealth() {
 
 let wbBillingCache = null;
 let wbLoginBusy = false;
+let wbLoginState = "";
+
+const WB_LOGIN_STAGE_META = {
+  opening: { badge: "启动中...", cls: "active", hint: "正在启动 WorkBuddy 登录窗口...", kind: "info" },
+  waiting: { badge: "等待登录", cls: "active", hint: "请在新打开的窗口完成 WorkBuddy 登录，成功后自动同步余额", kind: "info" },
+  navigating: { badge: "跳转账单页", cls: "active", hint: "检测到已登录 WorkBuddy，正在自动前往积分账单页...", kind: "info" },
+  capturing: { badge: "抓取余额...", cls: "active", hint: "已进入账单页，正在抓取积分余额与到期批次...", kind: "info" },
+  calibrating: { badge: "抓取余额...", cls: "active", hint: "已进入账单页，正在抓取积分余额与到期批次...", kind: "info" },
+  verifying: { badge: "校验中...", cls: "active", hint: "正在保存并校验 WorkBuddy 登录态...", kind: "info" },
+};
+
+function applyWbBadge(text, badgeCls = "") {
+  const stEl = document.getElementById("wbAcctStatus");
+  if (!stEl) return;
+  stEl.innerHTML = "";
+  const sp = document.createElement("span");
+  sp.textContent = text || "未登录";
+  stEl.appendChild(sp);
+  stEl.className = badgeCls ? `ch-badge ${badgeCls}` : "ch-badge";
+}
+
+function setWbHint(msg, kind = "") {
+  const hintEl = document.getElementById("wbAcctHint");
+  if (!hintEl) return;
+  hintEl.textContent = msg || "登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间";
+  hintEl.className = kind ? `status-msg ${kind}` : "status-msg";
+}
 
 function fmtWbDate(ts) {
   if (!ts) return "";
@@ -1960,40 +1973,49 @@ function renderWbBilling() {
   if (!stEl || !hintEl) return;
   const b = wbBillingCache;
   if (wbLoginBusy) {
-    stEl.textContent = "等待登录...";
-    stEl.className = "wb-acct-status";
+    const meta = WB_LOGIN_STAGE_META[wbLoginState] || WB_LOGIN_STAGE_META.waiting;
+    applyWbBadge(meta.badge, meta.cls);
+    setWbHint(meta.hint, meta.kind);
     if (btnLogin) btnLogin.disabled = true;
     if (btnRefresh) btnRefresh.disabled = true;
+    updateAcctHealth();
     return;
   }
   if (btnLogin) btnLogin.disabled = false;
   if (btnRefresh) btnRefresh.disabled = false;
+  if (wbLoginState === "cancelled") {
+    applyWbBadge("已取消", "");
+    setWbHint("已取消 WorkBuddy 登录", "");
+    if (btnLogin) btnLogin.textContent = (b && b.logged_in) ? "重新登录 WorkBuddy" : "登录 WorkBuddy 账号";
+    updateAcctHealth();
+    return;
+  }
   if (!b || (!b.logged_in && !b.updated_at && !b.error)) {
-    stEl.textContent = "未登录";
-    stEl.className = "wb-acct-status";
-    hintEl.textContent = "登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间";
+    applyWbBadge("未登录", currentConfig.show_workbuddy ? "warn" : "");
+    setWbHint("登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间", "");
     if (btnLogin) btnLogin.textContent = "登录 WorkBuddy 账号";
+    updateAcctHealth();
     return;
   }
   if (!b.logged_in) {
     const err = String(b.error || "");
     const isAuthErr = /失效|尚未登录|未登录|Cookie/.test(err);
-    stEl.textContent = err ? (isAuthErr ? "登录已失效" : "同步失败") : "未登录";
-    stEl.className = "wb-acct-status warn";
-    hintEl.textContent = err || "请点击「登录 WorkBuddy 账号」重新登录";
+    applyWbBadge(err ? (isAuthErr ? "登录已失效" : "同步失败") : "未登录", "warn");
+    setWbHint(err || "请点击「登录 WorkBuddy 账号」重新登录", err ? "err" : "");
     if (btnLogin) btnLogin.textContent = "重新登录 WorkBuddy";
+    updateAcctHealth();
     return;
   }
   const rem = Number(b.remaining || 0);
   const near = b.nearest_expire_at ? `${fmtWbDate(b.nearest_expire_at)} ${wbExpireDayText(b.nearest_expire_at)}` : "";
-  stEl.textContent = `余额 ${rem.toFixed(1)} 积分`;
-  stEl.className = "wb-acct-status ok";
+  applyWbBadge(`已登录 · 余 ${rem.toFixed(1)} 积分`, "live");
   const parts = [];
   if (b.plan_name) parts.push(`套餐 ${b.plan_name}`);
   if (b.nearest_expire_at) parts.push(`最近到期 ${near}`);
   if (b.updated_at) parts.push(`更新于 ${fmtWbDate(b.updated_at).slice(6)}`);
-  hintEl.textContent = parts.length ? parts.join(" · ") : "已登录，暂无积分批次";
+  setWbHint(parts.length ? parts.join(" · ") : "已登录，暂无积分批次", "ok");
   if (btnLogin) btnLogin.textContent = "重新登录 WorkBuddy";
+  updateAcctHealth();
 }
 
 async function loadWbBilling() {
@@ -2292,29 +2314,29 @@ document.getElementById("btnEditBubbles").addEventListener("click", async () => 
 document.getElementById("btnWbLogin")?.addEventListener("click", async () => {
   try {
     wbLoginBusy = true;
+    wbLoginState = "opening";
     renderWbBilling();
     await invoke("open_wb_login");
   } catch (err) {
     wbLoginBusy = false;
+    wbLoginState = "error";
     renderWbBilling();
-    const hintEl = document.getElementById("wbAcctHint");
-    if (hintEl) hintEl.textContent = String(err || "启动登录窗口失败");
+    setWbHint(String(err || "启动登录窗口失败"), "err");
   }
 });
 
 document.getElementById("btnWbRefresh")?.addEventListener("click", async () => {
-  const hintEl = document.getElementById("wbAcctHint");
-  if (hintEl) hintEl.textContent = "正在刷新 WorkBuddy 余额...";
+  wbLoginState = "refreshing";
+  applyWbBadge("刷新中...", "active");
+  setWbHint("正在刷新 WorkBuddy 余额...", "info");
   try {
     wbBillingCache = await invoke("refresh_wb_billing");
+    wbLoginState = "";
+    renderWbBilling();
   } catch (err) {
-    const msg = String(err || "刷新失败");
-    if (hintEl) hintEl.textContent = msg;
-  }
-  renderWbBilling();
-  if (wbBillingCache && wbBillingCache.error) {
-    const h2 = document.getElementById("wbAcctHint");
-    if (h2) h2.textContent = wbBillingCache.error;
+    wbLoginState = "error";
+    renderWbBilling();
+    setWbHint(String(err || "刷新失败"), "err");
   }
 });
 
@@ -2469,6 +2491,18 @@ if (window.__TAURI__) {
     }
   });
 
+  listen("refresh-status", (e) => {
+    const st = e.payload;
+    if (st === "checking" && !loginState) {
+      isSyncing = true;
+      refreshActionButtons();
+      setStatusMsg("正在连接已启用的 Google 服务并同步数据...", "info");
+    } else if (st === "done" && !loginState) {
+      isSyncing = false;
+      refreshActionButtons();
+    }
+  });
+
   listen("calibrate-progress", (e) => {
     const msg = typeof e.payload === "string" ? e.payload.trim() : "";
     if (msg && (isSyncing || loginState === "calibrating")) {
@@ -2495,33 +2529,52 @@ if (window.__TAURI__) {
   listen("wb-billing-updated", (e) => {
     wbBillingCache = e.payload || null;
     wbLoginBusy = false;
+    wbLoginState = "";
     renderWbBilling();
   });
   listen("wb-login-status", (e) => {
-    const st = e.payload;
-    if (st === "waiting") {
+    const st = String(e.payload || "");
+    if (st === "opening" || st === "waiting" || st === "navigating" || st === "capturing" || st === "calibrating" || st === "verifying") {
       wbLoginBusy = true;
+      wbLoginState = st;
       renderWbBilling();
-      const hintEl = document.getElementById("wbAcctHint");
-      if (hintEl) hintEl.textContent = "请在新打开的窗口完成 WorkBuddy 登录，成功后自动同步余额";
-    } else if (st === "calibrating") {
-      wbLoginBusy = true;
-      const hintEl = document.getElementById("wbAcctHint");
-      if (hintEl) hintEl.textContent = "已检测到登录，正在同步积分余额与到期批次...";
+    } else if (st === "cancelled") {
+      wbLoginBusy = false;
+      wbLoginState = "cancelled";
+      renderWbBilling();
+    } else if (st === "error") {
+      wbLoginBusy = false;
+      wbLoginState = "error";
+      renderWbBilling();
+      if (!wbBillingCache?.error) {
+        setWbHint("WorkBuddy 登录或抓取失败，请重试", "err");
+      }
     } else {
       wbLoginBusy = false;
+      wbLoginState = "";
       renderWbBilling();
     }
   });
   listen("login-status", (e) => {
     const st = e.payload;
-    if (st === "waiting") {
+    if (st === "opening") {
+      loginState = "waiting";
+      setStatusMsg("正在启动 Google 登录浏览器...", "info");
+    } else if (st === "waiting") {
       loginState = "waiting";
       setStatusMsg("请在打开的浏览器完成登录，登完后将自动原地同步并收窗", "info");
     } else if (st === "calibrating") {
       loginState = "calibrating";
       isSyncing = true;
       setStatusMsg("检测到登录完成，正在自动定标与刷新...", "info");
+    } else if (st === "cancelled") {
+      loginState = "";
+      isSyncing = false;
+      setStatusMsg("已取消 Google 账号登录");
+    } else if (st === "error") {
+      loginState = "";
+      isSyncing = false;
+      setStatusMsg("启动 Google 登录浏览器失败，请重试", "err");
     } else if (st === "done") {
       loginState = "";
       isSyncing = false;

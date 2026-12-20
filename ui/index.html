@@ -2967,13 +2967,16 @@ listen("material-changed", (e) => {
 
 listen("login-status", (e) => {
   const st = e.payload;
-  if (st === "waiting") {
+  if (st === "opening") {
+    loginPhase = "waiting";
+    renderStatusPill("login_waiting", "LOGIN...", "正在启动登录窗口...");
+  } else if (st === "waiting") {
     loginPhase = "waiting";
     renderStatusPill("login_waiting", "LOGIN...", "请在打开的浏览器完成登录，关闭浏览器后将自动同步");
   } else if (st === "calibrating") {
     loginPhase = "calibrating";
     setSyncingUI(true);
-  } else if (st === "done") {
+  } else if (st === "done" || st === "cancelled" || st === "error") {
     loginPhase = "";
     if (!isSyncing) {
       renderStatusPill(lastStatus, lastStatusLabel, lastStatusMsg);

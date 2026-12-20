@@ -1099,6 +1099,14 @@
 
     function drawPreSnapToSrcCanvas(wx, wy, dpr, padPhys, targetW, targetH) {
       if (!preSnap) return false;
+      if (!preSnap.canvas && preSnap.rgba) {
+        const sc = document.createElement("canvas");
+        sc.width = preSnap.dw;
+        sc.height = preSnap.dh;
+        sc.getContext("2d", { alpha: false }).putImageData(new ImageData(preSnap.rgba, preSnap.dw, preSnap.dh), 0, 0);
+        preSnap.canvas = sc;
+      }
+      if (!preSnap.canvas) return false;
       const sx = (wx - padPhys - preSnap.monX) / 2;
       const sy = (wy - padPhys - preSnap.monY) / 2;
       const sw = (window.innerWidth * dpr + 2 * padPhys) / 2;
@@ -1334,7 +1342,7 @@
 
     async function prepMonitorSnapshot(force = false) {
       if (nativeBackdropEnabled || staticBackdrop || !enableDrag || snapBusy || !window.__TAURI__) return;
-      if (!force && !preSnapStale && preSnap && Date.now() - preSnapTs < 1500) return;
+      if (!force && !preSnapStale && preSnap && Date.now() - preSnapTs < 3000) return;
       snapBusy = true;
       try {
         const buf = await invoke("capture_monitor_snapshot");
@@ -1351,10 +1359,13 @@
           const monH = dv.getUint32(32, true);
           if (dw > 0 && dh > 0 && div > 0 && monW > 0 && monH > 0 && buf.byteLength >= 36 + dw * dh * 4) {
             const rgba = new Uint8ClampedArray(buf, 36, dw * dh * 4);
-            const sc = document.createElement("canvas");
-            sc.width = dw;
-            sc.height = dh;
-            sc.getContext("2d", { alpha: false }).putImageData(new ImageData(rgba, dw, dh), 0, 0);
+            let sc = null;
+            if (!(gl && glProgram)) {
+              sc = document.createElement("canvas");
+              sc.width = dw;
+              sc.height = dh;
+              sc.getContext("2d", { alpha: false }).putImageData(new ImageData(rgba, dw, dh), 0, 0);
+            }
             preSnap = {
               canvas: sc,
               rgba,
@@ -1506,7 +1517,7 @@
           return;
         }
         prepMonitorSnapshot(true);
-      }, 300);
+      }, 1200);
     }
 
     function beginDrag() {
@@ -1522,6 +1533,7 @@
       dragMoved = false;
       dragStartTs = Date.now();
       dragEpoch++;
+      setDraggingClass(true);
       releaseClickPulse();
       startDragSnapLoop();
       const dragPromise = getWin()?.startDragging();
@@ -1533,7 +1545,7 @@
           stopDragSnapLoop();
         });
       }
-      if (!preSnap || preSnapStale || Date.now() - preSnapTs > 600) {
+      if (!preSnap || preSnapStale || Date.now() - preSnapTs > 2500) {
         prepMonitorSnapshot(true);
       }
     }
@@ -1956,6 +1968,7 @@
         paused = false;
         fastUntilTs = Math.max(fastUntilTs, Date.now() + 650);
         await refreshBackdrop(true);
+        prepMonitorSnapshot(false);
         scheduleNextBackdrop();
       },
       setColorScheme(scheme) {

@@ -1106,9 +1106,12 @@ where
         let mut summary_req_seen = false;
         let mut reloaded_once = false;
         let mut navigated_to_plans_once = false;
+        let mut navigating_emitted = false;
         let mut plans_page_since = if init_url.contains("workbuddy.cn/profile/plans-usage")
             && !init_url.contains("/login")
         {
+            navigating_emitted = true;
+            on_status("navigating");
             Some(Instant::now())
         } else {
             None
@@ -1117,6 +1120,8 @@ where
             && !init_url.contains("/login")
             && !init_url.contains("workbuddy.cn/profile/plans-usage")
         {
+            navigating_emitted = true;
+            on_status("navigating");
             Some(Instant::now())
         } else {
             None
@@ -1273,7 +1278,7 @@ where
                         captured_summary = Some((entry.req, data));
                         if summary_captured_at.is_none() {
                             summary_captured_at = Some(Instant::now());
-                            on_status("calibrating");
+                            on_status("capturing");
                         }
                     }
                     WbEndpointKind::Paid => {
@@ -1332,6 +1337,7 @@ where
                         cookies: cookies_map,
                         cookie_header,
                     };
+                    on_status("verifying");
                     save_session_struct(data_dir, &sess)?;
 
                     let billing = build_billing(&summary_data, &paid_data, &free_data, now_secs());
@@ -1355,6 +1361,10 @@ where
                     if cur_url.contains("workbuddy.cn/profile/plans-usage")
                         && !cur_url.contains("/login")
                     {
+                        if !navigating_emitted {
+                            navigating_emitted = true;
+                            on_status("navigating");
+                        }
                         wb_other_page_since = None;
                         let since = plans_page_since.get_or_insert_with(Instant::now);
                         if !reloaded_once
@@ -1378,6 +1388,10 @@ where
                             && since.elapsed() >= Duration::from_secs_f64(2.5)
                         {
                             navigated_to_plans_once = true;
+                            if !navigating_emitted {
+                                navigating_emitted = true;
+                                on_status("navigating");
+                            }
                             let _ = cdp_client
                                 .call(
                                     "Page.navigate",
