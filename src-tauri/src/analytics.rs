@@ -29,6 +29,8 @@ pub struct ThreeRateFit {
     pub r_squared: f64,
     pub sample_count: u32,
     pub confidence: String,
+    pub three_rate_reliable: bool,
+    pub fit_mode: String,
 }
 
 pub fn compute_composite_per_m(in_rate: f64, cache_rate: f64, out_rate: f64) -> f64 {
@@ -243,7 +245,150 @@ fn solve_weighted_normal_eq_ridge(
     }
 }
 
+fn fit_confidence(r_squared: f64, sample_count: u32) -> String {
+    if r_squared >= 0.85 && sample_count >= 15 {
+        "high".to_string()
+    } else if r_squared >= 0.60 && sample_count >= 6 {
+        "medium".to_string()
+    } else {
+        "low".to_string()
+    }
+}
+
+/// 当三元自由拟合高度共线（R² < 0.50）时，对总 token 做一维 Huber IRLS 过原点回归 y ≈ k * x。
+pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
+    let samples: Vec<(f64, f64)> = obs
+        .iter()
+        .filter(|o| {
+            o.d_pct.is_finite()
+                && o.d_pct > 0.0
+                && o.d_in.is_finite()
+                && o.d_cr.is_finite()
+                && o.d_out.is_finite()
+                && (o.d_in > 0.0 || o.d_cr > 0.0 || o.d_out > 0.0)
+        })
+        .map(|o| {
+            (
+                ((o.d_in.max(0.0) + o.d_cr.max(0.0) + o.d_out.max(0.0)) / 1_000_000.0).max(0.0),
+                o.d_pct,
+            )
+        })
+        .filter(|(x, _)| *x > 0.0 && x.is_finite())
+        .collect();
+    if samples.len() < MIN_THREE_RATE_FIT_SAMPLES {
+        return None;
+    }
+
+    let mut y_vals: Vec<f64> = samples.iter().map(|(_, y)| *y).collect();
+    let y_scale = median_f64(&mut y_vals).unwrap_or(1.0).max(1e-3);
+
+    let solve_1d = |row_weights: &[f64]| -> Option<f64> {
+        let mut num = 0.0_f64;
+        let mut den = 0.0_f64;
+        for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
+            if !rw.is_finite() || rw <= 0.0 {
+                continue;
+            }
+            num += rw * x * y;
+            den += rw * x * x;
+        }
+        if den <= 1e-18 || !den.is_finite() || !num.is_finite() {
+            return None;
+        }
+        let k = (num / den).max(0.0);
+        if k.is_finite() { Some(k) } else { None }
+    };
+
+    let mut row_weights = vec![1.0_f64; samples.len()];
+    let mut k = solve_1d(&row_weights)?;
+
+    for _ in 0..3 {
+        let residuals: Vec<f64> = samples.iter().map(|(x, y)| k * x - y).collect();
+        let mut r_copy = residuals.clone();
+        let med_r = median_f64(&mut r_copy).unwrap_or(0.0);
+        let mut abs_dev: Vec<f64> = residuals.iter().map(|r| (r - med_r).abs()).collect();
+        let mad = median_f64(&mut abs_dev).unwrap_or(0.0);
+        let sigma = (1.4826 * mad).max(1e-6);
+        let delta = (1.345 * sigma).max(0.02 * y_scale);
+
+        for (rw, &r) in row_weights.iter_mut().zip(residuals.iter()) {
+            let ar = r.abs();
+            *rw = if ar <= delta { 1.0 } else { delta / ar };
+        }
+        match solve_1d(&row_weights) {
+            Some(k_next) => k = k_next,
+            None => break,
+        }
+    }
+
+    if !k.is_finite() || k <= 0.0 {
+        return None;
+    }
+
+    let final_residuals: Vec<f64> = samples.iter().map(|(x, y)| k * x - y).collect();
+    let mut fr_copy = final_residuals.clone();
+    let f_med_r = median_f64(&mut fr_copy).unwrap_or(0.0);
+    let mut f_abs_dev: Vec<f64> = final_residuals.iter().map(|r| (r - f_med_r).abs()).collect();
+    let f_mad = median_f64(&mut f_abs_dev).unwrap_or(0.0);
+    let f_sigma = (1.4826 * f_mad).max(1e-6);
+    let f_delta = (1.345 * f_sigma).max(0.02 * y_scale);
+    for (rw, &r) in row_weights.iter_mut().zip(final_residuals.iter()) {
+        let ar = r.abs();
+        *rw = if ar <= f_delta { 1.0 } else { f_delta / ar };
+    }
+
+    let w_sum: f64 = row_weights
+        .iter()
+        .copied()
+        .filter(|rw| rw.is_finite() && *rw > 0.0)
+        .sum();
+    if w_sum <= 0.0 {
+        return None;
+    }
+    let y_mean: f64 = samples
+        .iter()
+        .zip(row_weights.iter())
+        .filter(|(_, rw)| rw.is_finite() && **rw > 0.0)
+        .map(|((_, y), rw)| rw * y)
+        .sum::<f64>()
+        / w_sum;
+
+    let mut ss_tot = 0.0_f64;
+    let mut ss_res = 0.0_f64;
+    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
+        if !rw.is_finite() || rw <= 0.0 {
+            continue;
+        }
+        let y_hat = k * x;
+        ss_tot += rw * (y - y_mean).powi(2);
+        ss_res += rw * (y - y_hat).powi(2);
+    }
+    let r_squared = if ss_tot > 1e-12 {
+        (1.0 - ss_res / ss_tot).clamp(0.0, 1.0)
+    } else if ss_res <= 1e-9 {
+        1.0
+    } else {
+        0.0
+    };
+
+    let sample_count = samples.len() as u32;
+    let confidence = fit_confidence(r_squared, sample_count);
+
+    Some(ThreeRateFit {
+        in_per_m: 0.0,
+        cache_per_m: 0.0,
+        out_per_m: 0.0,
+        composite_per_m: k,
+        r_squared,
+        sample_count,
+        confidence,
+        three_rate_reliable: false,
+        fit_mode: "composite_only".to_string(),
+    })
+}
+
 /// Huber IRLS 直接拟合三项单价（每 1M token 的消耗：未命中 / 缓存命中 / 输出）与加权 R²。
+/// 当三元自由回归 R² < 0.50（高度共线）或无法求解时，自动降级为 `fit_composite_only`。
 pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
     let samples: Vec<([f64; 3], f64)> = obs
         .iter()
@@ -271,7 +416,9 @@ pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
     let y_scale = median_f64(&mut y_vals).unwrap_or(1.0).max(1e-3);
 
     let mut row_weights = vec![1.0_f64; samples.len()];
-    let mut w = solve_weighted_normal_eq_ridge(&samples, &row_weights)?;
+    let Some(mut w) = solve_weighted_normal_eq_ridge(&samples, &row_weights) else {
+        return fit_composite_only(obs);
+    };
 
     for _ in 0..3 {
         let residuals: Vec<f64> = samples
@@ -322,7 +469,7 @@ pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
         .filter(|rw| rw.is_finite() && *rw > 0.0)
         .sum();
     if w_sum <= 0.0 {
-        return None;
+        return fit_composite_only(obs);
     }
     let y_mean: f64 = samples
         .iter()
@@ -350,14 +497,12 @@ pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
         0.0
     };
 
+    if r_squared < 0.50 {
+        return fit_composite_only(obs);
+    }
+
     let sample_count = samples.len() as u32;
-    let confidence = if r_squared >= 0.85 && sample_count >= 15 {
-        "high".to_string()
-    } else if r_squared >= 0.60 && sample_count >= 6 {
-        "medium".to_string()
-    } else {
-        "low".to_string()
-    };
+    let confidence = fit_confidence(r_squared, sample_count);
 
     Some(ThreeRateFit {
         in_per_m,
@@ -367,6 +512,8 @@ pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
         r_squared,
         sample_count,
         confidence,
+        three_rate_reliable: true,
+        fit_mode: "three_rate".to_string(),
     })
 }
 
@@ -545,6 +692,8 @@ mod tests {
         assert!(fit.r_squared >= 0.85, "r2={}", fit.r_squared);
         assert_eq!(fit.sample_count, 17);
         assert_eq!(fit.confidence, "high");
+        assert!(fit.three_rate_reliable);
+        assert_eq!(fit.fit_mode, "three_rate");
 
         // 2) 全零缓存列（奇异矩阵）+ 6 条样本 -> 岭正则 1e-9 稳健收敛且结果为 medium/low
         let obs_zero_cr: Vec<RawCalibObs> = (0..6)
@@ -565,6 +714,58 @@ mod tests {
         assert!(fit_zero.cache_per_m >= 0.0 && fit_zero.cache_per_m < 1e-3);
         assert!((fit_zero.out_per_m - 15.0).abs() < 0.5, "out={}", fit_zero.out_per_m);
         assert_eq!(fit_zero.confidence, "medium");
+        assert!(fit_zero.three_rate_reliable);
+        assert_eq!(fit_zero.fit_mode, "three_rate");
+    }
+
+    #[test]
+    fn test_fit_composite_only_collinear_degradation() {
+        // 1) 直接调用 fit_composite_only：严格比例共线样本 + 1 条离群值
+        let mut obs = Vec::new();
+        for i in 1..=8 {
+            let total = (i * 100_000) as f64;
+            obs.push(RawCalibObs {
+                d_in: total * 0.05,
+                d_cr: total * 0.94,
+                d_out: total * 0.01,
+                d_pct: (total / 1_000_000.0) * 2.5,
+            });
+        }
+        // 注入离群点
+        obs.push(RawCalibObs {
+            d_in: 10_000.0,
+            d_cr: 180_000.0,
+            d_out: 10_000.0,
+            d_pct: 5.0,
+        });
+        let comp_fit = fit_composite_only(&obs).expect("fit_composite_only should solve");
+        assert!(!comp_fit.three_rate_reliable);
+        assert_eq!(comp_fit.fit_mode, "composite_only");
+        assert!((comp_fit.composite_per_m - 2.5).abs() < 0.05, "k={}", comp_fit.composite_per_m);
+        assert!(comp_fit.r_squared >= 0.80, "r2={}", comp_fit.r_squared);
+
+        // 2) 当三元回归 R² < 0.50（高度噪声/异方差导致三元失真但总消耗趋势仍在）时，fit_three_rates 自动降级
+        // 构造固定 y=1.0 与正交扰动特征使三元 R² = 0.0 -> 必须降级到 composite_only
+        let degraded_obs: Vec<RawCalibObs> = (0..6)
+            .map(|i| {
+                let d_in = (40_000 + (i % 3) * 20_000) as f64;
+                let d_cr = (200_000 + ((i * 2) % 4) * 100_000) as f64;
+                let d_out = (5_000 + (i % 2) * 5_000) as f64;
+                RawCalibObs {
+                    d_in,
+                    d_cr,
+                    d_out,
+                    d_pct: 1.0,
+                }
+            })
+            .collect();
+        let degraded = fit_three_rates(&degraded_obs).expect("should degrade to composite_only");
+        assert!(!degraded.three_rate_reliable);
+        assert_eq!(degraded.fit_mode, "composite_only");
+        assert_eq!(degraded.in_per_m, 0.0);
+        assert_eq!(degraded.cache_per_m, 0.0);
+        assert_eq!(degraded.out_per_m, 0.0);
+        assert!(degraded.composite_per_m > 0.0);
     }
 
     #[test]

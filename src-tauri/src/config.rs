@@ -448,6 +448,8 @@ pub struct StudioCache {
 pub struct QuotaCache {
     #[serde(rename = "currentPct")]
     pub current_pct: Option<f64>,
+    #[serde(rename = "currentRawPct")]
+    pub current_raw_pct: Option<f64>,
     #[serde(rename = "currentExhausted")]
     pub current_exhausted: bool,
     #[serde(rename = "currentReset")]
@@ -458,6 +460,8 @@ pub struct QuotaCache {
     pub current_remaining: String,
     #[serde(rename = "weeklyPct")]
     pub weekly_pct: Option<f64>,
+    #[serde(rename = "weeklyRawPct")]
+    pub weekly_raw_pct: Option<f64>,
     #[serde(rename = "weeklyExhausted")]
     pub weekly_exhausted: bool,
     #[serde(rename = "weeklyReset")]

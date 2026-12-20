@@ -1,21 +1,51 @@
-//! 逐轮 / 逐请求用量明细的本地落盘（只存元数据，不存对话内容与标题）。
+//! 逐轮 / 逐请求用量明细的本地统一 SQLite 总表（只存元数据，不存对话内容）。
 //!
-//! 目录：`data_dir/turn_log/`
-//! - `ag_YYYY-MM.jsonl`：反重力每轮模型调用
-//! - `wb_YYYY-MM.jsonl`：WorkBuddy 每次对话请求
-//!
-//! 按月分文件、只追加；超过 365 天的月份在启动时自动清理。
+//! 数据库：`data_dir/turns.db`（`turns` 单总表，永久保留、永不截断）
+//! 首次打开空库时自动只读导入旧版 `data_dir/turn_log/*.jsonl`（及 `turn_logs/*.jsonl`），绝不删除或改写旧文件。
 
 use crate::models::UnifiedTurn;
-use chrono::{Local, TimeZone};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+#[allow(dead_code)]
 pub const TURN_LOG_KEEP_DAYS: i64 = 365;
+
+const CREATE_TURNS_SQL: &str = "
+CREATE TABLE IF NOT EXISTS turns (
+  source TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  ts REAL NOT NULL,
+  pool TEXT NOT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  session_title TEXT NOT NULL DEFAULT '',
+  workspace_name TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  credits REAL,
+  steps INTEGER NOT NULL DEFAULT 1,
+  nominal_multiplier REAL,
+  PRIMARY KEY (source, turn_id)
+);
+CREATE INDEX IF NOT EXISTS idx_turns_ts_pool ON turns(ts, pool);
+CREATE INDEX IF NOT EXISTS idx_turns_pool_model ON turns(pool, model_id, ts);
+";
+
+const UPSERT_TURN_SQL: &str = "
+INSERT OR REPLACE INTO turns (
+  source, turn_id, ts, pool, session_id, session_title, workspace_name,
+  model_id, display_name, input_tokens, cache_read_tokens, output_tokens,
+  credits, steps, nominal_multiplier
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+";
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct AgTurnRecord {
@@ -105,132 +135,450 @@ impl From<&WbTurnRecord> for UnifiedTurn {
     }
 }
 
+#[allow(dead_code)]
 pub fn turn_log_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("turn_log")
 }
 
-fn month_of_ts(ts: f64) -> String {
-    let secs = if ts.is_finite() && ts > 0.0 { ts as i64 } else { 0 };
-    Local
-        .timestamp_opt(secs, 0)
-        .single()
-        .map(|d| d.format("%Y-%m").to_string())
-        .unwrap_or_else(|| "1970-01".to_string())
+pub fn turns_db_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("turns.db")
 }
 
-fn append_record(data_dir: &Path, prefix: &str, ts: f64, json_line: &str) {
-    let dir = turn_log_dir(data_dir);
-    if fs::create_dir_all(&dir).is_err() {
+pub fn default_turn_id(turn: &UnifiedTurn) -> String {
+    format!(
+        "{}:{}:{}",
+        turn.session_id,
+        (turn.ts * 1000.0).round() as i64,
+        turn.model_id
+    )
+}
+
+fn legacy_dirs(data_dir: &Path) -> [PathBuf; 2] {
+    [data_dir.join("turn_log"), data_dir.join("turn_logs")]
+}
+
+fn has_legacy_dir(data_dir: &Path) -> bool {
+    legacy_dirs(data_dir).iter().any(|d| d.is_dir())
+}
+
+fn list_legacy_jsonl_files(dir: &Path) -> Vec<PathBuf> {
+    let mut known: Vec<(u8, String, PathBuf)> = Vec::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|x| x.to_str()) else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".jsonl") {
+            continue;
+        }
+        let order = if name.starts_with("ag_") {
+            0
+        } else if name.starts_with("wb_") {
+            1
+        } else if name.starts_with("unified_") {
+            2
+        } else {
+            3
+        };
+        known.push((order, name.to_string(), p));
+    }
+    known.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    known.into_iter().map(|(_, _, p)| p).collect()
+}
+
+fn parse_legacy_turn_line(line: &str) -> Option<(String, UnifiedTurn)> {
+    let val = serde_json::from_str::<Value>(line).ok()?;
+    let obj = val.as_object()?;
+    if obj.contains_key("model_id") && obj.contains_key("source") {
+        let turn = serde_json::from_value::<UnifiedTurn>(val).ok()?;
+        let tid = default_turn_id(&turn);
+        Some((tid, turn))
+    } else if obj.contains_key("rid") && obj.contains_key("m") {
+        let wb = serde_json::from_value::<WbTurnRecord>(val).ok()?;
+        let turn = UnifiedTurn::from(&wb);
+        let tid = if wb.rid.is_empty() {
+            default_turn_id(&turn)
+        } else {
+            wb.rid
+        };
+        Some((tid, turn))
+    } else if obj.contains_key("p") && obj.contains_key("m") {
+        let ag = serde_json::from_value::<AgTurnRecord>(val).ok()?;
+        let turn = UnifiedTurn::from(&ag);
+        let tid = default_turn_id(&turn);
+        Some((tid, turn))
+    } else {
+        None
+    }
+}
+
+fn import_legacy_jsonl_if_empty(con: &mut Connection, data_dir: &Path) {
+    let is_empty = con
+        .query_row("SELECT 1 FROM turns LIMIT 1", [], |_| Ok(()))
+        .is_err();
+    if !is_empty {
         return;
     }
-    let path = dir.join(format!("{}_{}.jsonl", prefix, month_of_ts(ts)));
-    let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) else {
+
+    let mut files = Vec::new();
+    for dir in legacy_dirs(data_dir) {
+        if dir.is_dir() {
+            files.extend(list_legacy_jsonl_files(&dir));
+        }
+    }
+    if files.is_empty() {
+        return;
+    }
+
+    let Ok(tx) = con.transaction() else {
         return;
     };
-    let _ = writeln!(f, "{}", json_line);
+    if let Ok(mut stmt) = tx.prepare(UPSERT_TURN_SQL) {
+        for path in files {
+            let Ok(f) = fs::File::open(&path) else {
+                continue;
+            };
+            for line in BufReader::new(f).lines().flatten() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some((turn_id, t)) = parse_legacy_turn_line(trimmed) {
+                    let _ = stmt.execute(params![
+                        t.source,
+                        turn_id,
+                        t.ts,
+                        t.pool,
+                        t.session_id,
+                        t.session_title,
+                        t.workspace_name,
+                        t.model_id,
+                        t.display_name,
+                        t.input_tokens as i64,
+                        t.cache_read_tokens as i64,
+                        t.output_tokens as i64,
+                        t.credits,
+                        t.steps as i64,
+                        t.nominal_multiplier,
+                    ]);
+                }
+            }
+        }
+    }
+    let _ = tx.commit();
 }
 
+fn open_turns_db(data_dir: &Path) -> Option<Connection> {
+    if fs::create_dir_all(data_dir).is_err() {
+        return None;
+    }
+    let db_path = turns_db_path(data_dir);
+    let mut con = Connection::open(&db_path).ok()?;
+    let _ = con.busy_timeout(Duration::from_millis(500));
+    let _ = con.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+    con.execute_batch(CREATE_TURNS_SQL).ok()?;
+    import_legacy_jsonl_if_empty(&mut con, data_dir);
+    Some(con)
+}
+
+fn upsert_items_with_ids(data_dir: &Path, items: &[(String, UnifiedTurn)]) {
+    if items.is_empty() {
+        return;
+    }
+    let Some(mut con) = open_turns_db(data_dir) else {
+        return;
+    };
+    let Ok(tx) = con.transaction() else {
+        return;
+    };
+    {
+        let Ok(mut stmt) = tx.prepare(UPSERT_TURN_SQL) else {
+            return;
+        };
+        let mut del_legacy_stmt = tx
+            .prepare(
+                "DELETE FROM turns
+                 WHERE source = 'antigravity'
+                   AND length(session_id) <= 4
+                   AND ABS(ts - ?1) < 0.002
+                   AND pool = ?2
+                   AND model_id = ?3
+                   AND input_tokens = ?4
+                   AND cache_read_tokens = ?5
+                   AND output_tokens = ?6",
+            )
+            .ok();
+        for (turn_id, t) in items {
+            if t.source == "antigravity" && t.session_id.chars().count() > 4 {
+                if let Some(ref mut del_stmt) = del_legacy_stmt {
+                    let _ = del_stmt.execute(params![
+                        t.ts,
+                        t.pool,
+                        t.model_id,
+                        t.input_tokens as i64,
+                        t.cache_read_tokens as i64,
+                        t.output_tokens as i64,
+                    ]);
+                }
+            }
+            let _ = stmt.execute(params![
+                t.source,
+                turn_id,
+                t.ts,
+                t.pool,
+                t.session_id,
+                t.session_title,
+                t.workspace_name,
+                t.model_id,
+                t.display_name,
+                t.input_tokens as i64,
+                t.cache_read_tokens as i64,
+                t.output_tokens as i64,
+                t.credits,
+                t.steps as i64,
+                t.nominal_multiplier,
+            ]);
+        }
+    }
+    let _ = tx.commit();
+}
+
+/// 批量幂等写入统一逐轮记录到 `data/turns.db`。
+pub fn upsert_unified_turns(data_dir: &Path, turns: &[UnifiedTurn]) {
+    if turns.is_empty() {
+        return;
+    }
+    let items: Vec<(String, UnifiedTurn)> = turns
+        .iter()
+        .cloned()
+        .map(|t| (default_turn_id(&t), t))
+        .collect();
+    upsert_items_with_ids(data_dir, &items);
+}
+
+/// 批量幂等写入 WorkBuddy 请求记录（显式保留 `conversationRequestId` 作为 `turn_id`）。
+pub fn upsert_wb_turns_with_ids(data_dir: &Path, items: &[(String, UnifiedTurn)]) {
+    upsert_items_with_ids(data_dir, items);
+}
+
+/// 高效查询 `data/turns.db` 中的统一逐轮记录（按时间升序返回，永不截断）。
+pub fn query_unified_turns(
+    data_dir: &Path,
+    since_ts: Option<f64>,
+    pool: Option<&str>,
+) -> Vec<UnifiedTurn> {
+    let db_path = turns_db_path(data_dir);
+    if !db_path.is_file() && !has_legacy_dir(data_dir) {
+        return Vec::new();
+    }
+    let Some(con) = open_turns_db(data_dir) else {
+        return Vec::new();
+    };
+
+    let norm_pool = pool
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != "all");
+    let sql = match (since_ts, norm_pool) {
+        (Some(_), Some(_)) => {
+            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier
+             FROM turns WHERE ts >= ?1 AND pool = ?2 ORDER BY ts ASC"
+        }
+        (Some(_), None) => {
+            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier
+             FROM turns WHERE ts >= ?1 ORDER BY ts ASC"
+        }
+        (None, Some(_)) => {
+            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier
+             FROM turns WHERE pool = ?1 ORDER BY ts ASC"
+        }
+        (None, None) => {
+            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier
+             FROM turns ORDER BY ts ASC"
+        }
+    };
+
+    let Ok(mut stmt) = con.prepare(sql) else {
+        return Vec::new();
+    };
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<UnifiedTurn> {
+        Ok(UnifiedTurn {
+            ts: r.get(0)?,
+            source: r.get(1)?,
+            pool: r.get(2)?,
+            session_id: r.get(3)?,
+            session_title: r.get(4)?,
+            workspace_name: r.get(5)?,
+            model_id: r.get(6)?,
+            display_name: r.get(7)?,
+            input_tokens: r.get::<_, i64>(8)?.max(0) as u64,
+            cache_read_tokens: r.get::<_, i64>(9)?.max(0) as u64,
+            output_tokens: r.get::<_, i64>(10)?.max(0) as u64,
+            credits: r.get(11)?,
+            steps: r.get::<_, i64>(12)?.max(0) as u32,
+            nominal_multiplier: r.get(13)?,
+        })
+    };
+
+    let mut out = Vec::new();
+    match (since_ts, norm_pool) {
+        (Some(s), Some(p)) => {
+            if let Ok(rows) = stmt.query_map(params![s, p], map_row) {
+                for item in rows.flatten() {
+                    out.push(item);
+                }
+            }
+        }
+        (Some(s), None) => {
+            if let Ok(rows) = stmt.query_map(params![s], map_row) {
+                for item in rows.flatten() {
+                    out.push(item);
+                }
+            }
+        }
+        (None, Some(p)) => {
+            if let Ok(rows) = stmt.query_map(params![p], map_row) {
+                for item in rows.flatten() {
+                    out.push(item);
+                }
+            }
+        }
+        (None, None) => {
+            if let Ok(rows) = stmt.query_map([], map_row) {
+                for item in rows.flatten() {
+                    out.push(item);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
 pub fn append_ag_turn(data_dir: &Path, rec: &AgTurnRecord) {
-    if let Ok(line) = serde_json::to_string(rec) {
-        append_record(data_dir, "ag", rec.ts, &line);
-    }
+    let turn = UnifiedTurn::from(rec);
+    upsert_unified_turns(data_dir, &[turn]);
 }
 
+#[allow(dead_code)]
 pub fn append_wb_turn(data_dir: &Path, rec: &WbTurnRecord) {
-    if let Ok(line) = serde_json::to_string(rec) {
-        append_record(data_dir, "wb", rec.ts, &line);
-    }
+    let turn = UnifiedTurn::from(rec);
+    let tid = if rec.rid.is_empty() {
+        default_turn_id(&turn)
+    } else {
+        rec.rid.clone()
+    };
+    upsert_items_with_ids(data_dir, &[(tid, turn)]);
 }
 
 #[allow(dead_code)]
 pub fn append_unified_turn(data_dir: &Path, turn: &UnifiedTurn) {
-    if let Ok(line) = serde_json::to_string(turn) {
-        append_record(data_dir, "unified", turn.ts, &line);
-    }
+    upsert_unified_turns(data_dir, std::slice::from_ref(turn));
 }
 
-fn list_month_files(dir: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
-    let mut out = Vec::new();
-    let Ok(rd) = fs::read_dir(dir) else {
-        return out;
-    };
-    for ent in rd.flatten() {
-        let p = ent.path();
-        let Some(name) = p.file_name().and_then(|x| x.to_str()) else {
-            continue;
-        };
-        let Some(rest) = name.strip_prefix(prefix) else {
-            continue;
-        };
-        let Some(rest) = rest.strip_prefix('_') else {
-            continue;
-        };
-        let Some(month) = rest.strip_suffix(".jsonl") else {
-            continue;
-        };
-        if month.len() == 7 && month.as_bytes()[4] == b'-' {
-            out.push((month.to_string(), p));
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
-/// 清理超过保留期的月份文件（启动时调用一次即可）。
-pub fn prune_old(data_dir: &Path) {
-    let dir = turn_log_dir(data_dir);
-    if !dir.is_dir() {
-        return;
-    }
-    let cutoff_month = month_of_ts(
-        Local::now().timestamp() as f64 - (TURN_LOG_KEEP_DAYS as f64) * 86_400.0,
-    );
-    for prefix in ["ag", "wb", "unified"] {
-        for (month, path) in list_month_files(&dir, prefix) {
-            if month.as_str() < cutoff_month.as_str() {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-}
+/// 兼容保留的旧接口：全面切入 `turns.db` 后永不截断、不删除任何历史记录与旧文件。
+pub fn prune_old(_data_dir: &Path) {}
 
 pub fn load_ag_turns(data_dir: &Path, since_ts: Option<f64>) -> Vec<AgTurnRecord> {
-    let dir = turn_log_dir(data_dir);
+    let db_path = turns_db_path(data_dir);
+    if !db_path.is_file() && !has_legacy_dir(data_dir) {
+        return Vec::new();
+    }
+    let Some(con) = open_turns_db(data_dir) else {
+        return Vec::new();
+    };
+    let sql = if since_ts.is_some() {
+        "SELECT ts, model_id, pool, session_id, input_tokens, cache_read_tokens, output_tokens
+         FROM turns WHERE source = 'antigravity' AND ts >= ?1 ORDER BY ts ASC"
+    } else {
+        "SELECT ts, model_id, pool, session_id, input_tokens, cache_read_tokens, output_tokens
+         FROM turns WHERE source = 'antigravity' ORDER BY ts ASC"
+    };
+    let Ok(mut stmt) = con.prepare(sql) else {
+        return Vec::new();
+    };
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AgTurnRecord> {
+        let ts: f64 = r.get(0)?;
+        let m: String = r.get(1)?;
+        let p: String = r.get(2)?;
+        let sid: String = r.get(3)?;
+        let i = r.get::<_, i64>(4)?.max(0) as u64;
+        let c = r.get::<_, i64>(5)?.max(0) as u64;
+        let o = r.get::<_, i64>(6)?.max(0) as u64;
+        Ok(AgTurnRecord {
+            ts,
+            m,
+            p,
+            s: sid.chars().take(4).collect(),
+            i,
+            c,
+            o,
+            d: c == 0 && i >= 20_000,
+        })
+    };
     let mut out = Vec::new();
-    for (_month, path) in list_month_files(&dir, "ag") {
-        let Ok(f) = fs::File::open(&path) else {
-            continue;
-        };
-        for line in BufReader::new(f).lines().flatten() {
-            if line.trim().is_empty() {
-                continue;
+    if let Some(s) = since_ts {
+        if let Ok(rows) = stmt.query_map(params![s], map_row) {
+            for item in rows.flatten() {
+                out.push(item);
             }
-            if let Ok(rec) = serde_json::from_str::<AgTurnRecord>(&line) {
-                if since_ts.map(|s| rec.ts >= s).unwrap_or(true) {
-                    out.push(rec);
-                }
-            }
+        }
+    } else if let Ok(rows) = stmt.query_map([], map_row) {
+        for item in rows.flatten() {
+            out.push(item);
         }
     }
     out
 }
 
-/// 读取 WB 历史落盘，按请求 ID 去重（同一请求若多次更新记录，以最后一条为准）。
+/// 读取 WB 历史落盘，按请求 ID 去重（同一请求在 `turns.db` 中已按主键幂等覆盖）。
 pub fn load_wb_latest(data_dir: &Path) -> HashMap<String, WbTurnRecord> {
-    let dir = turn_log_dir(data_dir);
-    let mut map: HashMap<String, WbTurnRecord> = HashMap::new();
-    for (_month, path) in list_month_files(&dir, "wb") {
-        let Ok(f) = fs::File::open(&path) else {
-            continue;
-        };
-        for line in BufReader::new(f).lines().flatten() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Ok(rec) = serde_json::from_str::<WbTurnRecord>(&line) {
-                if !rec.rid.is_empty() {
-                    map.insert(rec.rid.clone(), rec);
-                }
+    let db_path = turns_db_path(data_dir);
+    if !db_path.is_file() && !has_legacy_dir(data_dir) {
+        return HashMap::new();
+    }
+    let Some(con) = open_turns_db(data_dir) else {
+        return HashMap::new();
+    };
+    let Ok(mut stmt) = con.prepare(
+        "SELECT turn_id, ts, session_id, model_id, credits, input_tokens, cache_read_tokens, output_tokens, steps, nominal_multiplier
+         FROM turns WHERE source = 'workbuddy'",
+    ) else {
+        return HashMap::new();
+    };
+    let mut map = HashMap::new();
+    if let Ok(rows) = stmt.query_map([], |r| {
+        let rid: String = r.get(0)?;
+        let ts: f64 = r.get(1)?;
+        let sid: String = r.get(2)?;
+        let m: String = r.get(3)?;
+        let cr: Option<f64> = r.get(4)?;
+        let input = r.get::<_, i64>(5)?.max(0) as u64;
+        let ch = r.get::<_, i64>(6)?.max(0) as u64;
+        let po = r.get::<_, i64>(7)?.max(0) as u64;
+        let st = r.get::<_, i64>(8)?.max(0) as u32;
+        let k: Option<f64> = r.get(9)?;
+        Ok(WbTurnRecord {
+            ts,
+            rid,
+            sid,
+            m,
+            cr: cr.unwrap_or(0.0),
+            pi: input.saturating_add(ch),
+            ch,
+            po,
+            st,
+            k,
+        })
+    }) {
+        for rec in rows.flatten() {
+            if !rec.rid.is_empty() {
+                map.insert(rec.rid.clone(), rec);
             }
         }
     }
@@ -238,68 +586,33 @@ pub fn load_wb_latest(data_dir: &Path) -> HashMap<String, WbTurnRecord> {
 }
 
 #[allow(dead_code)]
-fn parse_unified_turn_line(line: &str) -> Option<(UnifiedTurn, Option<String>)> {
-    let val = serde_json::from_str::<Value>(line).ok()?;
-    let obj = val.as_object()?;
-    if obj.contains_key("model_id") && obj.contains_key("source") {
-        let turn = serde_json::from_value::<UnifiedTurn>(val).ok()?;
-        Some((turn, None))
-    } else if obj.contains_key("rid") && obj.contains_key("m") {
-        let wb = serde_json::from_value::<WbTurnRecord>(val).ok()?;
-        let rid = if wb.rid.is_empty() {
-            None
-        } else {
-            Some(wb.rid.clone())
-        };
-        Some((UnifiedTurn::from(&wb), rid))
-    } else if obj.contains_key("p") && obj.contains_key("m") {
-        let ag = serde_json::from_value::<AgTurnRecord>(val).ok()?;
-        Some((UnifiedTurn::from(&ag), None))
-    } else {
-        None
-    }
-}
-
-/// 兼容读取全部月度日志（`ag_*` / `wb_*` / `unified_*` 及混合行），绝不改写旧文件。
-#[allow(dead_code)]
 pub fn load_unified_turns(data_dir: &Path, since_ts: Option<f64>) -> Vec<UnifiedTurn> {
-    let dir = turn_log_dir(data_dir);
-    let mut out = Vec::new();
-    let mut wb_by_rid: HashMap<String, UnifiedTurn> = HashMap::new();
-
-    for prefix in ["ag", "wb", "unified"] {
-        for (_month, path) in list_month_files(&dir, prefix) {
-            let Ok(f) = fs::File::open(&path) else {
-                continue;
-            };
-            for line in BufReader::new(f).lines().flatten() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                if let Some((turn, rid_opt)) = parse_unified_turn_line(&line) {
-                    if let Some(rid) = rid_opt {
-                        wb_by_rid.insert(rid, turn);
-                    } else if since_ts.map(|s| turn.ts >= s).unwrap_or(true) {
-                        out.push(turn);
-                    }
-                }
-            }
-        }
-    }
-
-    for (_rid, turn) in wb_by_rid {
-        if since_ts.map(|s| turn.ts >= s).unwrap_or(true) {
-            out.push(turn);
-        }
-    }
-
-    out.sort_by(|a, b| a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal));
-    out
+    query_unified_turns(data_dir, since_ts, None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Local, TimeZone};
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    fn month_of_ts(ts: f64) -> String {
+        let secs = if ts.is_finite() && ts > 0.0 { ts as i64 } else { 0 };
+        Local
+            .timestamp_opt(secs, 0)
+            .single()
+            .map(|d| d.format("%Y-%m").to_string())
+            .unwrap_or_else(|| "1970-01".to_string())
+    }
+
+    fn write_legacy_jsonl_line(data_dir: &Path, folder: &str, prefix: &str, ts: f64, line: &str) {
+        let dir = data_dir.join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{}_{}.jsonl", prefix, month_of_ts(ts)));
+        let mut f = OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        writeln!(f, "{}", line).unwrap();
+    }
 
     #[test]
     fn append_and_load_roundtrip() {
@@ -317,6 +630,8 @@ mod tests {
             o: 5,
             d: false,
         };
+        append_ag_turn(&dir, &a);
+        // 幂等重复写入不产生重复行
         append_ag_turn(&dir, &a);
         let turns = load_ag_turns(&dir, None);
         assert_eq!(turns.len(), 1);
@@ -342,13 +657,22 @@ mod tests {
         assert_eq!(latest.len(), 1);
         assert!((latest["req-a"].cr - 1.5).abs() < 1e-9);
 
+        // 超过 365 天的历史记录也永不截断
+        let old_ts = now - 500.0 * 86_400.0;
+        let old_ag = AgTurnRecord {
+            ts: old_ts,
+            ..a.clone()
+        };
+        append_ag_turn(&dir, &old_ag);
         prune_old(&dir);
-        assert_eq!(load_ag_turns(&dir, None).len(), 1);
+        assert_eq!(load_ag_turns(&dir, None).len(), 2);
+        assert!(turns_db_path(&dir).is_file());
+
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn mixed_legacy_and_unified_roundtrip() {
+    fn imports_legacy_jsonl_readonly_and_upserts_idempotently() {
         let dir = std::env::temp_dir().join(format!("turn_log_mixed_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -364,7 +688,13 @@ mod tests {
             o: 45,
             d: false,
         };
-        append_ag_turn(&dir, &ag);
+        write_legacy_jsonl_line(
+            &dir,
+            "turn_log",
+            "ag",
+            ag.ts,
+            &serde_json::to_string(&ag).unwrap(),
+        );
 
         let wb1 = WbTurnRecord {
             ts: now - 20.0,
@@ -383,8 +713,20 @@ mod tests {
             st: 2,
             ..wb1.clone()
         };
-        append_wb_turn(&dir, &wb1);
-        append_wb_turn(&dir, &wb2);
+        write_legacy_jsonl_line(
+            &dir,
+            "turn_log",
+            "wb",
+            wb1.ts,
+            &serde_json::to_string(&wb1).unwrap(),
+        );
+        write_legacy_jsonl_line(
+            &dir,
+            "turn_log",
+            "wb",
+            wb2.ts,
+            &serde_json::to_string(&wb2).unwrap(),
+        );
 
         let u_new = UnifiedTurn {
             ts: now - 10.0,
@@ -402,9 +744,15 @@ mod tests {
             steps: 3,
             nominal_multiplier: Some(1.0),
         };
-        append_unified_turn(&dir, &u_new);
+        write_legacy_jsonl_line(
+            &dir,
+            "turn_logs",
+            "unified",
+            u_new.ts,
+            &serde_json::to_string(&u_new).unwrap(),
+        );
 
-        // 再向同一 unified 文件中混入一条旧格式 AgTurnRecord 行，验证单文件混合行也能无损读取
+        // 混入旧格式 AgTurnRecord 行
         let ag_inline = AgTurnRecord {
             ts: now - 5.0,
             m: "claude-opus-4".to_string(),
@@ -415,11 +763,19 @@ mod tests {
             o: 25,
             d: true,
         };
-        append_record(&dir, "unified", now - 5.0, &serde_json::to_string(&ag_inline).unwrap());
+        write_legacy_jsonl_line(
+            &dir,
+            "turn_log",
+            "unified",
+            now - 5.0,
+            &serde_json::to_string(&ag_inline).unwrap(),
+        );
 
         let month = month_of_ts(now);
-        let ag_before = fs::read_to_string(turn_log_dir(&dir).join(format!("ag_{}.jsonl", month))).unwrap();
-        let wb_before = fs::read_to_string(turn_log_dir(&dir).join(format!("wb_{}.jsonl", month))).unwrap();
+        let ag_path = dir.join("turn_log").join(format!("ag_{}.jsonl", month));
+        let wb_path = dir.join("turn_log").join(format!("wb_{}.jsonl", month));
+        let ag_before = fs::read_to_string(&ag_path).unwrap();
+        let wb_before = fs::read_to_string(&wb_path).unwrap();
 
         let all = load_unified_turns(&dir, None);
         assert_eq!(all.len(), 4);
@@ -444,16 +800,42 @@ mod tests {
         assert_eq!(all[3].pool, "ag_cg");
         assert_eq!(all[3].model_id, "claude-opus-4");
 
-        // since_ts 过滤
-        let recent = load_unified_turns(&dir, Some(now - 15.0));
+        // since_ts + pool 过滤
+        let recent = query_unified_turns(&dir, Some(now - 15.0), None);
         assert_eq!(recent.len(), 2);
+        let cg_only = query_unified_turns(&dir, None, Some("ag_cg"));
+        assert_eq!(cg_only.len(), 1);
+        assert_eq!(cg_only[0].model_id, "claude-opus-4");
 
-        // 旧文件绝不被改写
-        let ag_after = fs::read_to_string(turn_log_dir(&dir).join(format!("ag_{}.jsonl", month))).unwrap();
-        let wb_after = fs::read_to_string(turn_log_dir(&dir).join(format!("wb_{}.jsonl", month))).unwrap();
-        assert_eq!(ag_before, ag_after);
-        assert_eq!(wb_before, wb_after);
-        assert_eq!(load_ag_turns(&dir, None).len(), 1);
+        // 完整 session_id 幂等补齐会自动升级旧 4 字符前缀行且不重复
+        let upgraded_ag = UnifiedTurn {
+            ts: ag.ts,
+            source: "antigravity".to_string(),
+            pool: "ag_gem".to_string(),
+            session_id: "root-full-uuid-1234".to_string(),
+            session_title: "测试标题".to_string(),
+            workspace_name: "gemini_quota".to_string(),
+            model_id: "gemini-4-neon".to_string(),
+            display_name: "Gemini 4 Neon".to_string(),
+            input_tokens: 120,
+            cache_read_tokens: 880,
+            output_tokens: 45,
+            credits: None,
+            steps: 1,
+            nominal_multiplier: None,
+        };
+        upsert_unified_turns(&dir, &[upgraded_ag.clone(), upgraded_ag]);
+        let after_upgrade = query_unified_turns(&dir, None, Some("ag_gem"));
+        assert_eq!(after_upgrade.len(), 1);
+        assert_eq!(after_upgrade[0].session_id, "root-full-uuid-1234");
+        assert_eq!(after_upgrade[0].session_title, "测试标题");
+
+        // 旧文件绝不被删除或改写
+        assert!(ag_path.is_file());
+        assert!(wb_path.is_file());
+        assert_eq!(fs::read_to_string(&ag_path).unwrap(), ag_before);
+        assert_eq!(fs::read_to_string(&wb_path).unwrap(), wb_before);
+        assert_eq!(load_ag_turns(&dir, None).len(), 2);
         assert!((load_wb_latest(&dir)["req-mix-1"].cr - 1.65).abs() < 1e-9);
 
         let _ = fs::remove_dir_all(&dir);

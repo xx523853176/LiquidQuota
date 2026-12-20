@@ -35,11 +35,13 @@ pub fn build_http_client() -> Result<Client, String> {
 #[derive(Debug, Clone)]
 pub struct GeminiExtract {
     pub current_pct: f64,
+    pub current_raw_pct: f64,
     pub current_exhausted: bool,
     pub current_reset: String,
     pub current_reset_ts: Option<f64>,
     pub current_remaining: String,
     pub weekly_pct: f64,
+    pub weekly_raw_pct: f64,
     pub weekly_exhausted: bool,
     pub weekly_reset: String,
     pub weekly_reset_ts: Option<f64>,
@@ -234,20 +236,21 @@ fn get_by_path<'a>(root: &'a Value, path: &[Value]) -> Option<&'a Value> {
     Some(cur)
 }
 
-fn calc_pct_with_exhausted(
+fn calc_pct_full(
     raw_val: Option<&Value>,
     scale: f64,
     inv: bool,
     rem_credits: &str,
-) -> Option<(f64, bool)> {
+) -> Option<(f64, f64, bool)> {
     let raw = match raw_val? {
         Value::Number(n) => n.as_f64()?,
         _ => return None,
     };
-    let raw_pct = if inv { 100.0 - raw * scale } else { raw * scale };
-    if !(-0.01..=100.01).contains(&raw_pct) {
+    let raw_pct_unclamped = if inv { 100.0 - raw * scale } else { raw * scale };
+    if !(-0.01..=100.01).contains(&raw_pct_unclamped) {
         return None;
     }
+    let raw_pct = raw_pct_unclamped.clamp(0.0, 100.0);
     let rem_trimmed = rem_credits.trim();
     let exhausted = if !rem_trimmed.is_empty() {
         rem_trimmed == "0"
@@ -256,18 +259,19 @@ fn calc_pct_with_exhausted(
     } else {
         raw * scale >= 100.0
     };
-    let mut pct = (raw_pct.clamp(0.0, 100.0) * 10.0).round() / 10.0;
+    let mut pct = (raw_pct * 10.0).round() / 10.0;
     if !exhausted && pct >= 100.0 {
         pct = 99.9;
     }
     if pct == 0.0 {
         pct = 0.0;
     }
-    Some((pct, exhausted))
+    let raw_pct = if raw_pct == 0.0 { 0.0 } else { raw_pct };
+    Some((pct, raw_pct, exhausted))
 }
 
 fn calc_pct(raw_val: Option<&Value>, scale: f64, inv: bool) -> Option<f64> {
-    calc_pct_with_exhausted(raw_val, scale, inv, "").map(|(p, _)| p)
+    calc_pct_full(raw_val, scale, inv, "").map(|(p, _, _)| p)
 }
 
 fn norm_opt(v: Option<&Value>) -> Option<&Value> {
@@ -363,10 +367,10 @@ pub fn extract_with_fingerprint(body: &str, fp: &Value) -> Option<GeminiExtract>
         let c_rem = value_to_compact_str(item_cur.get("remainingCredits"));
         let w_rem = value_to_compact_str(item_wk.get("remainingCredits"));
 
-        let (c_pct, c_exh) =
-            calc_pct_with_exhausted(get_by_path(item_cur, val_rel_path), scale, inv, &c_rem)?;
-        let (w_pct, w_exh) =
-            calc_pct_with_exhausted(get_by_path(item_wk, val_rel_path), scale, inv, &w_rem)?;
+        let (c_pct, c_raw, c_exh) =
+            calc_pct_full(get_by_path(item_cur, val_rel_path), scale, inv, &c_rem)?;
+        let (w_pct, w_raw, w_exh) =
+            calc_pct_full(get_by_path(item_wk, val_rel_path), scale, inv, &w_rem)?;
 
         let mut c_ts: Option<f64> = None;
         let mut w_ts: Option<f64> = None;
@@ -388,11 +392,13 @@ pub fn extract_with_fingerprint(body: &str, fp: &Value) -> Option<GeminiExtract>
 
         return Some(GeminiExtract {
             current_pct: c_pct,
+            current_raw_pct: c_raw,
             current_exhausted: c_exh,
             current_reset: c_rst,
             current_reset_ts: c_ts,
             current_remaining: c_rem,
             weekly_pct: w_pct,
+            weekly_raw_pct: w_raw,
             weekly_exhausted: w_exh,
             weekly_reset: w_rst,
             weekly_reset_ts: w_ts,
@@ -410,16 +416,18 @@ pub fn extract_with_fingerprint(body: &str, fp: &Value) -> Option<GeminiExtract>
     let cur_inv = fp.get("cur_inv").and_then(|v| v.as_bool()).unwrap_or(false);
     let wk_inv = fp.get("wk_inv").and_then(|v| v.as_bool()).unwrap_or(false);
 
-    let (c_pct, c_exh) = calc_pct_with_exhausted(get_by_path(&root, cur_path), cur_scale, cur_inv, "")?;
-    let (w_pct, w_exh) = calc_pct_with_exhausted(get_by_path(&root, wk_path), wk_scale, wk_inv, "")?;
+    let (c_pct, c_raw, c_exh) = calc_pct_full(get_by_path(&root, cur_path), cur_scale, cur_inv, "")?;
+    let (w_pct, w_raw, w_exh) = calc_pct_full(get_by_path(&root, wk_path), wk_scale, wk_inv, "")?;
 
     Some(GeminiExtract {
         current_pct: c_pct,
+        current_raw_pct: c_raw,
         current_exhausted: c_exh,
         current_reset: String::new(),
         current_reset_ts: None,
         current_remaining: String::new(),
         weekly_pct: w_pct,
+        weekly_raw_pct: w_raw,
         weekly_exhausted: w_exh,
         weekly_reset: String::new(),
         weekly_reset_ts: None,
@@ -2012,6 +2020,7 @@ fn apply_gem_extract(
     mode: &str,
 ) {
     cache.current_pct = Some(g.current_pct);
+    cache.current_raw_pct = Some(g.current_raw_pct);
     cache.current_exhausted = g.current_exhausted;
     if !g.current_reset.is_empty() {
         cache.current_reset = g.current_reset;
@@ -2023,6 +2032,7 @@ fn apply_gem_extract(
         cache.current_remaining = g.current_remaining;
     }
     cache.weekly_pct = Some(g.weekly_pct);
+    cache.weekly_raw_pct = Some(g.weekly_raw_pct);
     cache.weekly_exhausted = g.weekly_exhausted;
     if !g.weekly_reset.is_empty() {
         cache.weekly_reset = g.weekly_reset;
@@ -2508,4 +2518,36 @@ where
         .await
     };
     snapshot_from_cdp_batch(data_dir, cfg, cache, history, batch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calc_pct_full_preserves_unrounded_raw_pct() {
+        let v = serde_json::json!(0.98764);
+        // inv = true, scale = 100.0 => raw_pct = 1.236%, display_pct = 1.2%
+        let (disp, raw, exh) = calc_pct_full(Some(&v), 100.0, true, "").unwrap();
+        assert!((disp - 1.2).abs() < 1e-9);
+        assert!((raw - 1.236).abs() < 1e-9);
+        assert!(!exh);
+
+        let body = r#"[[{"pool":"cur","rem":0.98764},{"pool":"wk","rem":0.99652}]]"#;
+        let fp = serde_json::json!({
+            "version": 3,
+            "list_path": [0, 0],
+            "val_rel_path": ["rem"],
+            "id_rel_path": ["pool"],
+            "cur_id": "cur",
+            "wk_id": "wk",
+            "scale": 100.0,
+            "inv": true
+        });
+        let ext = extract_with_fingerprint(body, &fp).expect("extract_with_fingerprint");
+        assert!((ext.current_pct - 1.2).abs() < 1e-9);
+        assert!((ext.current_raw_pct - 1.236).abs() < 1e-9);
+        assert!((ext.weekly_pct - 0.3).abs() < 1e-9);
+        assert!((ext.weekly_raw_pct - 0.348).abs() < 1e-9);
+    }
 }

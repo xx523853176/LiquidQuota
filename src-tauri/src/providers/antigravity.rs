@@ -3,18 +3,18 @@ use crate::analytics::{
     solve_three_weights, weighted_equiv_tokens, RawCalibObs,
 };
 use crate::config::atomic_write_json;
+use crate::models::UnifiedTurn;
 use crate::pricing::{
     classify_model_pool, estimate_event_usd_with_pricing, infer_context_limit, load_pricing,
     model_rates_with_pricing, save_pricing, PricingCache, PRICING_REFRESH_SECS,
 };
 use crate::providers::google_web::{now_unix_secs, parse_any_ts};
-use crate::turn_log::{self, AgTurnRecord};
+use crate::turn_log;
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -366,6 +366,7 @@ pub struct InsightModelRow {
     pub r_squared: Option<f64>,
     pub fit_confidence: String,
     pub fit_samples: u32,
+    pub fit_mode: String,
     pub cap_5h_tokens: Option<f64>,
     pub cap_5h_usd: Option<f64>,
     pub cap_7d_tokens: Option<f64>,
@@ -397,6 +398,7 @@ pub struct PoolCapacitySummary {
     pub plan_since_ts: Option<f64>,
     pub plan_history: Vec<PlanChangePoint>,
     pub ratio_5h_7d_k: Option<f64>,
+    pub window_start_ymd: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -593,7 +595,6 @@ pub struct LocalTelemetry {
     child_to_parent: HashMap<String, String>,
     session_last_hist_ts: HashMap<(String, String, String, String), f64>,
     summary_cache: SummaryMetaCache,
-    turn_cache: RefCell<Option<Vec<AgTurnRecord>>>,
 }
 
 fn format_model_display_name(model_id: &str) -> String {
@@ -1210,7 +1211,6 @@ impl LocalTelemetry {
             child_to_parent,
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::new(resolve_antigravity_root()),
-            turn_cache: RefCell::new(None),
         };
         tel.backfill_initial_pool_plans(data_dir);
         tel
@@ -1239,7 +1239,6 @@ impl LocalTelemetry {
             child_to_parent,
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::default(),
-            turn_cache: RefCell::new(None),
         };
         tel.backfill_initial_pool_plans(data_dir);
         tel
@@ -1459,6 +1458,8 @@ impl LocalTelemetry {
             }
             return delta;
         };
+
+        let mut pending_db_turns: Vec<UnifiedTurn> = Vec::new();
 
         for entry in entries.flatten() {
             let session_dir = entry.path();
@@ -1761,26 +1762,34 @@ impl LocalTelemetry {
                     self.session_last_hist_ts.insert(key, ts);
                 }
 
+                let (sess_title, sess_ws) = self
+                    .summary_cache
+                    .rows
+                    .get(&session_id)
+                    .map(|r| (r.title.clone(), r.workspace_name.clone()))
+                    .unwrap_or((None, None));
+                let session_title = sess_title
+                    .or_else(|| self.session_titles.get(&session_id).cloned())
+                    .unwrap_or_default();
+                let workspace_name = sess_ws.unwrap_or_default();
+                pending_db_turns.push(UnifiedTurn {
+                    ts,
+                    source: "antigravity".to_string(),
+                    pool: pool.clone(),
+                    session_id: session_id.clone(),
+                    session_title,
+                    workspace_name,
+                    model_id: model.clone(),
+                    display_name: format_model_display_name(&model),
+                    input_tokens,
+                    cache_read_tokens,
+                    output_tokens,
+                    credits: None,
+                    steps: 1,
+                    nominal_multiplier: None,
+                });
+
                 if ts >= cutoff_14d {
-                    let root_id = self
-                        .child_to_parent
-                        .get(&session_id)
-                        .cloned()
-                        .unwrap_or_else(|| session_id.clone());
-                    let rec = AgTurnRecord {
-                        ts,
-                        m: model.clone(),
-                        p: pool.clone(),
-                        s: root_id.chars().take(4).collect(),
-                        i: input_tokens,
-                        c: cache_read_tokens,
-                        o: output_tokens,
-                        d: is_cache_drop,
-                    };
-                    turn_log::append_ag_turn(&self.data_dir, &rec);
-                    if let Some(v) = self.turn_cache.borrow_mut().as_mut() {
-                        v.push(rec);
-                    }
                     self.events.push(TokenEvent {
                         ts,
                         model,
@@ -1826,6 +1835,12 @@ impl LocalTelemetry {
             }
         }
 
+        if !pending_db_turns.is_empty() {
+            turn_log::upsert_unified_turns(&self.data_dir, &pending_db_turns);
+        } else if !self.events.is_empty() && !turn_log::turns_db_path(&self.data_dir).is_file() {
+            self.sync_events_to_turns_db();
+        }
+
         if history_dirty {
             let _ = atomic_write_json(&self.data_dir.join("telemetry_history.json"), &self.history);
         }
@@ -1834,6 +1849,45 @@ impl LocalTelemetry {
         touched.sort();
         delta.touched_pools = touched;
         delta
+    }
+
+    pub fn sync_events_to_turns_db(&self) {
+        if self.events.is_empty() {
+            return;
+        }
+        let batch: Vec<UnifiedTurn> = self
+            .events
+            .iter()
+            .map(|ev| {
+                let (sess_title, sess_ws) = self
+                    .summary_cache
+                    .rows
+                    .get(&ev.session_id)
+                    .map(|r| (r.title.clone(), r.workspace_name.clone()))
+                    .unwrap_or((None, None));
+                let session_title = sess_title
+                    .or_else(|| self.session_titles.get(&ev.session_id).cloned())
+                    .unwrap_or_default();
+                let workspace_name = sess_ws.unwrap_or_default();
+                UnifiedTurn {
+                    ts: ev.ts,
+                    source: "antigravity".to_string(),
+                    pool: ev.pool.clone(),
+                    session_id: ev.session_id.clone(),
+                    session_title,
+                    workspace_name,
+                    model_id: ev.model.clone(),
+                    display_name: format_model_display_name(&ev.model),
+                    input_tokens: ev.input_tokens,
+                    cache_read_tokens: ev.cache_read_tokens,
+                    output_tokens: ev.output_tokens,
+                    credits: None,
+                    steps: 1,
+                    nominal_multiplier: None,
+                }
+            })
+            .collect();
+        turn_log::upsert_unified_turns(&self.data_dir, &batch);
     }
 
     #[cfg(test)]
@@ -4075,6 +4129,49 @@ impl LocalTelemetry {
                 }
             }
 
+            let window_start_ymd = recent_all
+                .and_then(|rs| {
+                    rs.iter()
+                        .filter(|s| {
+                            s.delta_pct > 0.0
+                                && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
+                                && s.ts >= cutoff_7d
+                                && sample_in_plan(s)
+                        })
+                        .min_by(|a, b| a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal))
+                        .map(|s| {
+                            if !s.date_ymd.trim().is_empty() {
+                                s.date_ymd.clone()
+                            } else {
+                                unix_secs_to_ymd(s.ts)
+                            }
+                        })
+                })
+                .or_else(|| {
+                    if total_samples > 0 {
+                        recent_all.and_then(|rs| {
+                            rs.iter()
+                                .filter(|s| {
+                                    s.delta_pct > 0.0
+                                        && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
+                                        && sample_in_plan(s)
+                                })
+                                .min_by(|a, b| {
+                                    a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal)
+                                })
+                                .map(|s| {
+                                    if !s.date_ymd.trim().is_empty() {
+                                        s.date_ymd.clone()
+                                    } else {
+                                        unix_secs_to_ymd(s.ts)
+                                    }
+                                })
+                        })
+                    } else {
+                        None
+                    }
+                });
+
             pool_caps.insert(
                 pool.to_string(),
                 PoolCapacitySummary {
@@ -4093,6 +4190,7 @@ impl LocalTelemetry {
                     },
                     plan_history: plan_state.history.clone(),
                     ratio_5h_7d_k,
+                    window_start_ymd,
                 },
             );
         }
@@ -4357,17 +4455,26 @@ impl LocalTelemetry {
                     r_squared,
                     fit_confidence,
                     fit_samples,
+                    fit_mode,
                 ) = match three_fit {
-                    Some(tf) => (
-                        Some(tf.in_per_m),
-                        Some(tf.cache_per_m),
-                        Some(tf.out_per_m),
-                        Some(tf.composite_per_m),
-                        Some(tf.r_squared),
-                        tf.confidence,
-                        tf.sample_count,
-                    ),
-                    None => (None, None, None, None, None, String::new(), 0),
+                    Some(tf) => {
+                        let (ipm, cpm, opm) = if tf.three_rate_reliable {
+                            (Some(tf.in_per_m), Some(tf.cache_per_m), Some(tf.out_per_m))
+                        } else {
+                            (None, None, None)
+                        };
+                        (
+                            ipm,
+                            cpm,
+                            opm,
+                            Some(tf.composite_per_m),
+                            Some(tf.r_squared),
+                            tf.confidence,
+                            tf.sample_count,
+                            tf.fit_mode,
+                        )
+                    }
+                    None => (None, None, None, None, None, String::new(), 0, String::new()),
                 };
 
                 let (in_rate, cache_read_rate, out_rate) =
@@ -4482,6 +4589,7 @@ impl LocalTelemetry {
                     r_squared,
                     fit_confidence,
                     fit_samples,
+                    fit_mode,
                     cap_5h_tokens,
                     cap_5h_usd,
                     cap_7d_tokens,
@@ -4517,35 +4625,151 @@ impl LocalTelemetry {
         };
 
         let turn_details = {
-            let cache = self.turn_records();
-            let mut rows: Vec<InsightTurnRow> = cache
-                .iter()
-                .filter(|r| event_cutoff.map(|c| r.ts >= c).unwrap_or(true))
-                .filter(|r| norm_pool == "all" || r.p == norm_pool)
-                .map(|r| {
-                    let hit_den = r.i.saturating_add(r.c);
+            let details_cutoff = match norm_win {
+                "year" => {
+                    let today = Local::now().date_naive();
+                    NaiveDate::from_ymd_opt(today.year(), 1, 1)
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
+                        .map(|dt| dt.timestamp() as f64)
+                }
+                _ => event_cutoff,
+            };
+            let pool_opt = if norm_pool == "all" {
+                None
+            } else {
+                Some(norm_pool)
+            };
+            let db_turns = turn_log::query_unified_turns(&self.data_dir, details_cutoff, pool_opt);
+
+            type TurnDedupKey = (i64, String, String, u64, u64, u64);
+            let mut dedup: HashMap<TurnDedupKey, (usize, InsightTurnRow)> = HashMap::new();
+
+            let make_short = |sid: &str| -> String {
+                let root_id = self
+                    .child_to_parent
+                    .get(sid)
+                    .map(|s| s.as_str())
+                    .unwrap_or(sid);
+                let s: String = root_id.chars().take(4).collect();
+                if s.is_empty() {
+                    String::new()
+                } else {
+                    format!("#{s}")
+                }
+            };
+
+            for t in db_turns {
+                if t.source != "antigravity" && t.pool != "ag_gem" && t.pool != "ag_cg" {
+                    continue;
+                }
+                let ts_ms = (t.ts * 1000.0).round() as i64;
+                let key: TurnDedupKey = (
+                    ts_ms,
+                    t.model_id.clone(),
+                    t.pool.clone(),
+                    t.input_tokens,
+                    t.cache_read_tokens,
+                    t.output_tokens,
+                );
+                let hit_den = t.input_tokens.saturating_add(t.cache_read_tokens);
+                let hit_pct = if hit_den > 0 {
+                    (t.cache_read_tokens as f64 / hit_den as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let usd = estimate_event_usd_with_pricing(
+                    &self.pricing,
+                    &t.model_id,
+                    t.input_tokens,
+                    t.cache_read_tokens,
+                    t.output_tokens,
+                );
+                let sid_len = t.session_id.len();
+                let row = InsightTurnRow {
+                    ts: t.ts,
+                    model_id: t.model_id,
+                    pool: t.pool,
+                    session_short: make_short(&t.session_id),
+                    input_tokens: t.input_tokens,
+                    cache_read_tokens: t.cache_read_tokens,
+                    output_tokens: t.output_tokens,
+                    cache_hit_pct: (hit_pct * 100.0).round() / 100.0,
+                    equiv_usd: (usd * 10000.0).round() / 10000.0,
+                    is_cache_drop: t.cache_read_tokens == 0
+                        && t.input_tokens >= CACHE_DROP_INPUT_THRESHOLD,
+                };
+                match dedup.get_mut(&key) {
+                    Some((old_len, old_row)) if sid_len > *old_len => {
+                        *old_len = sid_len;
+                        *old_row = row;
+                    }
+                    None => {
+                        dedup.insert(key, (sid_len, row));
+                    }
+                    _ => {}
+                }
+            }
+
+            for ev in &self.events {
+                if !details_cutoff.map(|c| ev.ts >= c).unwrap_or(true) {
+                    continue;
+                }
+                if norm_pool != "all" && ev.pool != norm_pool {
+                    continue;
+                }
+                let ts_ms = (ev.ts * 1000.0).round() as i64;
+                let key: TurnDedupKey = (
+                    ts_ms,
+                    ev.model.clone(),
+                    ev.pool.clone(),
+                    ev.input_tokens,
+                    ev.cache_read_tokens,
+                    ev.output_tokens,
+                );
+                let sid_len = ev.session_id.len();
+                let should_insert = match dedup.get(&key) {
+                    None => true,
+                    Some((old_len, _)) => sid_len > *old_len,
+                };
+                if should_insert {
+                    let hit_den = ev.input_tokens.saturating_add(ev.cache_read_tokens);
                     let hit_pct = if hit_den > 0 {
-                        (r.c as f64 / hit_den as f64) * 100.0
+                        (ev.cache_read_tokens as f64 / hit_den as f64) * 100.0
                     } else {
                         0.0
                     };
-                    let usd = estimate_event_usd_with_pricing(&self.pricing, &r.m, r.i, r.c, r.o);
-                    InsightTurnRow {
-                        ts: r.ts,
-                        model_id: r.m.clone(),
-                        pool: r.p.clone(),
-                        session_short: if r.s.is_empty() { String::new() } else { format!("#{}", r.s) },
-                        input_tokens: r.i,
-                        cache_read_tokens: r.c,
-                        output_tokens: r.o,
-                        cache_hit_pct: (hit_pct * 100.0).round() / 100.0,
-                        equiv_usd: (usd * 10000.0).round() / 10000.0,
-                        is_cache_drop: r.d,
-                    }
-                })
-                .collect();
+                    let usd = estimate_event_usd_with_pricing(
+                        &self.pricing,
+                        &ev.model,
+                        ev.input_tokens,
+                        ev.cache_read_tokens,
+                        ev.output_tokens,
+                    );
+                    dedup.insert(
+                        key,
+                        (
+                            sid_len,
+                            InsightTurnRow {
+                                ts: ev.ts,
+                                model_id: ev.model.clone(),
+                                pool: ev.pool.clone(),
+                                session_short: make_short(&ev.session_id),
+                                input_tokens: ev.input_tokens,
+                                cache_read_tokens: ev.cache_read_tokens,
+                                output_tokens: ev.output_tokens,
+                                cache_hit_pct: (hit_pct * 100.0).round() / 100.0,
+                                equiv_usd: (usd * 10000.0).round() / 10000.0,
+                                is_cache_drop: ev.is_cache_drop,
+                            },
+                        ),
+                    );
+                }
+            }
+
+            let mut rows: Vec<InsightTurnRow> =
+                dedup.into_values().map(|(_, row)| row).collect();
             rows.sort_by(|a, b| b.ts.partial_cmp(&a.ts).unwrap_or(std::cmp::Ordering::Equal));
-            rows.truncate(600);
             rows
         };
 
@@ -4573,17 +4797,6 @@ impl LocalTelemetry {
             pool_badges: self.build_pool_badges_for_window_with_override(norm_win, badge_override),
             turn_details,
         }
-    }
-
-    fn turn_records(&self) -> std::cell::Ref<'_, Vec<AgTurnRecord>> {
-        if self.turn_cache.borrow().is_none() {
-            let since = now_unix_secs() - (turn_log::TURN_LOG_KEEP_DAYS as f64) * 86_400.0;
-            let recs = turn_log::load_ag_turns(&self.data_dir, Some(since));
-            *self.turn_cache.borrow_mut() = Some(recs);
-        }
-        std::cell::Ref::map(self.turn_cache.borrow(), |opt| {
-            opt.as_ref().expect("turn cache initialized")
-        })
     }
 
     fn build_trend_series(
@@ -6326,7 +6539,9 @@ mod tests {
         assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 1.0, Some(reset_5h), now - 5_000.0, "PRO"));
         assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", 0.0, Some(reset_7d), now - 5_000.0, "PRO"));
 
-        // 注入 6 条有区分度的事件并同步推进 5h (+5% 每次) 与 7d (+0.5% 每次) => K = 10.0
+        // 注入 6 条带线性可解关系的事件并同步推进 5h 与 7d (d5 / d7 = 10.0) => K = 10.0
+        let mut p5 = 1.0_f64;
+        let mut p7 = 0.0_f64;
         for i in 0..6 {
             let t0 = now - 4_500.0 + (i as f64) * 600.0;
             let in_tok = 40_000 + (i % 3) * 20_000;
@@ -6342,8 +6557,10 @@ mod tests {
                 session_id: "s-fit".to_string(),
                 is_cache_drop: false,
             });
-            let p5 = 1.0 + (i + 1) as f64 * 5.0;
-            let p7 = (i + 1) as f64 * 0.5;
+            let d5 = (in_tok as f64 * 40.0 + cr_tok as f64 * 4.0 + out_tok as f64 * 200.0)
+                / 1_000_000.0;
+            p5 += d5;
+            p7 += d5 / 10.0;
             assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem", p5, Some(reset_5h), t0 + 100.0, "PRO"));
             assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", p7, Some(reset_7d), t0 + 100.0, "PRO"));
         }
@@ -6356,6 +6573,7 @@ mod tests {
 
         let ins = tel.build_insights("ag_gem", "5h", "auto");
         let row = ins.models.iter().find(|m| m.model_id == "gemini-4-neon").unwrap();
+        assert_eq!(row.fit_mode, "three_rate");
         assert!(row.in_per_m.is_some());
         assert!(row.cache_per_m.is_some());
         assert!(row.out_per_m.is_some());
@@ -6480,6 +6698,8 @@ mod tests {
 
         let caps = tel.build_pool_caps_map(false);
         let cap = &caps["ag_gem"];
+        // 近 7 天窗口内最早一条有效样本为 d_ago_2
+        assert_eq!(cap.window_start_ymd.as_deref(), Some(d_ago_2.as_str()));
         // 近 7 天共 27 条样本（未截断为 20 条），修剪极端离群后精确收敛至 $20.0 / 5.0M
         assert!((cap.est_capacity_usd.unwrap() - 20.0).abs() < 1e-4, "usd={:?}", cap.est_capacity_usd);
         assert!((cap.est_capacity_tokens.unwrap() - 5_000_000.0).abs() < 1.0, "tok={:?}", cap.est_capacity_tokens);
@@ -6489,6 +6709,154 @@ mod tests {
         assert_eq!(pt_today.samples, 2);
         assert!((pt_today.est_capacity_usd.unwrap() - cap.est_capacity_usd.unwrap()).abs() < 1e-6);
         assert!((pt_today.est_capacity_tokens.unwrap() - cap.est_capacity_tokens.unwrap()).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn test_collinear_model_fit_degrades_honestly_without_fake_three_rates() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_collinear_honest_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let data_dir = tmp_root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+        let now = now_unix_secs();
+
+        // 注入 1 条当前事件使模型进入主表
+        tel.events.push(TokenEvent {
+            ts: now - 60.0,
+            model: "claude-opus-4-6-thinking".to_string(),
+            pool: "ag_cg".to_string(),
+            input_tokens: 50_000,
+            cache_read_tokens: 200_000,
+            output_tokens: 10_000,
+            session_id: "sess-col".to_string(),
+            is_cache_drop: false,
+        });
+
+        // 注入三元 R² < 0.50 的共线/固定步长观测 -> 降级为 composite_only，三项必须为 None
+        let raw_obs: Vec<RawCalibObs> = (0..6)
+            .map(|i| RawCalibObs {
+                d_in: (40_000 + (i % 3) * 20_000) as f64,
+                d_cr: (200_000 + ((i * 2) % 4) * 100_000) as f64,
+                d_out: (5_000 + (i % 2) * 5_000) as f64,
+                d_pct: 2.0,
+            })
+            .collect();
+        tel.calib.models.insert(
+            "claude-opus-4-6-thinking".to_string(),
+            ModelCalibEntry {
+                sum_weighted: 500_000.0,
+                sum_usd: 1.5,
+                sum_pct: 12.0,
+                sum_pct_usd: 12.0,
+                samples: 6,
+                raw_obs,
+            },
+        );
+
+        let ins = tel.build_insights("ag_cg", "5h", "auto");
+        let row = ins
+            .models
+            .iter()
+            .find(|m| m.model_id == "claude-opus-4-6-thinking")
+            .unwrap();
+        assert_eq!(row.fit_mode, "composite_only");
+        assert!(row.in_per_m.is_none());
+        assert!(row.cache_per_m.is_none());
+        assert!(row.out_per_m.is_none());
+        assert!(row.composite_per_m.is_some());
+        assert!(row.cap_5h_tokens.is_some());
+        assert!(row.cap_5h_usd.is_some());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn test_turns_db_backfill_and_turn_details_no_missing_or_truncation() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_turns_db_backfill_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let data_dir = tmp_root.join("data");
+        let brain_dir = tmp_root.join("brain");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let sess_id = "sess-backfill-1234";
+        let log_dir = brain_dir
+            .join(sess_id)
+            .join(".system_generated")
+            .join("logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        let now = now_unix_secs();
+
+        // 写入 650 轮历史记录（包含 20 天前的历史轮次，验证既不被 600 截断也不受 14 天 events 裁剪影响）
+        let mut transcript = String::new();
+        for i in 0..650_u64 {
+            let ts = if i < 14 {
+                now - 20.0 * 86_400.0 + (i as f64) * 10.0
+            } else {
+                now - 3600.0 + (i as f64) * 2.0
+            };
+            let model = if i < 14 {
+                "gemini-3-pro"
+            } else {
+                "gemini-4-neon"
+            };
+            let line = serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "model": model,
+                "input_tokens": 100 + i,
+                "cache_read_tokens": 500,
+                "output_tokens": 20,
+                "created_at": ts,
+            });
+            transcript.push_str(&line.to_string());
+            transcript.push('\n');
+        }
+        fs::write(log_dir.join("transcript.jsonl"), transcript).unwrap();
+
+        let mut tel = LocalTelemetry::with_brain_dir(&data_dir, Some(brain_dir.clone()));
+        tel.scan_incremental();
+        // 再次扫描幂等，不产生重复行
+        tel.scan_incremental();
+
+        let db_all = turn_log::query_unified_turns(&data_dir, None, Some("ag_gem"));
+        assert_eq!(db_all.len(), 650);
+
+        // 即使内存 events 清空，all 窗口下 turn_details 依然完整返回全部 650 轮（含 20 天前那 14 轮）
+        tel.events.clear();
+        let ins_all = tel.build_insights("ag_gem", "all", "auto");
+        assert_eq!(ins_all.turn_details.len(), 650);
+        let old_model_turns = ins_all
+            .turn_details
+            .iter()
+            .filter(|t| t.model_id == "gemini-3-pro")
+            .count();
+        assert_eq!(old_model_turns, 14);
+        assert!(ins_all
+            .turn_details
+            .iter()
+            .all(|t| t.session_short == "#sess"));
+
+        // 如果有仅存在于内存 events 的新轮次，也会兜底合并且去重
+        tel.events.push(TokenEvent {
+            ts: now - 10.0,
+            model: "gemini-4-neon".to_string(),
+            pool: "ag_gem".to_string(),
+            input_tokens: 999,
+            cache_read_tokens: 1000,
+            output_tokens: 50,
+            session_id: sess_id.to_string(),
+            is_cache_drop: false,
+        });
+        let ins_5h = tel.build_insights("ag_gem", "5h", "auto");
+        assert!(ins_5h.turn_details.iter().any(|t| t.input_tokens == 999));
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

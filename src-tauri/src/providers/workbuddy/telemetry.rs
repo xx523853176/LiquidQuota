@@ -21,12 +21,13 @@ use crate::analytics::{
 };
 use crate::models::UnifiedTurn;
 use crate::pricing::{lookup_model_rates, PricingCache};
-use crate::turn_log::{self, WbTurnRecord};
+use crate::turn_log;
 use chrono::{Local, TimeZone};
 
 #[derive(Clone, Debug, Default)]
 struct ReqMeta {
     model: String,
+    thought_level: String,
     session_id: String,
     workspace_fallback: String,
     first_ts_ms: i64,
@@ -43,6 +44,25 @@ struct ReqMeta {
 struct SessionMeta {
     title: String,
     workspace_name: String,
+    context_window: u64,
+    context_used: u64,
+    context_size: u64,
+    thought_level: String,
+    interrupted: bool,
+    is_automation: bool,
+    status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct WbSessionMetaOut {
+    pub title: String,
+    pub workspace_name: String,
+    pub context_used: u64,
+    pub context_limit: u64,
+    pub thought_level: String,
+    pub interrupted: bool,
+    pub is_automation: bool,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -96,6 +116,7 @@ pub struct WbModelStat {
     pub r_squared: Option<f64>,
     pub fit_confidence: String,
     pub fit_samples: u32,
+    pub fit_mode: String,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -179,6 +200,7 @@ pub struct WorkbuddySummary {
     pub daily_model_rates: Vec<WbDailyModelRate>,
     pub tier_presets: Vec<WbTierPreset>,
     pub empirical_base_credits_per_m: Option<f64>,
+    pub session_meta_map: HashMap<String, WbSessionMetaOut>,
 }
 
 pub struct WorkbuddyTelemetry {
@@ -189,16 +211,40 @@ pub struct WorkbuddyTelemetry {
     credits: HashMap<String, CreditEntry>,
     sessions: Vec<SessionRow>,
     session_meta: HashMap<String, SessionMeta>,
+    interrupted_sessions: HashSet<String>,
     model_cfg: HashMap<String, ModelConfigEntry>,
     persisted_wb_sigs: HashMap<String, String>,
     updated_at: f64,
 }
 
-fn wb_record_sig(ts: f64, sid: &str, credits: f64, pi: u64, ch: u64, po: u64, st: u32) -> String {
+fn normalize_thought_level(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("none") || t.eq_ignore_ascii_case("default") {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+fn base_model_id(model: &str) -> &str {
+    model.split("::").next().unwrap_or(model)
+}
+
+fn wb_record_sig(
+    ts: f64,
+    sid: &str,
+    model: &str,
+    credits: f64,
+    pi: u64,
+    ch: u64,
+    po: u64,
+    st: u32,
+) -> String {
     format!(
-        "{}|{}|{:.4}|{}|{}|{}|{}",
+        "{}|{}|{}|{:.4}|{}|{}|{}|{}",
         (ts * 1000.0).round() as i64,
         sid,
+        model,
         credits,
         pi,
         ch,
@@ -210,7 +256,12 @@ fn wb_record_sig(ts: f64, sid: &str, credits: f64, pi: u64, ch: u64, po: u64, st
 fn load_persisted_sigs(data_dir: &Path) -> HashMap<String, String> {
     turn_log::load_wb_latest(data_dir)
         .into_iter()
-        .map(|(rid, r)| (rid, wb_record_sig(r.ts, &r.sid, r.cr, r.pi, r.ch, r.po, r.st)))
+        .map(|(rid, r)| {
+            (
+                rid,
+                wb_record_sig(r.ts, &r.sid, &r.m, r.cr, r.pi, r.ch, r.po, r.st),
+            )
+        })
         .collect()
 }
 
@@ -311,35 +362,26 @@ fn normalize_workspace_name(raw: &str) -> String {
     s.to_string()
 }
 
-fn probe_sessions_columns(con: &rusqlite::Connection) -> (Option<String>, Option<String>, Option<String>) {
+fn table_columns(con: &rusqlite::Connection, table: &str) -> Vec<String> {
     let mut cols: Vec<String> = Vec::new();
-    if let Ok(mut stmt) = con.prepare("PRAGMA table_info(sessions)") {
+    let sql = format!("PRAGMA table_info({table})");
+    if let Ok(mut stmt) = con.prepare(&sql) {
         if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
             for col in rows.flatten() {
                 cols.push(col);
             }
         }
     }
-    let find_col = |candidates: &[&str]| -> Option<String> {
-        for cand in candidates {
-            if let Some(found) = cols.iter().find(|c| c.eq_ignore_ascii_case(cand)) {
-                return Some(found.clone());
-            }
+    cols
+}
+
+fn find_col(cols: &[String], candidates: &[&str]) -> Option<String> {
+    for cand in candidates {
+        if let Some(found) = cols.iter().find(|c| c.eq_ignore_ascii_case(cand)) {
+            return Some(found.clone());
         }
-        None
-    };
-    let id_col = find_col(&["id", "session_id"]);
-    let title_col = find_col(&["title", "name", "session_title", "summary"]);
-    let ws_col = find_col(&[
-        "workspace_path",
-        "project_path",
-        "cwd",
-        "working_dir",
-        "workspace",
-        "project_dir",
-        "folder_path",
-    ]);
-    (id_col, title_col, ws_col)
+    }
+    None
 }
 
 impl WorkbuddyTelemetry {
@@ -357,6 +399,7 @@ impl WorkbuddyTelemetry {
             credits: HashMap::new(),
             sessions: Vec::new(),
             session_meta: HashMap::new(),
+            interrupted_sessions: HashSet::new(),
             model_cfg: HashMap::new(),
             persisted_wb_sigs,
             updated_at: 0.0,
@@ -376,10 +419,62 @@ impl WorkbuddyTelemetry {
             credits: HashMap::new(),
             sessions: Vec::new(),
             session_meta: HashMap::new(),
+            interrupted_sessions: HashSet::new(),
             model_cfg: HashMap::new(),
             persisted_wb_sigs,
             updated_at: 0.0,
         }
+    }
+
+    fn resolve_model_dim(
+        &self,
+        raw_model: &str,
+        req_thought_level: Option<&str>,
+        session_thought_level: Option<&str>,
+    ) -> (String, String, Option<f64>, String) {
+        let base = base_model_id(raw_model);
+        let inline_level = raw_model
+            .split_once("::")
+            .and_then(|(_, lvl)| normalize_thought_level(lvl));
+        let level = req_thought_level
+            .and_then(normalize_thought_level)
+            .or_else(|| session_thought_level.and_then(normalize_thought_level))
+            .or(inline_level);
+        let cfg = self.model_cfg.get(base);
+        let base_display = cfg.map(|c| c.display_name.as_str()).unwrap_or(base);
+        let nominal_multiplier = cfg.and_then(|c| c.nominal_multiplier);
+        let vendor = cfg.map(|c| c.vendor.clone()).unwrap_or_default();
+        if let Some(lvl) = level {
+            (
+                format!("{base}::{lvl}"),
+                format!("{base_display} ({lvl})"),
+                nominal_multiplier,
+                vendor,
+            )
+        } else {
+            (
+                base.to_string(),
+                base_display.to_string(),
+                nominal_multiplier,
+                vendor,
+            )
+        }
+    }
+
+    fn resolve_model_display(&self, model_key: &str) -> (String, String, Option<f64>) {
+        let (base, lvl_opt) = match model_key.split_once("::") {
+            Some((b, l)) => (b, normalize_thought_level(l)),
+            None => (model_key, None),
+        };
+        let cfg = self.model_cfg.get(base);
+        let base_display = cfg.map(|c| c.display_name.as_str()).unwrap_or(base);
+        let display_name = match lvl_opt {
+            Some(lvl) => format!("{base_display} ({lvl})"),
+            None => base_display.to_string(),
+        };
+        let vendor = cfg.map(|c| c.vendor.clone()).unwrap_or_default();
+        let nominal_multiplier = cfg.and_then(|c| c.nominal_multiplier);
+        (display_name, vendor, nominal_multiplier)
     }
 
     /// 增量扫描本机文件与数据库。只读、不写回。
@@ -394,11 +489,13 @@ impl WorkbuddyTelemetry {
         self.updated_at = unix_now_secs();
     }
 
-    /// 把已产生积分消耗的请求追加到月落盘日志（同请求内容变化时才追加，读取时按 requestId 去重）。
+    /// 把已产生积分消耗的请求批量幂等写入 `turns.db`（同请求内容变化时才更新）。
     fn persist_wb_records(&mut self) {
         let Some(data_dir) = self.data_dir.clone() else {
             return;
         };
+        let mut batch: Vec<(String, UnifiedTurn)> = Vec::new();
+        let mut next_sigs: Vec<(String, String)> = Vec::new();
         for (rid, ce) in &self.credits {
             let meta = self.requests.get(rid);
             let ts_ms = meta
@@ -413,35 +510,60 @@ impl WorkbuddyTelemetry {
                 .map(|m| m.session_id.clone())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| ce.session_id.clone());
+            let sm = self.session_meta.get(&sid);
+            let raw_model = meta
+                .map(|m| m.model.clone())
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            let (model, display_name, k, _) = self.resolve_model_dim(
+                &raw_model,
+                meta.map(|m| m.thought_level.as_str()),
+                sm.map(|s| s.thought_level.as_str()),
+            );
             let pi = meta.map(|m| m.prompt_tokens).unwrap_or(0);
             let ch = meta.map(|m| m.cache_hit_tokens).unwrap_or(0);
             let po = meta.map(|m| m.completion_tokens).unwrap_or(0);
             let st = meta.map(|m| m.steps).unwrap_or(0);
-            let sig = wb_record_sig(ts, &sid, ce.credits, pi, ch, po, st);
+            let sig = wb_record_sig(ts, &sid, &model, ce.credits, pi, ch, po, st);
             if self.persisted_wb_sigs.get(rid).map(|old| old == &sig).unwrap_or(false) {
                 continue;
             }
-            let model = meta
-                .map(|m| m.model.clone())
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| "unknown".to_string());
-            let k = self.model_cfg.get(&model).and_then(|c| c.nominal_multiplier);
-            turn_log::append_wb_turn(
-                &data_dir,
-                &WbTurnRecord {
+            let hit = ch.min(pi);
+            let session_title = sm.map(|s| s.title.clone()).unwrap_or_default();
+            let workspace_name = sm
+                .map(|s| s.workspace_name.clone())
+                .filter(|w| !w.is_empty())
+                .or_else(|| {
+                    meta.map(|m| m.workspace_fallback.clone())
+                        .filter(|w| !w.is_empty())
+                })
+                .unwrap_or_default();
+            batch.push((
+                rid.clone(),
+                UnifiedTurn {
                     ts,
-                    rid: rid.clone(),
-                    sid,
-                    m: model,
-                    cr: ce.credits,
-                    pi,
-                    ch,
-                    po,
-                    st,
-                    k,
+                    source: "workbuddy".to_string(),
+                    pool: "workbuddy".to_string(),
+                    session_id: sid,
+                    session_title,
+                    workspace_name,
+                    model_id: model,
+                    display_name,
+                    input_tokens: pi.saturating_sub(hit),
+                    cache_read_tokens: hit,
+                    output_tokens: po,
+                    credits: Some(ce.credits),
+                    steps: st,
+                    nominal_multiplier: k,
                 },
-            );
-            self.persisted_wb_sigs.insert(rid.clone(), sig);
+            ));
+            next_sigs.push((rid.clone(), sig));
+        }
+        if !batch.is_empty() {
+            turn_log::upsert_wb_turns_with_ids(&data_dir, &batch);
+            for (rid, sig) in next_sigs {
+                self.persisted_wb_sigs.insert(rid, sig);
+            }
         }
     }
 
@@ -627,6 +749,23 @@ impl WorkbuddyTelemetry {
             .filter(|w| !is_placeholder_project_dir(w))
             .unwrap_or_default();
 
+        let req_tl = v
+            .get("thoughtLevel")
+            .or_else(|| v.get("thought_level"))
+            .or_else(|| v.get("thinkingLevel"))
+            .or_else(|| v.get("thinking_level"))
+            .or_else(|| {
+                pd.and_then(|p| {
+                    p.get("thoughtLevel")
+                        .or_else(|| p.get("thought_level"))
+                        .or_else(|| p.get("thinkingLevel"))
+                        .or_else(|| p.get("thinking_level"))
+                })
+            })
+            .and_then(|x| x.as_str())
+            .and_then(normalize_thought_level)
+            .unwrap_or_default();
+
         let entry = self.requests.entry(req_id.to_string()).or_default();
         if entry.first_ts_ms == 0 || ts_ms < entry.first_ts_ms {
             entry.first_ts_ms = ts_ms;
@@ -636,6 +775,9 @@ impl WorkbuddyTelemetry {
         }
         if !model.is_empty() {
             entry.model = model.to_string();
+        }
+        if !req_tl.is_empty() {
+            entry.thought_level = req_tl.clone();
         }
         if !session_id.is_empty() {
             entry.session_id = session_id.to_string();
@@ -655,6 +797,9 @@ impl WorkbuddyTelemetry {
                 } else if !fallback_ws.is_empty() {
                     sm.workspace_name = fallback_ws;
                 }
+            }
+            if sm.thought_level.is_empty() && !req_tl.is_empty() {
+                sm.thought_level = req_tl;
             }
         }
         if !typ.is_empty() {
@@ -696,103 +841,213 @@ impl WorkbuddyTelemetry {
         };
         let _ = con.busy_timeout(std::time::Duration::from_millis(200));
 
-        let (id_col, title_col, ws_col) = probe_sessions_columns(&con);
-        let id_expr = id_col
-            .as_ref()
-            .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
-            .unwrap_or_else(|| "''".to_string());
-        let sessions_sql = format!(
-            "SELECT {id_expr}, COALESCE(CAST(status AS TEXT), ''), COALESCE(last_activity_at, 0), COALESCE(updated_at, 0), COALESCE(deleted_at, 0), COALESCE(model, '') FROM sessions"
-        );
-        let mut sessions = Vec::new();
-        if let Ok(mut stmt) = con.prepare(&sessions_sql) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok(SessionRow {
-                    id: r.get::<_, String>(0)?,
-                    status: r.get::<_, String>(1)?,
-                    last_activity_ms: r.get::<_, i64>(2)?,
-                    updated_ms: r.get::<_, i64>(3)?,
-                    deleted_at: r.get::<_, i64>(4)?,
-                    model: r.get::<_, String>(5)?,
-                })
-            }) {
-                for row in rows.flatten() {
-                    sessions.push(row);
-                }
-            }
-        }
-        if !sessions.is_empty() || self.sessions.is_empty() {
-            self.sessions = sessions;
-        }
+        let sess_cols = table_columns(&con, "sessions");
+        if !sess_cols.is_empty() {
+            let id_col = find_col(&sess_cols, &["id", "session_id"]);
+            let status_col = find_col(&sess_cols, &["status"]);
+            let last_act_col = find_col(&sess_cols, &["last_activity_at"]);
+            let updated_col = find_col(&sess_cols, &["updated_at"]);
+            let deleted_col = find_col(&sess_cols, &["deleted_at"]);
+            let model_col = find_col(&sess_cols, &["model"]);
+            let title_col = find_col(&sess_cols, &["title", "name", "session_title", "summary"]);
+            let custom_title_col = find_col(&sess_cols, &["custom_title"]);
+            let ws_col = find_col(
+                &sess_cols,
+                &[
+                    "cwd",
+                    "workspace_path",
+                    "project_path",
+                    "working_dir",
+                    "workspace",
+                    "project_dir",
+                    "folder_path",
+                ],
+            );
+            let ctx_win_col = find_col(&sess_cols, &["context_window"]);
+            let thought_col = find_col(&sess_cols, &["thought_level"]);
+            let auto_col = find_col(&sess_cols, &["is_background_automation"]);
 
-        if let Some(id_c) = id_col {
-            if title_col.is_some() || ws_col.is_some() {
-                let title_expr = title_col
-                    .as_ref()
+            let text_expr = |col: &Option<String>| -> String {
+                col.as_ref()
                     .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
-                    .unwrap_or_else(|| "''".to_string());
-                let ws_expr = ws_col
-                    .as_ref()
-                    .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
-                    .unwrap_or_else(|| "''".to_string());
-                let sql = format!(
-                    "SELECT COALESCE(CAST({id_c} AS TEXT), ''), {title_expr}, {ws_expr} FROM sessions"
-                );
-                if let Ok(mut stmt) = con.prepare(&sql) {
-                    if let Ok(rows) = stmt.query_map([], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                        ))
-                    }) {
-                        for (sid, raw_title, raw_ws) in rows.flatten() {
-                            if sid.trim().is_empty() {
-                                continue;
-                            }
-                            let title = clean_session_title(&raw_title);
-                            let ws = normalize_workspace_name(&raw_ws);
+                    .unwrap_or_else(|| "''".to_string())
+            };
+            let int_expr = |col: &Option<String>| -> String {
+                col.as_ref()
+                    .map(|c| format!("COALESCE(CAST({c} AS INTEGER), 0)"))
+                    .unwrap_or_else(|| "0".to_string())
+            };
+
+            let sessions_sql = format!(
+                "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} FROM sessions",
+                text_expr(&id_col),
+                text_expr(&status_col),
+                int_expr(&last_act_col),
+                int_expr(&updated_col),
+                int_expr(&deleted_col),
+                text_expr(&model_col),
+                text_expr(&title_col),
+                text_expr(&custom_title_col),
+                text_expr(&ws_col),
+                int_expr(&ctx_win_col),
+                text_expr(&thought_col),
+                int_expr(&auto_col),
+            );
+
+            let mut sessions = Vec::new();
+            if let Ok(mut stmt) = con.prepare(&sessions_sql) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        SessionRow {
+                            id: r.get::<_, String>(0)?,
+                            status: r.get::<_, String>(1)?,
+                            last_activity_ms: r.get::<_, i64>(2)?,
+                            updated_ms: r.get::<_, i64>(3)?,
+                            deleted_at: r.get::<_, i64>(4)?,
+                            model: r.get::<_, String>(5)?,
+                        },
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, i64>(9)?,
+                        r.get::<_, String>(10)?,
+                        r.get::<_, i64>(11)?,
+                    ))
+                }) {
+                    for (row, raw_title, raw_custom_title, raw_ws, ctx_win, raw_tl, is_auto) in
+                        rows.flatten()
+                    {
+                        let sid = row.id.trim().to_string();
+                        if !sid.is_empty() {
                             let sm = self.session_meta.entry(sid).or_default();
+                            let custom = clean_session_title(&raw_custom_title);
+                            let base_title = clean_session_title(&raw_title);
+                            let title = if !custom.is_empty() { custom } else { base_title };
                             if !title.is_empty() {
                                 sm.title = title;
                             }
+                            let ws = normalize_workspace_name(&raw_ws);
                             if !ws.is_empty() {
                                 sm.workspace_name = ws;
                             }
+                            if ctx_win > 0 {
+                                sm.context_window = ctx_win as u64;
+                            }
+                            if let Some(tl) = normalize_thought_level(&raw_tl) {
+                                sm.thought_level = tl;
+                            } else if thought_col.is_some() {
+                                sm.thought_level.clear();
+                            }
+                            if auto_col.is_some() {
+                                sm.is_automation = is_auto != 0;
+                            }
+                            sm.status = row.status.trim().to_ascii_lowercase();
                         }
+                        sessions.push(row);
                     }
                 }
+            }
+            if !sessions.is_empty() || self.sessions.is_empty() {
+                self.sessions = sessions;
             }
         }
 
         let mut credits = HashMap::new();
-        if let Ok(mut stmt) = con.prepare(
-            "SELECT session_id, credit_json, COALESCE(updated_at, 0) FROM session_usage WHERE credit_json IS NOT NULL AND credit_json != ''",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-            }) {
-                for (sid, cj, upd) in rows.flatten() {
-                    let Ok(map) = serde_json::from_str::<HashMap<String, f64>>(&cj) else {
-                        continue;
-                    };
-                    for (rid, credits_v) in map {
-                        if !credits_v.is_finite() || credits_v < 0.0 {
-                            continue;
+        let usage_cols = table_columns(&con, "session_usage");
+        if !usage_cols.is_empty() {
+            let sid_col = find_col(&usage_cols, &["session_id", "sessionId"]);
+            let credit_col = find_col(&usage_cols, &["credit_json"]);
+            let upd_col = find_col(&usage_cols, &["updated_at"]);
+            let used_col = find_col(&usage_cols, &["used"]);
+            let size_col = find_col(&usage_cols, &["size"]);
+            if let Some(sid_c) = sid_col {
+                let credit_expr = credit_col
+                    .as_ref()
+                    .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
+                    .unwrap_or_else(|| "''".to_string());
+                let upd_expr = upd_col
+                    .as_ref()
+                    .map(|c| format!("COALESCE(CAST({c} AS INTEGER), 0)"))
+                    .unwrap_or_else(|| "0".to_string());
+                let used_expr = used_col
+                    .as_ref()
+                    .map(|c| format!("COALESCE(CAST({c} AS INTEGER), 0)"))
+                    .unwrap_or_else(|| "0".to_string());
+                let size_expr = size_col
+                    .as_ref()
+                    .map(|c| format!("COALESCE(CAST({c} AS INTEGER), 0)"))
+                    .unwrap_or_else(|| "0".to_string());
+                let usage_sql = format!(
+                    "SELECT COALESCE(CAST({sid_c} AS TEXT), ''), {credit_expr}, {upd_expr}, {used_expr}, {size_expr} FROM session_usage"
+                );
+                if let Ok(mut stmt) = con.prepare(&usage_sql) {
+                    if let Ok(rows) = stmt.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, i64>(4)?,
+                        ))
+                    }) {
+                        for (sid, cj, upd, used_v, size_v) in rows.flatten() {
+                            let sid_trim = sid.trim().to_string();
+                            if !sid_trim.is_empty() && (used_col.is_some() || size_col.is_some()) {
+                                let sm = self.session_meta.entry(sid_trim.clone()).or_default();
+                                if used_col.is_some() {
+                                    sm.context_used = used_v.max(0) as u64;
+                                }
+                                if size_col.is_some() {
+                                    sm.context_size = size_v.max(0) as u64;
+                                }
+                            }
+                            if cj.trim().is_empty() {
+                                continue;
+                            }
+                            let Ok(map) = serde_json::from_str::<HashMap<String, f64>>(&cj) else {
+                                continue;
+                            };
+                            for (rid, credits_v) in map {
+                                if !credits_v.is_finite() || credits_v < 0.0 {
+                                    continue;
+                                }
+                                credits.insert(
+                                    rid,
+                                    CreditEntry {
+                                        credits: credits_v,
+                                        updated_ms: upd,
+                                        session_id: sid.clone(),
+                                    },
+                                );
+                            }
                         }
-                        credits.insert(
-                            rid,
-                            CreditEntry {
-                                credits: credits_v,
-                                updated_ms: upd,
-                                session_id: sid.clone(),
-                            },
-                        );
                     }
                 }
             }
         }
         self.credits = credits;
+
+        self.interrupted_sessions.clear();
+        for sm in self.session_meta.values_mut() {
+            sm.interrupted = false;
+        }
+        let intr_cols = table_columns(&con, "session_turn_interruptions");
+        if let Some(sid_c) = find_col(&intr_cols, &["session_id", "sessionId"]) {
+            let intr_sql = format!(
+                "SELECT DISTINCT COALESCE(CAST({sid_c} AS TEXT), '') FROM session_turn_interruptions"
+            );
+            if let Ok(mut stmt) = con.prepare(&intr_sql) {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for sid in rows.flatten() {
+                        let s = sid.trim().to_string();
+                        if !s.is_empty() {
+                            self.interrupted_sessions.insert(s.clone());
+                            self.session_meta.entry(s).or_default().interrupted = true;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub fn summary(&self) -> WorkbuddySummary {
@@ -817,7 +1072,7 @@ impl WorkbuddyTelemetry {
 
         for (rid, ce) in &self.credits {
             let meta = self.requests.get(rid);
-            let model = meta
+            let raw_model = meta
                 .map(|m| m.model.clone())
                 .filter(|m| !m.is_empty())
                 .unwrap_or_else(|| "unknown".to_string());
@@ -826,18 +1081,20 @@ impl WorkbuddyTelemetry {
                 .filter(|t| *t > 0)
                 .unwrap_or(ce.updated_ms);
             let ts = ts_ms as f64 / 1000.0;
-            let cfg = self.model_cfg.get(&model);
-            let display_name = cfg.map(|c| c.display_name.clone()).unwrap_or_else(|| model.clone());
-            let nominal_multiplier = cfg.and_then(|c| c.nominal_multiplier);
-            let prompt_tokens = meta.map(|m| m.prompt_tokens).unwrap_or(0);
-            let cache_hit_tokens = meta.map(|m| m.cache_hit_tokens).unwrap_or(0).min(prompt_tokens);
-            let completion_tokens = meta.map(|m| m.completion_tokens).unwrap_or(0);
-            let steps = meta.map(|m| m.steps).unwrap_or(0);
             let session_id = meta
                 .map(|m| m.session_id.clone())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| ce.session_id.clone());
             let sm = self.session_meta.get(&session_id);
+            let (model, display_name, nominal_multiplier, _) = self.resolve_model_dim(
+                &raw_model,
+                meta.map(|m| m.thought_level.as_str()),
+                sm.map(|s| s.thought_level.as_str()),
+            );
+            let prompt_tokens = meta.map(|m| m.prompt_tokens).unwrap_or(0);
+            let cache_hit_tokens = meta.map(|m| m.cache_hit_tokens).unwrap_or(0).min(prompt_tokens);
+            let completion_tokens = meta.map(|m| m.completion_tokens).unwrap_or(0);
+            let steps = meta.map(|m| m.steps).unwrap_or(0);
             let title = sm.map(|s| s.title.clone()).unwrap_or_default();
             let workspace_name = sm
                 .map(|s| s.workspace_name.clone())
@@ -971,7 +1228,10 @@ impl WorkbuddyTelemetry {
             .keys()
             .filter_map(|model| {
                 let fit = model_fits.get(model)?;
-                let nom = self.model_cfg.get(model).and_then(|c| c.nominal_multiplier);
+                let nom = self
+                    .model_cfg
+                    .get(base_model_id(model))
+                    .and_then(|c| c.nominal_multiplier);
                 Some((
                     model.clone(),
                     fit.composite_per_m,
@@ -986,7 +1246,7 @@ impl WorkbuddyTelemetry {
         let mut models: Vec<WbModelStat> = models_acc
             .into_iter()
             .map(|(model, (credits, requests, prompt, hit, comp, steps))| {
-                let cfg = self.model_cfg.get(&model);
+                let (display_name, vendor, nominal_multiplier) = self.resolve_model_display(&model);
                 let hit_pct = if prompt > 0 {
                     round2(hit as f64 / prompt as f64 * 100.0)
                 } else {
@@ -995,9 +1255,9 @@ impl WorkbuddyTelemetry {
                 let fit = model_fits.get(&model);
                 let mult_entry = mult_map.get(&model);
                 WbModelStat {
-                    display_name: cfg.map(|c| c.display_name.clone()).unwrap_or_else(|| model.clone()),
-                    vendor: cfg.map(|c| c.vendor.clone()).unwrap_or_default(),
-                    nominal_multiplier: cfg.and_then(|c| c.nominal_multiplier),
+                    display_name,
+                    vendor,
+                    nominal_multiplier,
                     model,
                     requests,
                     credits: round2(credits),
@@ -1011,15 +1271,16 @@ impl WorkbuddyTelemetry {
                     steps,
                     api_equiv_usd: 0.0,
                     usd_per_credit: None,
-                    in_per_m: fit.map(|f| round4(f.in_per_m)),
-                    cache_per_m: fit.map(|f| round4(f.cache_per_m)),
-                    out_per_m: fit.map(|f| round4(f.out_per_m)),
+                    in_per_m: fit.filter(|f| f.three_rate_reliable).map(|f| round4(f.in_per_m)),
+                    cache_per_m: fit.filter(|f| f.three_rate_reliable).map(|f| round4(f.cache_per_m)),
+                    out_per_m: fit.filter(|f| f.three_rate_reliable).map(|f| round4(f.out_per_m)),
                     composite_per_m: fit.map(|f| round4(f.composite_per_m)),
                     est_multiplier: mult_entry.map(|(m, _)| round4(*m)),
                     multiplier_dev_pct: mult_entry.and_then(|(_, d)| d.map(round2)),
                     r_squared: fit.map(|f| round4(f.r_squared)),
                     fit_confidence: fit.map(|f| f.confidence.clone()).unwrap_or_default(),
                     fit_samples: fit.map(|f| f.sample_count).unwrap_or(0),
+                    fit_mode: fit.map(|f| f.fit_mode.clone()).unwrap_or_default(),
                 }
             })
             .collect();
@@ -1071,7 +1332,9 @@ impl WorkbuddyTelemetry {
                         let sum_in: f64 = obs_vec.iter().map(|o| o.d_in).sum();
                         let sum_hit: f64 = obs_vec.iter().map(|o| o.d_cr).sum();
                         let sum_out: f64 = obs_vec.iter().map(|o| o.d_out).sum();
-                        if let Some(gf) = model_fits.get(&model).filter(|gf| gf.composite_per_m > 0.0)
+                        if let Some(gf) = model_fits
+                            .get(&model)
+                            .filter(|gf| gf.three_rate_reliable && gf.composite_per_m > 0.0)
                         {
                             let expected = (sum_in * gf.in_per_m
                                 + sum_hit * gf.cache_per_m
@@ -1104,11 +1367,7 @@ impl WorkbuddyTelemetry {
                 if !composite_per_m.is_finite() || composite_per_m <= 0.0 {
                     return None;
                 }
-                let display_name = self
-                    .model_cfg
-                    .get(&model)
-                    .map(|c| c.display_name.clone())
-                    .unwrap_or_else(|| model.clone());
+                let (display_name, _, _) = self.resolve_model_display(&model);
                 Some(WbDailyModelRate {
                     date_ymd,
                     model,
@@ -1236,32 +1495,96 @@ impl WorkbuddyTelemetry {
             .map(|id| (id.clone(), "working".to_string()))
             .collect();
 
-        let (latest_status, latest_model) = if working_sessions > 0 {
-            ("working".to_string(), latest_session.map(|s| s.model.clone()).unwrap_or_default())
+        let (latest_status, raw_latest_model, latest_sid) = if working_sessions > 0 {
+            (
+                "working".to_string(),
+                latest_session.map(|s| s.model.clone()).unwrap_or_default(),
+                latest_session.map(|s| s.id.trim().to_string()).unwrap_or_default(),
+            )
         } else if let Some((rid, req)) = latest_request_entry {
             let db_allows = db_session_status
                 .get(req.session_id.trim())
                 .map(|st| st == "working")
                 .unwrap_or(true);
+            let m = if req.model.is_empty() {
+                latest_session.map(|s| s.model.clone()).unwrap_or_default()
+            } else {
+                req.model.clone()
+            };
+            let sid = if req.session_id.is_empty() {
+                latest_session.map(|s| s.id.trim().to_string()).unwrap_or_default()
+            } else {
+                req.session_id.trim().to_string()
+            };
             if !req.terminal
                 && !self.credits.contains_key(rid)
                 && now_ms - req.last_ts_ms < 25_000
                 && db_allows
             {
-                ("working".to_string(), req.model.clone())
+                ("working".to_string(), m, sid)
             } else {
-                ("completed".to_string(), if req.model.is_empty() { latest_session.map(|s| s.model.clone()).unwrap_or_default() } else { req.model.clone() })
+                ("completed".to_string(), m, sid)
             }
         } else if let Some(s) = latest_session {
-            (s.status.to_lowercase(), s.model.clone())
+            (s.status.to_lowercase(), s.model.clone(), s.id.trim().to_string())
         } else {
-            (String::new(), String::new())
+            (String::new(), String::new(), String::new())
         };
-        let latest_model_name = self
-            .model_cfg
-            .get(&latest_model)
-            .map(|c| c.display_name.clone())
-            .unwrap_or_else(|| latest_model.clone());
+        let (latest_model, latest_model_name, _, _) = if raw_latest_model.is_empty() {
+            (String::new(), String::new(), None, String::new())
+        } else {
+            let tl = self
+                .session_meta
+                .get(&latest_sid)
+                .map(|sm| sm.thought_level.as_str());
+            self.resolve_model_dim(&raw_latest_model, None, tl)
+        };
+
+        let deleted_ids: HashSet<&str> = self
+            .sessions
+            .iter()
+            .filter(|s| s.deleted_at > 0)
+            .map(|s| s.id.trim())
+            .filter(|id| !id.is_empty())
+            .collect();
+        let mut session_meta_map: HashMap<String, WbSessionMetaOut> = HashMap::new();
+        for (sid, sm) in &self.session_meta {
+            let sid_t = sid.trim();
+            if sid_t.is_empty() || deleted_ids.contains(sid_t) {
+                continue;
+            }
+            let context_limit = if sm.context_size > 0 {
+                sm.context_size
+            } else {
+                sm.context_window
+            };
+            session_meta_map.insert(
+                sid_t.to_string(),
+                WbSessionMetaOut {
+                    title: sm.title.clone(),
+                    workspace_name: sm.workspace_name.clone(),
+                    context_used: sm.context_used,
+                    context_limit,
+                    thought_level: sm.thought_level.clone(),
+                    interrupted: sm.interrupted || self.interrupted_sessions.contains(sid_t),
+                    is_automation: sm.is_automation,
+                    status: sm.status.clone(),
+                },
+            );
+        }
+        for s in &live_sessions {
+            let sid_t = s.id.trim();
+            if sid_t.is_empty() {
+                continue;
+            }
+            session_meta_map
+                .entry(sid_t.to_string())
+                .or_insert_with(|| WbSessionMetaOut {
+                    status: s.status.trim().to_ascii_lowercase(),
+                    interrupted: self.interrupted_sessions.contains(sid_t),
+                    ..Default::default()
+                });
+        }
 
         let total_hit_pct = if total_prompt > 0 {
             round2(total_hit as f64 / total_prompt as f64 * 100.0)
@@ -1295,6 +1618,7 @@ impl WorkbuddyTelemetry {
             daily_model_rates,
             tier_presets,
             empirical_base_credits_per_m: empirical_base_credits_per_m.map(round4),
+            session_meta_map,
         }
     }
 
@@ -1317,7 +1641,7 @@ impl WorkbuddyTelemetry {
         let mut out = Vec::with_capacity(self.credits.len());
         for (rid, ce) in &self.credits {
             let meta = self.requests.get(rid);
-            let model = meta
+            let raw_model = meta
                 .map(|m| m.model.clone())
                 .filter(|m| !m.is_empty())
                 .unwrap_or_else(|| "unknown".to_string());
@@ -1326,11 +1650,6 @@ impl WorkbuddyTelemetry {
                 .filter(|t| *t > 0)
                 .unwrap_or(ce.updated_ms);
             let ts = ts_ms as f64 / 1000.0;
-            let cfg = self.model_cfg.get(&model);
-            let display_name = cfg
-                .map(|c| c.display_name.clone())
-                .unwrap_or_else(|| model.clone());
-            let nominal_multiplier = cfg.and_then(|c| c.nominal_multiplier);
             let prompt_tokens = meta.map(|m| m.prompt_tokens).unwrap_or(0);
             let cache_hit_tokens = meta.map(|m| m.cache_hit_tokens).unwrap_or(0).min(prompt_tokens);
             let input_tokens = prompt_tokens.saturating_sub(cache_hit_tokens);
@@ -1341,6 +1660,11 @@ impl WorkbuddyTelemetry {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| ce.session_id.clone());
             let sm = self.session_meta.get(&session_id);
+            let (model, display_name, nominal_multiplier, _) = self.resolve_model_dim(
+                &raw_model,
+                meta.map(|m| m.thought_level.as_str()),
+                sm.map(|s| s.thought_level.as_str()),
+            );
             let session_title = sm.map(|s| s.title.clone()).unwrap_or_default();
             let workspace_name = sm
                 .map(|s| s.workspace_name.clone())
@@ -1378,9 +1702,10 @@ impl WorkbuddyTelemetry {
 pub fn apply_pricing(summary: &mut WorkbuddySummary, pricing: &PricingCache) {
     let mut rates_cache: HashMap<String, Option<(f64, f64, f64)>> = HashMap::new();
     for m in summary.models.iter_mut() {
+        let base = base_model_id(&m.model);
         let rates = *rates_cache
-            .entry(m.model.clone())
-            .or_insert_with(|| lookup_model_rates(pricing, &m.model));
+            .entry(base.to_string())
+            .or_insert_with(|| lookup_model_rates(pricing, base));
         if let Some((in_r, cr_r, out_r)) = rates {
             let miss = m.prompt_tokens.saturating_sub(m.cache_hit_tokens);
             let usd = (miss as f64 * in_r
@@ -1396,9 +1721,10 @@ pub fn apply_pricing(summary: &mut WorkbuddySummary, pricing: &PricingCache) {
         }
     }
     for r in summary.requests.iter_mut() {
+        let base = base_model_id(&r.model);
         let rates = *rates_cache
-            .entry(r.model.clone())
-            .or_insert_with(|| lookup_model_rates(pricing, &r.model));
+            .entry(base.to_string())
+            .or_insert_with(|| lookup_model_rates(pricing, base));
         if let Some((in_r, cr_r, out_r)) = rates {
             let miss = r.prompt_tokens.saturating_sub(r.cache_hit_tokens);
             r.api_equiv_usd = round4(
@@ -1910,6 +2236,166 @@ mod tests {
         assert_eq!(
             s.session_states.get("s-fresh").map(String::as_str),
             Some("working")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_db_treasure_fields_and_splits_thought_level_models() {
+        let root = std::env::temp_dir().join(format!("wb_tel_treasure_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        // sess-high: thought_level = high, custom_title 优先于 title, interrupted = true, automation = true
+        // sess-none: thought_level = none -> 不拆分后缀
+        // sess-collinear: 6 条固定步长共线样本，验证 fit_mode == "composite_only" 且三项单价为 None
+        let mut jsonl = String::new();
+        let mut credit_col = serde_json::Map::new();
+        for i in 0..6_i64 {
+            let rid = format!("r-col-{i}");
+            credit_col.insert(rid.clone(), serde_json::json!(1.0));
+            jsonl.push_str(&format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"sess-collinear","providerData":{{"conversationRequestId":"{}","model":"claude-sonnet-4","thoughtLevel":"high","rawUsage":{{"prompt_tokens":{},"prompt_cache_hit_tokens":{},"completion_tokens":{}}}}}}}"#,
+                now_ms - 60_000 + i * 5_000,
+                rid,
+                20_000 + (i % 3) * 10_000,
+                15_000 + (i % 3) * 5_000,
+                500 + (i % 2) * 200
+            ));
+            jsonl.push('\n');
+        }
+        jsonl.push_str(&format!(
+            r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"sess-none","providerData":{{"conversationRequestId":"r-none","model":"claude-sonnet-4","rawUsage":{{"prompt_tokens":1000,"prompt_cache_hit_tokens":800,"completion_tokens":100}}}}}}"#,
+            now_ms - 5_000
+        ));
+        jsonl.push('\n');
+        write_file(&root.join("projects").join("ws").join("treasure.jsonl"), &jsonl);
+
+        write_file(
+            &root.join("storage").join("u").join("scoped").join("c").join("wb-product-config.json"),
+            r#"{"product-config-snapshot":{"data":{"models":[{"id":"claude-sonnet-4","name":"Claude Sonnet 4","vendor":"ant","credits":"x1.00"}]}}}"#,
+        );
+
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY,
+                    status TEXT,
+                    last_activity_at INTEGER,
+                    updated_at INTEGER,
+                    deleted_at INTEGER,
+                    model TEXT,
+                    title TEXT,
+                    custom_title TEXT,
+                    cwd TEXT,
+                    context_window INTEGER,
+                    thought_level TEXT,
+                    is_background_automation INTEGER
+                 );
+                 CREATE TABLE session_usage (
+                    session_id TEXT PRIMARY KEY,
+                    updated_at INTEGER,
+                    credit_json TEXT,
+                    used INTEGER,
+                    size INTEGER
+                 );
+                 CREATE TABLE session_turn_interruptions (
+                    id INTEGER PRIMARY KEY,
+                    session_id TEXT
+                 );",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('sess-collinear','completed',?1,?1,0,'claude-sonnet-4','旧标题','自定义置顶标题','D:\\\\AI\\\\plugin\\\\my_proj',200000,'high',1)",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('sess-none','completed',?1,?1,0,'claude-sonnet-4','默认思考会话','','D:\\\\AI\\\\plugin\\\\other_proj',128000,'none',0)",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('sess-collinear',?1,?2,45000,200000)",
+                rusqlite::params![now_ms, serde_json::Value::Object(credit_col).to_string()],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('sess-none',?1,?2,12000,0)",
+                rusqlite::params![now_ms, r#"{"r-none":0.5}"#],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_turn_interruptions (session_id) VALUES ('sess-collinear')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let mut s = tel.summary();
+
+        let pricing = crate::pricing::PricingCache {
+            prices: vec![crate::pricing::ModelPriceEntry {
+                model_key: "claude-sonnet-4".to_string(),
+                display_name: "Claude Sonnet 4".to_string(),
+                pool: "ag_cg".to_string(),
+                input_per_m: 3.0,
+                cache_read_per_m: 0.3,
+                output_per_m: 15.0,
+                max_input_tokens: None,
+            }],
+            ..Default::default()
+        };
+        apply_pricing(&mut s, &pricing);
+
+        // thought_level 拆分：claude-sonnet-4::high 与 claude-sonnet-4 各自独立统计，且均能匹配公开单价与标称倍率
+        let m_high = s.models.iter().find(|m| m.model == "claude-sonnet-4::high").unwrap();
+        assert_eq!(m_high.display_name, "Claude Sonnet 4 (high)");
+        assert_eq!(m_high.nominal_multiplier, Some(1.0));
+        assert_eq!(m_high.requests, 6);
+        assert!(m_high.api_equiv_usd > 0.0);
+        assert_eq!(m_high.fit_mode, "composite_only");
+        assert!(m_high.in_per_m.is_none());
+        assert!(m_high.cache_per_m.is_none());
+        assert!(m_high.out_per_m.is_none());
+        assert!(m_high.composite_per_m.is_some());
+
+        let m_none = s.models.iter().find(|m| m.model == "claude-sonnet-4").unwrap();
+        assert_eq!(m_none.display_name, "Claude Sonnet 4");
+        assert_eq!(m_none.nominal_multiplier, Some(1.0));
+        assert_eq!(m_none.requests, 1);
+        assert!(m_none.api_equiv_usd > 0.0);
+
+        // session_meta_map 校验：custom_title 优先、used/size、context_window 回退、thought_level、interrupted、is_automation
+        let sm_col = s.session_meta_map.get("sess-collinear").unwrap();
+        assert_eq!(sm_col.title, "自定义置顶标题");
+        assert_eq!(sm_col.workspace_name, "my_proj");
+        assert_eq!(sm_col.context_used, 45_000);
+        assert_eq!(sm_col.context_limit, 200_000);
+        assert_eq!(sm_col.thought_level, "high");
+        assert!(sm_col.interrupted);
+        assert!(sm_col.is_automation);
+        assert_eq!(sm_col.status, "completed");
+
+        let sm_none = s.session_meta_map.get("sess-none").unwrap();
+        assert_eq!(sm_none.title, "默认思考会话");
+        assert_eq!(sm_none.workspace_name, "other_proj");
+        assert_eq!(sm_none.context_used, 12_000);
+        assert_eq!(sm_none.context_limit, 128_000); // size=0 时回退至 sessions.context_window
+        assert_eq!(sm_none.thought_level, "");
+        assert!(!sm_none.interrupted);
+        assert!(!sm_none.is_automation);
+
+        // turns.db 中写入的 model_id 也已按 thought_level 拆分
+        let db_turns = turn_log::query_unified_turns(&root.join("_data"), None, Some("workbuddy"));
+        assert_eq!(db_turns.len(), 7);
+        assert_eq!(
+            db_turns.iter().filter(|t| t.model_id == "claude-sonnet-4::high").count(),
+            6
         );
 
         let _ = fs::remove_dir_all(&root);

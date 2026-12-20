@@ -2123,11 +2123,15 @@ async fn calibrate_gemini_on_cdp(
     }
 
     let fp_hit = best_match.is_some();
+    let mut cur_raw_pct = cur_pct;
+    let mut wk_raw_pct = wk_pct;
     let mut cur_exh = cur_pct >= 100.0;
     let mut wk_exh = wk_pct >= 100.0;
     if let Some((_, rid, fp, verify)) = best_match {
         cur_pct = verify.current_pct;
+        cur_raw_pct = verify.current_raw_pct;
         wk_pct = verify.weekly_pct;
+        wk_raw_pct = verify.weekly_raw_pct;
         cur_exh = verify.current_exhausted;
         wk_exh = verify.weekly_exhausted;
         if !verify.current_reset.is_empty() {
@@ -2174,11 +2178,13 @@ async fn calibrate_gemini_on_cdp(
     ));
     Ok(GeminiExtract {
         current_pct: cur_pct,
+        current_raw_pct: cur_raw_pct,
         current_exhausted: cur_exh,
         current_reset: cur_rst,
         current_reset_ts: cur_ts,
         current_remaining: cur_rem,
         weekly_pct: wk_pct,
+        weekly_raw_pct: wk_raw_pct,
         weekly_exhausted: wk_exh,
         weekly_reset: wk_rst,
         weekly_reset_ts: wk_ts,
