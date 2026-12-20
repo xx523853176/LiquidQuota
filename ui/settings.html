@@ -1716,7 +1716,7 @@
           </div>
 
           <div class="dbg-src-card">
-            <div class="dbg-src-head"><span class="src-dot" style="background:var(--c-aggem)"></span>AG-Gem</div>
+            <div class="dbg-src-head"><span class="src-dot" style="background:var(--c-aggem)"></span>AGY·Gem</div>
             <div class="dbg-slider-row">
               <span>5h</span>
               <input type="range" id="dbg_ag_gem_cur" min="0" max="100" step="0.5" value="32" />
@@ -1735,7 +1735,7 @@
           </div>
 
           <div class="dbg-src-card">
-            <div class="dbg-src-head"><span class="src-dot" style="background:var(--c-agcg)"></span>AG-CG</div>
+            <div class="dbg-src-head"><span class="src-dot" style="background:var(--c-agcg)"></span>AGY·C&G</div>
             <div class="dbg-slider-row">
               <span>5h</span>
               <input type="range" id="dbg_ag_cg_cur" min="0" max="100" step="0.5" value="14" />
@@ -2843,8 +2843,8 @@ function buildMockSnapshot(opts = {}) {
 
   const sources = [
     makeSrc("gem", "Gemini", "Gem", "--c-gem", v.gem_cur, v.gem_wk, v.gem_rst, true),
-    makeSrc("ag_gem", "Antigravity · Gemini", "AG·G", "--c-aggem", v.ag_gem_cur, v.ag_gem_wk, v.ag_gem_rst, true),
-    makeSrc("ag_cg", "Antigravity · Claude & GPT", "AG·C", "--c-agcg", v.ag_cg_cur, v.ag_cg_wk, v.ag_cg_rst, true),
+    makeSrc("ag_gem", "Antigravity · Gemini", "AGY·Gem", "--c-aggem", v.ag_gem_cur, v.ag_gem_wk, v.ag_gem_rst, true),
+    makeSrc("ag_cg", "Antigravity · Claude & GPT", "AGY·C&G", "--c-agcg", v.ag_cg_cur, v.ag_cg_wk, v.ag_cg_rst, true),
     makeSrc("studio", "AI Studio", "API", "--c-studio", v.studio_cur, null, 0, false, true),
   ];
 

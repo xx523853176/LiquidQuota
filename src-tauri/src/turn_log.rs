@@ -484,6 +484,7 @@ pub fn append_unified_turn(data_dir: &Path, turn: &UnifiedTurn) {
 /// 兼容保留的旧接口：全面切入 `turns.db` 后永不截断、不删除任何历史记录与旧文件。
 pub fn prune_old(_data_dir: &Path) {}
 
+#[allow(dead_code)]
 pub fn load_ag_turns(data_dir: &Path, since_ts: Option<f64>) -> Vec<AgTurnRecord> {
     let db_path = turns_db_path(data_dir);
     if !db_path.is_file() && !has_legacy_dir(data_dir) {
