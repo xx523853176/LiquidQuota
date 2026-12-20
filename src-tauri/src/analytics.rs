@@ -1,15 +1,14 @@
 //! 纯数学拟合与统计工具函数：稳健回归 (Huber IRLS)、中位数、加权等效与统一综合公式。
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 pub const MIN_WEIGHT_SOLVE_SAMPLES: usize = 15;
+pub const MIN_THREE_RATE_FIT_SAMPLES: usize = 6;
 
-/// 统一综合倍率/费率公式权重（预留给阶段 2/3 跨源模型拟合）
-#[allow(dead_code)]
+/// 统一综合倍率/费率公式权重（95% 缓存命中 + 5% 未命中，99% 输入 + 1% 输出）
 pub const COMPOSITE_IN_WEIGHT: f64 = 0.99 * 0.05;
-#[allow(dead_code)]
 pub const COMPOSITE_CACHE_WEIGHT: f64 = 0.99 * 0.95;
-#[allow(dead_code)]
 pub const COMPOSITE_OUT_WEIGHT: f64 = 0.01;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -21,7 +20,17 @@ pub struct RawCalibObs {
     pub d_pct: f64,
 }
 
-#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ThreeRateFit {
+    pub in_per_m: f64,
+    pub cache_per_m: f64,
+    pub out_per_m: f64,
+    pub composite_per_m: f64,
+    pub r_squared: f64,
+    pub sample_count: u32,
+    pub confidence: String,
+}
+
 pub fn compute_composite_per_m(in_rate: f64, cache_rate: f64, out_rate: f64) -> f64 {
     in_rate * COMPOSITE_IN_WEIGHT
         + cache_rate * COMPOSITE_CACHE_WEIGHT
@@ -166,6 +175,290 @@ pub fn solve_three_weights(obs: &[RawCalibObs]) -> Option<(f64, f64, f64)> {
     Some((1.0, cr_w, out_w))
 }
 
+fn solve_weighted_normal_eq_ridge(
+    samples: &[([f64; 3], f64)],
+    row_weights: &[f64],
+) -> Option<[f64; 3]> {
+    let mut a = [[0.0_f64; 3]; 3];
+    let mut b = [0.0_f64; 3];
+    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
+        if !rw.is_finite() || rw <= 0.0 {
+            continue;
+        }
+        for i in 0..3 {
+            b[i] += rw * x[i] * y;
+            for j in 0..3 {
+                a[i][j] += rw * x[i] * x[j];
+            }
+        }
+    }
+    let trace_avg = ((a[0][0] + a[1][1] + a[2][2]) / 3.0).max(1e-9);
+    for i in 0..3 {
+        a[i][i] += (1e-6 * a[i][i]).max(1e-9 * trace_avg).max(1e-9);
+    }
+
+    let mut m = [
+        [a[0][0], a[0][1], a[0][2], b[0]],
+        [a[1][0], a[1][1], a[1][2], b[1]],
+        [a[2][0], a[2][1], a[2][2], b[2]],
+    ];
+    for col in 0..3 {
+        let mut piv_row = col;
+        let mut piv_val = m[col][col].abs();
+        for r in (col + 1)..3 {
+            if m[r][col].abs() > piv_val {
+                piv_val = m[r][col].abs();
+                piv_row = r;
+            }
+        }
+        if piv_val < 1e-12 || !piv_val.is_finite() {
+            return None;
+        }
+        if piv_row != col {
+            m.swap(col, piv_row);
+        }
+        let diag = m[col][col];
+        for r in (col + 1)..3 {
+            let factor = m[r][col] / diag;
+            for c in col..4 {
+                m[r][c] -= factor * m[col][c];
+            }
+        }
+    }
+    let mut w = [0.0_f64; 3];
+    for i in (0..3).rev() {
+        let mut s = m[i][3];
+        for j in (i + 1)..3 {
+            s -= m[i][j] * w[j];
+        }
+        if m[i][i].abs() < 1e-12 {
+            return None;
+        }
+        w[i] = s / m[i][i];
+    }
+    if w.iter().all(|v| v.is_finite()) {
+        Some(w)
+    } else {
+        None
+    }
+}
+
+/// Huber IRLS 直接拟合三项单价（每 1M token 的消耗：未命中 / 缓存命中 / 输出）与加权 R²。
+pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
+    let samples: Vec<([f64; 3], f64)> = obs
+        .iter()
+        .filter(|o| {
+            o.d_pct.is_finite()
+                && o.d_pct > 0.0
+                && (o.d_in > 0.0 || o.d_cr > 0.0 || o.d_out > 0.0)
+        })
+        .map(|o| {
+            (
+                [
+                    (o.d_in / 1_000_000.0).max(0.0),
+                    (o.d_cr / 1_000_000.0).max(0.0),
+                    (o.d_out / 1_000_000.0).max(0.0),
+                ],
+                o.d_pct,
+            )
+        })
+        .collect();
+    if samples.len() < MIN_THREE_RATE_FIT_SAMPLES {
+        return None;
+    }
+
+    let mut y_vals: Vec<f64> = samples.iter().map(|(_, y)| *y).collect();
+    let y_scale = median_f64(&mut y_vals).unwrap_or(1.0).max(1e-3);
+
+    let mut row_weights = vec![1.0_f64; samples.len()];
+    let mut w = solve_weighted_normal_eq_ridge(&samples, &row_weights)?;
+
+    for _ in 0..3 {
+        let residuals: Vec<f64> = samples
+            .iter()
+            .map(|(x, y)| (w[0] * x[0] + w[1] * x[1] + w[2] * x[2]) - y)
+            .collect();
+        let mut r_copy = residuals.clone();
+        let med_r = median_f64(&mut r_copy).unwrap_or(0.0);
+        let mut abs_dev: Vec<f64> = residuals.iter().map(|r| (r - med_r).abs()).collect();
+        let mad = median_f64(&mut abs_dev).unwrap_or(0.0);
+        let sigma = (1.4826 * mad).max(1e-6);
+        let delta = (1.345 * sigma).max(0.02 * y_scale);
+
+        for (rw, &r) in row_weights.iter_mut().zip(residuals.iter()) {
+            let ar = r.abs();
+            *rw = if ar <= delta { 1.0 } else { delta / ar };
+        }
+        match solve_weighted_normal_eq_ridge(&samples, &row_weights) {
+            Some(w_next) => w = w_next,
+            None => break,
+        }
+    }
+
+    let in_per_m = w[0].max(0.0);
+    let cache_per_m = w[1].max(0.0);
+    let out_per_m = w[2].max(0.0);
+    let composite_per_m = compute_composite_per_m(in_per_m, cache_per_m, out_per_m);
+
+    // 按最终收敛系数再刷新一次 Huber 权重，使加权 R² 与终态残差一致
+    let final_residuals: Vec<f64> = samples
+        .iter()
+        .map(|(x, y)| (in_per_m * x[0] + cache_per_m * x[1] + out_per_m * x[2]) - y)
+        .collect();
+    let mut fr_copy = final_residuals.clone();
+    let f_med_r = median_f64(&mut fr_copy).unwrap_or(0.0);
+    let mut f_abs_dev: Vec<f64> = final_residuals.iter().map(|r| (r - f_med_r).abs()).collect();
+    let f_mad = median_f64(&mut f_abs_dev).unwrap_or(0.0);
+    let f_sigma = (1.4826 * f_mad).max(1e-6);
+    let f_delta = (1.345 * f_sigma).max(0.02 * y_scale);
+    for (rw, &r) in row_weights.iter_mut().zip(final_residuals.iter()) {
+        let ar = r.abs();
+        *rw = if ar <= f_delta { 1.0 } else { f_delta / ar };
+    }
+
+    let w_sum: f64 = row_weights
+        .iter()
+        .copied()
+        .filter(|rw| rw.is_finite() && *rw > 0.0)
+        .sum();
+    if w_sum <= 0.0 {
+        return None;
+    }
+    let y_mean: f64 = samples
+        .iter()
+        .zip(row_weights.iter())
+        .filter(|(_, rw)| rw.is_finite() && **rw > 0.0)
+        .map(|((_, y), rw)| rw * y)
+        .sum::<f64>()
+        / w_sum;
+
+    let mut ss_tot = 0.0_f64;
+    let mut ss_res = 0.0_f64;
+    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
+        if !rw.is_finite() || rw <= 0.0 {
+            continue;
+        }
+        let y_hat = in_per_m * x[0] + cache_per_m * x[1] + out_per_m * x[2];
+        ss_tot += rw * (y - y_mean).powi(2);
+        ss_res += rw * (y - y_hat).powi(2);
+    }
+    let r_squared = if ss_tot > 1e-12 {
+        (1.0 - ss_res / ss_tot).clamp(0.0, 1.0)
+    } else if ss_res <= 1e-9 {
+        1.0
+    } else {
+        0.0
+    };
+
+    let sample_count = samples.len() as u32;
+    let confidence = if r_squared >= 0.85 && sample_count >= 15 {
+        "high".to_string()
+    } else if r_squared >= 0.60 && sample_count >= 6 {
+        "medium".to_string()
+    } else {
+        "low".to_string()
+    };
+
+    Some(ThreeRateFit {
+        in_per_m,
+        cache_per_m,
+        out_per_m,
+        composite_per_m,
+        r_squared,
+        sample_count,
+        confidence,
+    })
+}
+
+/// 估计同一未重置区间内 7d/5h 容量倍率 K = Δpct_5h / Δpct_7d ≈ Cap_7d / Cap_5h。
+pub fn estimate_weekly_ratio_k(pairs: &[(f64, f64)]) -> Option<(f64, u32)> {
+    let mut valid: Vec<(f64, f64, f64)> = pairs
+        .iter()
+        .filter_map(|&(d5, d7)| {
+            if !d5.is_finite() || !d7.is_finite() || d5 <= 0.0 || d7 <= 0.0 {
+                return None;
+            }
+            let ratio = d5 / d7;
+            if (1.0..=50.0).contains(&ratio) {
+                Some((d5, d7, ratio))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+    let valid_count = valid.len() as u32;
+    valid.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+    let slice = if valid.len() >= 4 {
+        let trim = ((valid.len() as f64) * 0.15).floor().max(1.0) as usize;
+        if trim * 2 < valid.len() {
+            &valid[trim..(valid.len() - trim)]
+        } else {
+            &valid[..]
+        }
+    } else {
+        &valid[..]
+    };
+    let sum_d5: f64 = slice.iter().map(|(d5, _, _)| *d5).sum();
+    let sum_d7: f64 = slice.iter().map(|(_, d7, _)| *d7).sum();
+    if sum_d7 <= 0.0 {
+        return None;
+    }
+    let k = (sum_d5 / sum_d7).clamp(1.0, 50.0);
+    Some((k, valid_count))
+}
+
+/// 基于综合每 1M 积分消耗与标称倍率，用中位数锚定 WB 全池等效 1.0x 基准，并计算各模型实测倍率与偏离度。
+pub fn compute_wb_empirical_multipliers(
+    items: &[(String, f64, Option<f64>)],
+) -> (Option<f64>, HashMap<String, (f64, Option<f64>)>) {
+    let valid: Vec<(&str, f64, Option<f64>)> = items
+        .iter()
+        .filter(|(_, comp, _)| comp.is_finite() && *comp > 0.0)
+        .map(|(id, comp, nom)| (id.as_str(), *comp, *nom))
+        .collect();
+    if valid.is_empty() {
+        return (None, HashMap::new());
+    }
+
+    let mut ks: Vec<f64> = valid
+        .iter()
+        .filter_map(|(_, comp, nom)| {
+            nom.filter(|n| n.is_finite() && *n > 0.0)
+                .map(|n| comp / n)
+        })
+        .collect();
+
+    let mut out = HashMap::with_capacity(valid.len());
+    if ks.len() >= 2 {
+        let Some(k_base) = median_f64(&mut ks).filter(|k| k.is_finite() && *k > 0.0) else {
+            return (None, HashMap::new());
+        };
+        for (id, comp, nom_opt) in valid {
+            let est_mult = comp / k_base;
+            let dev_pct = nom_opt
+                .filter(|n| n.is_finite() && *n > 0.0)
+                .map(|nom| (est_mult / nom - 1.0) * 100.0);
+            out.insert(id.to_string(), (est_mult, dev_pct));
+        }
+        (Some(k_base), out)
+    } else {
+        let min_comp = valid
+            .iter()
+            .map(|(_, comp, _)| *comp)
+            .fold(f64::INFINITY, f64::min);
+        if !min_comp.is_finite() || min_comp <= 0.0 {
+            return (None, HashMap::new());
+        }
+        for (id, comp, _) in valid {
+            out.insert(id.to_string(), (comp / min_comp, None));
+        }
+        (Some(min_comp), out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +508,109 @@ mod tests {
         assert!((in_w - 1.0).abs() < 1e-9);
         assert!((cr_w - 0.1).abs() < 0.05, "cr_w={}", cr_w);
         assert!((out_w - 4.0).abs() < 0.25, "out_w={}", out_w);
+    }
+
+    #[test]
+    fn test_fit_three_rates_direct_and_singular_ridge() {
+        // 1) 10 条带混合输入/缓存/输出的样本 + 1 条异常点 -> 验证三项单价、95%/1% 综合消耗、R²、confidence
+        let mut obs = Vec::new();
+        for i in 0..16 {
+            let d_in = (40_000 + (i % 4) * 30_000) as f64;
+            let d_cr = (400_000 + ((i * 3) % 5) * 150_000) as f64;
+            let d_out = (10_000 + ((i * 2) % 3) * 12_000) as f64;
+            let d_pct = (d_in * 2.0 + d_cr * 0.2 + d_out * 10.0) / 1_000_000.0;
+            obs.push(RawCalibObs {
+                d_in,
+                d_cr,
+                d_out,
+                d_pct,
+            });
+        }
+        // 1 条离群污染（真实值约 0.22，注入 ~7x 离群值 1.50）
+        obs.push(RawCalibObs {
+            d_in: 50_000.0,
+            d_cr: 100_000.0,
+            d_out: 10_000.0,
+            d_pct: 1.5,
+        });
+        let fit = fit_three_rates(&obs).expect("fit_three_rates should solve");
+        assert!((fit.in_per_m - 2.0).abs() < 0.15, "in_per_m={}", fit.in_per_m);
+        assert!(
+            (fit.cache_per_m - 0.2).abs() < 0.03,
+            "cache_per_m={}",
+            fit.cache_per_m
+        );
+        assert!(
+            (fit.out_per_m - 10.0).abs() < 0.6,
+            "out_per_m={}",
+            fit.out_per_m
+        );
+        let expected_comp = compute_composite_per_m(fit.in_per_m, fit.cache_per_m, fit.out_per_m);
+        assert!((fit.composite_per_m - expected_comp).abs() < 1e-9);
+        assert!(fit.r_squared >= 0.85, "r2={}", fit.r_squared);
+        assert_eq!(fit.sample_count, 17);
+        assert_eq!(fit.confidence, "high");
+
+        // 2) 全零缓存列（奇异矩阵）+ 6 条样本 -> 岭正则 1e-9 稳健收敛且结果为 medium/low
+        let obs_zero_cr: Vec<RawCalibObs> = (0..6)
+            .map(|i| {
+                let d_in = (100_000 + i * 50_000) as f64;
+                let d_out = (20_000 + (i % 3) * 10_000) as f64;
+                let d_pct = (d_in * 3.0 + d_out * 15.0) / 1_000_000.0;
+                RawCalibObs {
+                    d_in,
+                    d_cr: 0.0,
+                    d_out,
+                    d_pct,
+                }
+            })
+            .collect();
+        let fit_zero = fit_three_rates(&obs_zero_cr).expect("singular ridge should converge");
+        assert!((fit_zero.in_per_m - 3.0).abs() < 0.1, "in={}", fit_zero.in_per_m);
+        assert!(fit_zero.cache_per_m >= 0.0 && fit_zero.cache_per_m < 1e-3);
+        assert!((fit_zero.out_per_m - 15.0).abs() < 0.5, "out={}", fit_zero.out_per_m);
+        assert_eq!(fit_zero.confidence, "medium");
+    }
+
+    #[test]
+    fn test_weekly_ratio_k_and_wb_empirical_multipliers() {
+        let pairs = vec![
+            (5.0, 0.5),
+            (10.0, 1.0),
+            (8.0, 0.8),
+            (6.0, 0.6),
+            (12.0, 1.2),
+            (30.0, 0.7), // 离群 ~42.8x，修剪后应剔除
+        ];
+        let (k, cnt) = estimate_weekly_ratio_k(&pairs).expect("ratio k");
+        assert_eq!(cnt, 6);
+        assert!((k - 10.0).abs() < 0.1, "k={k}");
+
+        // 无 1.0x 模型（只有 x0.11 / x0.50 / x2.00），其中 x0.50 实测偏高 +30%
+        let items = vec![
+            ("flash".to_string(), 0.22, Some(0.11)), // k_i = 2.0
+            ("mid".to_string(), 1.30, Some(0.50)),   // k_i = 2.6 (+30%)
+            ("pro".to_string(), 4.00, Some(2.00)),   // k_i = 2.0
+        ];
+        let (base_opt, mults) = compute_wb_empirical_multipliers(&items);
+        let base = base_opt.expect("median base");
+        assert!((base - 2.0).abs() < 1e-9, "base={base}");
+        assert!((mults["flash"].0 - 0.11).abs() < 1e-9);
+        assert!(mults["flash"].1.unwrap().abs() < 1e-9);
+        assert!((mults["mid"].0 - 0.65).abs() < 1e-9);
+        assert!((mults["mid"].1.unwrap() - 30.0).abs() < 1e-6);
+        assert!((mults["pro"].0 - 2.00).abs() < 1e-9);
+        assert!(mults["pro"].1.unwrap().abs() < 1e-9);
+
+        // 退化情形：仅 1 个带标称倍率模型 -> 最小 composite 作 1.0x，dev_pct = None
+        let single = vec![
+            ("a".to_string(), 0.5, Some(0.5)),
+            ("b".to_string(), 1.5, None),
+        ];
+        let (base_deg, mults_deg) = compute_wb_empirical_multipliers(&single);
+        assert!((base_deg.unwrap() - 0.5).abs() < 1e-9);
+        assert!((mults_deg["a"].0 - 1.0).abs() < 1e-9);
+        assert!(mults_deg["a"].1.is_none());
+        assert!((mults_deg["b"].0 - 3.0).abs() < 1e-9);
     }
 }

@@ -1,4 +1,7 @@
-use crate::analytics::{median_f64, solve_three_weights, weighted_equiv_tokens, RawCalibObs};
+use crate::analytics::{
+    estimate_weekly_ratio_k, fit_three_rates, median_f64, solve_three_weights,
+    weighted_equiv_tokens, RawCalibObs,
+};
 use crate::config::atomic_write_json;
 use crate::pricing::{
     classify_model_pool, estimate_event_usd_with_pricing, infer_context_limit, load_pricing,
@@ -119,6 +122,7 @@ pub struct TelemetryCalib {
     pub pool_anchors: HashMap<String, PoolObsAnchor>,
     pub recent_samples: HashMap<String, Vec<PoolCapSample>>,
     pub pool_plans: HashMap<String, PoolPlanEpoch>,
+    pub ratio_5h_7d_samples: HashMap<String, Vec<(f64, f64, f64)>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -354,6 +358,17 @@ pub struct InsightModelRow {
     pub cache_weight: Option<f64>,
     pub out_weight: Option<f64>,
     pub weight_sample_count: u32,
+    pub in_per_m: Option<f64>,
+    pub cache_per_m: Option<f64>,
+    pub out_per_m: Option<f64>,
+    pub composite_per_m: Option<f64>,
+    pub r_squared: Option<f64>,
+    pub fit_confidence: String,
+    pub fit_samples: u32,
+    pub cap_5h_tokens: Option<f64>,
+    pub cap_5h_usd: Option<f64>,
+    pub cap_7d_tokens: Option<f64>,
+    pub cap_7d_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -379,6 +394,7 @@ pub struct PoolCapacitySummary {
     pub plan_epoch: u32,
     pub plan_since_ts: Option<f64>,
     pub plan_history: Vec<PlanChangePoint>,
+    pub ratio_5h_7d_k: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1834,6 +1850,7 @@ impl LocalTelemetry {
                     self.calib.pool_anchors.remove(&key);
                     self.calib.recent_samples.remove(&key);
                 }
+                self.calib.ratio_5h_7d_samples.remove(base_pool);
             }
         }
         let active_plan = self
@@ -1966,13 +1983,14 @@ impl LocalTelemetry {
             return false;
         };
 
-        if total_weighted <= 0.0 || dom_sums.w / total_weighted < MIN_PURE_DOMINANT_RATIO {
+        if total_weighted <= 0.0 {
             if delta_pct >= 1.0 {
                 advance_anchor(&mut self.calib);
                 save_calib(&self.calib);
             }
             return false;
         }
+        let is_pure_dominant = dom_sums.w / total_weighted >= MIN_PURE_DOMINANT_RATIO;
 
         let est_usd = (sum_usd / delta_pct) * 100.0;
         let est_tok = (total_weighted / delta_pct) * 100.0;
@@ -2040,29 +2058,71 @@ impl LocalTelemetry {
 
         advance_anchor(&mut self.calib);
 
-        let target_map = if is_weekly {
-            &mut self.calib.weekly_models
-        } else {
-            &mut self.calib.models
-        };
-        let entry = target_map.entry(dominant_model).or_default();
-        entry.sum_weighted += total_weighted;
-        entry.sum_usd += sum_usd;
-        entry.sum_pct += delta_pct;
-        if sum_usd > 0.0 {
-            entry.sum_pct_usd += delta_pct;
+        if is_pure_dominant {
+            let target_map = if is_weekly {
+                &mut self.calib.weekly_models
+            } else {
+                &mut self.calib.models
+            };
+            let entry = target_map.entry(dominant_model).or_default();
+            entry.sum_weighted += total_weighted;
+            entry.sum_usd += sum_usd;
+            entry.sum_pct += delta_pct;
+            if sum_usd > 0.0 {
+                entry.sum_pct_usd += delta_pct;
+            }
+            entry.samples = entry.samples.saturating_add(1);
+            if !is_weekly {
+                entry.raw_obs.push(RawCalibObs {
+                    d_in: sum_in,
+                    d_cr: sum_cr,
+                    d_out: sum_out,
+                    d_pct: delta_pct,
+                });
+                if entry.raw_obs.len() > MAX_RAW_OBS_PER_MODEL {
+                    let excess = entry.raw_obs.len() - MAX_RAW_OBS_PER_MODEL;
+                    entry.raw_obs.drain(0..excess);
+                }
+            }
         }
-        entry.samples = entry.samples.saturating_add(1);
-        if !is_weekly {
-            entry.raw_obs.push(RawCalibObs {
-                d_in: sum_in,
-                d_cr: sum_cr,
-                d_out: sum_out,
-                d_pct: delta_pct,
-            });
-            if entry.raw_obs.len() > MAX_RAW_OBS_PER_MODEL {
-                let excess = entry.raw_obs.len() - MAX_RAW_OBS_PER_MODEL;
-                entry.raw_obs.drain(0..excess);
+
+        if is_weekly {
+            let anchor_5h_ok = self
+                .calib
+                .pool_anchors
+                .get(event_pool)
+                .map_or(false, |a| !a.cold_anchor);
+            if anchor_5h_ok {
+                let d_5h: f64 = self
+                    .calib
+                    .recent_samples
+                    .get(event_pool)
+                    .map(|rs| {
+                        rs.iter()
+                            .filter(|s| {
+                                s.ts > prev.ts
+                                    && s.ts <= now_ts + 1e-6
+                                    && s.delta_pct > 0.0
+                                    && (active_plan.is_empty()
+                                        || s.plan.is_empty()
+                                        || s.plan.eq_ignore_ascii_case(&active_plan))
+                            })
+                            .map(|s| s.delta_pct)
+                            .sum()
+                    })
+                    .unwrap_or(0.0);
+                if d_5h > 0.0 && delta_pct > 0.0 && (1.0..=50.0).contains(&(d_5h / delta_pct)) {
+                    let rlist = self
+                        .calib
+                        .ratio_5h_7d_samples
+                        .entry(base_pool.to_string())
+                        .or_default();
+                    rlist.push((d_5h, delta_pct, now_ts));
+                    if rlist.len() > 60 {
+                        let excess = rlist.len() - 60;
+                        rlist.drain(0..excess);
+                    }
+                }
             }
         }
 
@@ -3517,6 +3577,11 @@ impl LocalTelemetry {
     fn build_pool_caps_map(&self, is_weekly: bool) -> HashMap<String, PoolCapacitySummary> {
         let now = now_unix_secs();
         let cutoff_14d = now - FOURTEEN_DAYS_SECS;
+        let caps_5h_map = if is_weekly {
+            Some(self.build_pool_caps_map(false))
+        } else {
+            None
+        };
         let calib_map = if is_weekly {
             &self.calib.weekly_models
         } else {
@@ -3592,6 +3657,7 @@ impl LocalTelemetry {
             let mut est_capacity_tokens: Option<f64> = None;
             let mut est_capacity_usd: Option<f64> = None;
             let mut baseline_model: Option<String> = None;
+            let mut n_7d_samples: u32 = if pool_ready { total_samples } else { 0 };
 
             if pool_ready {
                 let mut active_samples: Vec<&PoolCapSample> = recent_all
@@ -3624,6 +3690,7 @@ impl LocalTelemetry {
 
                 let active_sum_pct: f64 = active_samples.iter().map(|s| s.delta_pct).sum();
                 if active_samples.len() >= 3 && active_sum_pct >= 2.0 {
+                    n_7d_samples = active_samples.len() as u32;
                     let use_usd_rank = active_samples.iter().all(|s| s.delta_usd > 0.0);
                     let trimmed_refs: Vec<&PoolCapSample> = if active_samples.len() >= 4 {
                         let mut scored: Vec<(f64, &PoolCapSample)> = active_samples
@@ -3884,6 +3951,53 @@ impl LocalTelemetry {
                 }
             }
 
+            let ratio_5h_7d_k = if is_weekly {
+                self.calib.ratio_5h_7d_samples.get(pool).and_then(|vec| {
+                    let pairs: Vec<(f64, f64)> = vec
+                        .iter()
+                        .filter(|(_, _, ts)| {
+                            plan_state.epoch < 2
+                                || plan_state.since_ts <= 0.0
+                                || *ts >= plan_state.since_ts - 1.0
+                        })
+                        .map(|&(d5, d7, _)| (d5, d7))
+                        .collect();
+                    estimate_weekly_ratio_k(&pairs).map(|(k, _)| k)
+                })
+            } else {
+                None
+            };
+
+            if is_weekly && n_7d_samples < 15 {
+                if let (Some(k), Some(cap_5h)) = (
+                    ratio_5h_7d_k,
+                    caps_5h_map.as_ref().and_then(|m| m.get(pool)),
+                ) {
+                    let w_self = (n_7d_samples as f64) / (n_7d_samples as f64 + 8.0);
+                    if let Some(tok_5h) = cap_5h.est_capacity_tokens.filter(|&v| v > 0.0) {
+                        let derived_tok = tok_5h * k;
+                        est_capacity_tokens = Some(match est_capacity_tokens {
+                            Some(self_tok) if self_tok > 0.0 => {
+                                w_self * self_tok + (1.0 - w_self) * derived_tok
+                            }
+                            _ => derived_tok,
+                        });
+                        if baseline_model.is_none() {
+                            baseline_model = Some("5h/7d 联动估算".to_string());
+                        }
+                    }
+                    if let Some(usd_5h) = cap_5h.est_capacity_usd.filter(|&v| v > 0.0) {
+                        let derived_usd = usd_5h * k;
+                        est_capacity_usd = Some(match est_capacity_usd {
+                            Some(self_usd) if self_usd > 0.0 => {
+                                w_self * self_usd + (1.0 - w_self) * derived_usd
+                            }
+                            _ => derived_usd,
+                        });
+                    }
+                }
+            }
+
             pool_caps.insert(
                 pool.to_string(),
                 PoolCapacitySummary {
@@ -3901,6 +4015,7 @@ impl LocalTelemetry {
                         None
                     },
                     plan_history: plan_state.history.clone(),
+                    ratio_5h_7d_k,
                 },
             );
         }
@@ -4107,6 +4222,8 @@ impl LocalTelemetry {
 
         let base_gem_info = self.pool_base_info("ag_gem");
         let base_cg_info = self.pool_base_info("ag_cg");
+        let pool_caps = self.build_pool_caps_map(false);
+        let pool_caps_weekly = self.build_pool_caps_map(true);
 
         let mut models: Vec<InsightModelRow> = by_model
             .into_iter()
@@ -4118,7 +4235,7 @@ impl LocalTelemetry {
                     0.0
                 };
                 let calib_entry = self.calib.models.get(&model_id);
-                let (tokens_per_pct, sample_count, weight_sample_count, solved_w) =
+                let (tokens_per_pct, sample_count, weight_sample_count, solved_w, three_fit) =
                     match calib_entry {
                         Some(c) => {
                             let tpp = if is_calib_ready(c.samples, c.sum_pct) && c.sum_weighted > 0.0 {
@@ -4127,9 +4244,10 @@ impl LocalTelemetry {
                                 None
                             };
                             let sw = solve_three_weights(&c.raw_obs);
-                            (tpp, c.samples, c.raw_obs.len() as u32, sw)
+                            let tf = fit_three_rates(&c.raw_obs);
+                            (tpp, c.samples, c.raw_obs.len() as u32, sw, tf)
                         }
-                        None => (None, 0, 0, None),
+                        None => (None, 0, 0, None, None),
                     };
 
                 let base_info = if agg.pool == "ag_cg" {
@@ -4154,6 +4272,77 @@ impl LocalTelemetry {
                     Some((iw, cw, ow)) => (Some(iw), Some(cw), Some(ow)),
                     None => (None, None, None),
                 };
+                let (
+                    in_per_m,
+                    cache_per_m,
+                    out_per_m,
+                    composite_per_m,
+                    r_squared,
+                    fit_confidence,
+                    fit_samples,
+                ) = match three_fit {
+                    Some(tf) => (
+                        Some(tf.in_per_m),
+                        Some(tf.cache_per_m),
+                        Some(tf.out_per_m),
+                        Some(tf.composite_per_m),
+                        Some(tf.r_squared),
+                        tf.confidence,
+                        tf.sample_count,
+                    ),
+                    None => (None, None, None, None, None, String::new(), 0),
+                };
+
+                let cap_5h_tokens = tokens_per_pct
+                    .filter(|&v| v > 0.0)
+                    .map(|t| t * 100.0)
+                    .or_else(|| {
+                        composite_per_m
+                            .filter(|&c| c > 0.0)
+                            .map(|c| (100.0 / c) * 1_000_000.0)
+                    });
+                let cap_5h_usd = cap_5h_tokens.map(|cap_tok| {
+                    if let Some(c) = calib_entry.filter(|c| c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0)
+                    {
+                        (c.sum_usd / c.sum_pct_usd) * 100.0
+                    } else {
+                        let (in_rate, _, _) = model_rates_with_pricing(&self.pricing, &model_id);
+                        (cap_tok / 1_000_000.0) * in_rate
+                    }
+                });
+
+                let ratio_k = pool_caps_weekly
+                    .get(&agg.pool)
+                    .and_then(|pw| pw.ratio_5h_7d_k)
+                    .or_else(|| {
+                        let c5 = pool_caps.get(&agg.pool)?.est_capacity_tokens?;
+                        let c7 = pool_caps_weekly.get(&agg.pool)?.est_capacity_tokens?;
+                        if c5 > 0.0 && c7 > 0.0 {
+                            Some(c7 / c5)
+                        } else {
+                            None
+                        }
+                    });
+                let weekly_calib = self.calib.weekly_models.get(&model_id);
+                let (cap_7d_tokens, cap_7d_usd) = match weekly_calib.filter(|wc| {
+                    is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.sum_weighted > 0.0
+                }) {
+                    Some(wc) => {
+                        let tok7 = (wc.sum_weighted / wc.sum_pct) * 100.0;
+                        let usd7 = if wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0 {
+                            (wc.sum_usd / wc.sum_pct_usd) * 100.0
+                        } else {
+                            let (in_rate, _, _) =
+                                model_rates_with_pricing(&self.pricing, &model_id);
+                            (tok7 / 1_000_000.0) * in_rate
+                        };
+                        (Some(tok7), Some(usd7))
+                    }
+                    None => (
+                        cap_5h_tokens.zip(ratio_k).map(|(c5, k)| c5 * k),
+                        cap_5h_usd.zip(ratio_k).map(|(u5, k)| u5 * k),
+                    ),
+                };
 
                 InsightModelRow {
                     display_name: format_model_display_name(&model_id),
@@ -4173,6 +4362,17 @@ impl LocalTelemetry {
                     cache_weight,
                     out_weight,
                     weight_sample_count,
+                    in_per_m,
+                    cache_per_m,
+                    out_per_m,
+                    composite_per_m,
+                    r_squared,
+                    fit_confidence,
+                    fit_samples,
+                    cap_5h_tokens,
+                    cap_5h_usd,
+                    cap_7d_tokens,
+                    cap_7d_usd,
                 }
             })
             .collect();
@@ -4188,9 +4388,6 @@ impl LocalTelemetry {
                 .saturating_add(b.output_tokens);
             tb.cmp(&ta).then_with(|| a.model_id.cmp(&b.model_id))
         });
-
-        let pool_caps = self.build_pool_caps_map(false);
-        let pool_caps_weekly = self.build_pool_caps_map(true);
 
         let total_tokens = total_in.saturating_add(total_cr).saturating_add(total_out);
         let hit_denom = total_in.saturating_add(total_cr);
@@ -5412,7 +5609,9 @@ mod tests {
         assert!((tel.calib.pool_anchors["ag_gem_wk"].pct - 20.0).abs() < 1e-6);
         assert!(tel.record_quota_observation(&data_dir, "ag_gem_wk", 20.35, None, now - 420.0));
 
-        // 混模型未采纳且 delta_pct < 1.0% 时不切碎小步长（锚点保持 10.6）
+        // 混模型窗口：保留池级 recent_samples 与 daily_pool_caps，但不写入单模型校准
+        let prev_recent_len = tel.calib.recent_samples.get("ag_gem").map(|v| v.len()).unwrap_or(0);
+        let prev_pro_samples = tel.calib.models.get("gemini-2.5-pro").map(|m| m.samples).unwrap_or(0);
         tel.events.push(TokenEvent {
             ts: now - 410.0,
             model: "gemini-2.5-pro".to_string(),
@@ -5433,8 +5632,16 @@ mod tests {
             session_id: "s-mix".to_string(),
             is_cache_drop: false,
         });
-        assert!(!tel.record_quota_observation(&data_dir, "ag_gem", 11.2, None, now - 400.0));
-        assert!((tel.calib.pool_anchors["ag_gem"].pct - 10.6).abs() < 1e-6);
+        assert!(tel.record_quota_observation(&data_dir, "ag_gem", 11.2, None, now - 400.0));
+        assert_eq!(
+            tel.calib.recent_samples["ag_gem"].len(),
+            prev_recent_len + 1
+        );
+        assert_eq!(
+            tel.calib.models.get("gemini-2.5-pro").map(|m| m.samples).unwrap_or(0),
+            prev_pro_samples
+        );
+        assert!(!tel.calib.models.contains_key("gemini-2.5-flash"));
 
         // 2) recent_samples 未满 (samples >= 3 && sum_pct >= 2.0) 时回退沿用 weekly_models 多天基准
         let mut tel_cap = LocalTelemetry::with_brain_dir(&data_dir, None);
@@ -5980,6 +6187,68 @@ mod tests {
             .find(|p| p.date_ymd == d_pro)
             .unwrap();
         assert_eq!(pro_pt.plan, "PRO");
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn test_5h_7d_ratio_fusion_and_model_three_rate_fit() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_5h7d_fusion_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let data_dir = tmp_root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+        let now = now_unix_secs();
+        let reset_5h = now + 10_000.0;
+        let reset_7d = now + 500_000.0;
+
+        // 5h 与 7d 初始锚点 + 越过冷启整点跳变（0.0 -> 1.0）清除 cold_anchor
+        assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 0.0, Some(reset_5h), now - 5_200.0, "PRO"));
+        assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 1.0, Some(reset_5h), now - 5_000.0, "PRO"));
+        assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", 0.0, Some(reset_7d), now - 5_000.0, "PRO"));
+
+        // 注入 6 条有区分度的事件并同步推进 5h (+5% 每次) 与 7d (+0.5% 每次) => K = 10.0
+        for i in 0..6 {
+            let t0 = now - 4_500.0 + (i as f64) * 600.0;
+            let in_tok = 40_000 + (i % 3) * 20_000;
+            let cr_tok = 200_000 + ((i * 2) % 4) * 100_000;
+            let out_tok = 5_000 + (i % 2) * 5_000;
+            tel.events.push(TokenEvent {
+                ts: t0 + 10.0,
+                model: "gemini-4-neon".to_string(),
+                pool: "ag_gem".to_string(),
+                input_tokens: in_tok,
+                cache_read_tokens: cr_tok,
+                output_tokens: out_tok,
+                session_id: "s-fit".to_string(),
+                is_cache_drop: false,
+            });
+            let p5 = 1.0 + (i + 1) as f64 * 5.0;
+            let p7 = (i + 1) as f64 * 0.5;
+            assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem", p5, Some(reset_5h), t0 + 100.0, "PRO"));
+            assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", p7, Some(reset_7d), t0 + 100.0, "PRO"));
+        }
+
+        let caps_wk = tel.build_pool_caps_map(true);
+        let gem_wk = &caps_wk["ag_gem"];
+        assert!(gem_wk.ratio_5h_7d_k.is_some());
+        assert!((gem_wk.ratio_5h_7d_k.unwrap() - 10.0).abs() < 0.2, "k={:?}", gem_wk.ratio_5h_7d_k);
+        assert!(gem_wk.est_capacity_tokens.is_some());
+
+        let ins = tel.build_insights("ag_gem", "5h", "auto");
+        let row = ins.models.iter().find(|m| m.model_id == "gemini-4-neon").unwrap();
+        assert!(row.in_per_m.is_some());
+        assert!(row.cache_per_m.is_some());
+        assert!(row.out_per_m.is_some());
+        assert!(row.composite_per_m.is_some());
+        assert!(row.r_squared.is_some());
+        assert_eq!(row.fit_samples, 6);
+        assert!(row.cap_5h_tokens.unwrap() > 0.0);
+        assert!(row.cap_7d_tokens.unwrap() > row.cap_5h_tokens.unwrap() * 5.0);
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

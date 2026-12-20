@@ -15,6 +15,10 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::analytics::{
+    compute_wb_empirical_multipliers, fit_three_rates, RawCalibObs, ThreeRateFit,
+    COMPOSITE_CACHE_WEIGHT, COMPOSITE_IN_WEIGHT, COMPOSITE_OUT_WEIGHT,
+};
 use crate::models::UnifiedTurn;
 use crate::pricing::{lookup_model_rates, PricingCache};
 use crate::turn_log::{self, WbTurnRecord};
@@ -82,6 +86,15 @@ pub struct WbModelStat {
     pub steps: u32,
     pub api_equiv_usd: f64,
     pub usd_per_credit: Option<f64>,
+    pub in_per_m: Option<f64>,
+    pub cache_per_m: Option<f64>,
+    pub out_per_m: Option<f64>,
+    pub composite_per_m: Option<f64>,
+    pub est_multiplier: Option<f64>,
+    pub multiplier_dev_pct: Option<f64>,
+    pub r_squared: Option<f64>,
+    pub fit_confidence: String,
+    pub fit_samples: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -123,6 +136,22 @@ pub struct WbRecentRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
+pub struct WbDailyModelRate {
+    pub date_ymd: String,
+    pub model: String,
+    pub display_name: String,
+    pub composite_per_m: f64,
+    pub r_squared: f64,
+    pub sample_count: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+pub struct WbTierPreset {
+    pub name: String,
+    pub credits: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
 pub struct WorkbuddySummary {
     pub available: bool,
     pub updated_at: f64,
@@ -143,6 +172,10 @@ pub struct WorkbuddySummary {
     pub completion_tokens: u64,
     pub total_tokens: u64,
     pub cache_hit_pct: f64,
+    pub active_secs: u64,
+    pub daily_model_rates: Vec<WbDailyModelRate>,
+    pub tier_presets: Vec<WbTierPreset>,
+    pub empirical_base_credits_per_m: Option<f64>,
 }
 
 pub struct WorkbuddyTelemetry {
@@ -754,9 +787,13 @@ impl WorkbuddyTelemetry {
     }
 
     pub fn summary(&self) -> WorkbuddySummary {
+        let now_secs = unix_now_secs();
         let today_ymd = Local::now().format("%Y-%m-%d").to_string();
         // (credits, requests, prompt_tokens, cache_hit_tokens, completion_tokens, steps)
         let mut models_acc: HashMap<String, (f64, u32, u64, u64, u64, u32)> = HashMap::new();
+        let mut model_obs_acc: HashMap<String, Vec<(f64, String, RawCalibObs)>> = HashMap::new();
+        let mut daily_obs_acc: HashMap<(String, String), Vec<RawCalibObs>> = HashMap::new();
+        let mut req_timestamps: Vec<f64> = Vec::new();
         let mut daily_acc: HashMap<String, (f64, u32)> = HashMap::new();
         let mut daily_model_acc: HashMap<String, BTreeMap<String, f64>> = HashMap::new();
         let mut recent: Vec<WbRecentRequest> = Vec::new();
@@ -817,6 +854,28 @@ impl WorkbuddyTelemetry {
             e.5 = e.5.saturating_add(steps);
 
             let ymd = ts_secs_to_ymd(ts);
+            if ts > 0.0 {
+                req_timestamps.push(ts);
+            }
+            if ce.credits > 0.0 && prompt_tokens.saturating_add(completion_tokens) > 0 {
+                let miss = prompt_tokens.saturating_sub(cache_hit_tokens);
+                let obs = RawCalibObs {
+                    d_in: miss as f64,
+                    d_cr: cache_hit_tokens as f64,
+                    d_out: completion_tokens as f64,
+                    d_pct: ce.credits,
+                };
+                model_obs_acc
+                    .entry(model.clone())
+                    .or_default()
+                    .push((ts, ymd.clone(), obs.clone()));
+                if !ymd.is_empty() {
+                    daily_obs_acc
+                        .entry((ymd.clone(), model.clone()))
+                        .or_default()
+                        .push(obs);
+                }
+            }
             if !ymd.is_empty() {
                 let d = daily_acc.entry(ymd.clone()).or_insert((0.0, 0));
                 d.0 += ce.credits;
@@ -860,6 +919,55 @@ impl WorkbuddyTelemetry {
             });
         }
 
+        let mut model_fits: HashMap<String, ThreeRateFit> = HashMap::new();
+        for (model, mut rows) in model_obs_acc {
+            rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            let today_obs: Vec<RawCalibObs> = rows
+                .iter()
+                .filter(|(_, y, _)| y == &today_ymd)
+                .take(120)
+                .map(|(_, _, o)| o.clone())
+                .collect();
+            let chosen_obs: Vec<RawCalibObs> = if today_obs.len() >= 8 {
+                today_obs
+            } else {
+                let w7 = rows
+                    .iter()
+                    .filter(|(t, _, _)| *t >= now_secs - 7.0 * 86_400.0)
+                    .take(120)
+                    .map(|(_, _, o)| o.clone())
+                    .collect::<Vec<_>>();
+                if w7.len() >= 8 {
+                    w7
+                } else {
+                    let w30 = rows
+                        .iter()
+                        .filter(|(t, _, _)| *t >= now_secs - 30.0 * 86_400.0)
+                        .take(120)
+                        .map(|(_, _, o)| o.clone())
+                        .collect::<Vec<_>>();
+                    if w30.len() >= 8 {
+                        w30
+                    } else {
+                        rows.into_iter().take(120).map(|(_, _, o)| o).collect()
+                    }
+                }
+            };
+            if let Some(fit) = fit_three_rates(&chosen_obs) {
+                model_fits.insert(model, fit);
+            }
+        }
+
+        let mult_items: Vec<(String, f64, Option<f64>)> = models_acc
+            .keys()
+            .filter_map(|model| {
+                let fit = model_fits.get(model)?;
+                let nom = self.model_cfg.get(model).and_then(|c| c.nominal_multiplier);
+                Some((model.clone(), fit.composite_per_m, nom))
+            })
+            .collect();
+        let (empirical_base_credits_per_m, mult_map) = compute_wb_empirical_multipliers(&mult_items);
+
         let mut models: Vec<WbModelStat> = models_acc
             .into_iter()
             .map(|(model, (credits, requests, prompt, hit, comp, steps))| {
@@ -869,6 +977,8 @@ impl WorkbuddyTelemetry {
                 } else {
                     0.0
                 };
+                let fit = model_fits.get(&model);
+                let mult_entry = mult_map.get(&model);
                 WbModelStat {
                     display_name: cfg.map(|c| c.display_name.clone()).unwrap_or_else(|| model.clone()),
                     vendor: cfg.map(|c| c.vendor.clone()).unwrap_or_default(),
@@ -886,6 +996,15 @@ impl WorkbuddyTelemetry {
                     steps,
                     api_equiv_usd: 0.0,
                     usd_per_credit: None,
+                    in_per_m: fit.map(|f| round4(f.in_per_m)),
+                    cache_per_m: fit.map(|f| round4(f.cache_per_m)),
+                    out_per_m: fit.map(|f| round4(f.out_per_m)),
+                    composite_per_m: fit.map(|f| round4(f.composite_per_m)),
+                    est_multiplier: mult_entry.map(|(m, _)| round4(*m)),
+                    multiplier_dev_pct: mult_entry.and_then(|(_, d)| d.map(round2)),
+                    r_squared: fit.map(|f| round4(f.r_squared)),
+                    fit_confidence: fit.map(|f| f.confidence.clone()).unwrap_or_default(),
+                    fit_samples: fit.map(|f| f.sample_count).unwrap_or(0),
                 }
             })
             .collect();
@@ -910,6 +1029,142 @@ impl WorkbuddyTelemetry {
         if daily.len() > 60 {
             daily = daily.split_off(daily.len() - 60);
         }
+        let min_daily_ymd = daily.first().map(|d| d.date_ymd.clone());
+
+        let mut daily_model_rates: Vec<WbDailyModelRate> = daily_obs_acc
+            .into_iter()
+            .filter_map(|((date_ymd, model), obs_vec)| {
+                if let Some(ref min_ymd) = min_daily_ymd {
+                    if &date_ymd < min_ymd {
+                        return None;
+                    }
+                }
+                let sample_count = obs_vec.len() as u32;
+                let (comp_opt, r2) = if obs_vec.len() >= 6 {
+                    if let Some(f) = fit_three_rates(&obs_vec) {
+                        (Some(f.composite_per_m), f.r_squared)
+                    } else {
+                        (None, 0.0)
+                    }
+                } else {
+                    (None, 0.0)
+                };
+                let composite_per_m = match comp_opt {
+                    Some(c) if c.is_finite() && c > 0.0 => c,
+                    _ => {
+                        let sum_cr: f64 = obs_vec.iter().map(|o| o.d_pct).sum();
+                        let sum_in: f64 = obs_vec.iter().map(|o| o.d_in).sum();
+                        let sum_hit: f64 = obs_vec.iter().map(|o| o.d_cr).sum();
+                        let sum_out: f64 = obs_vec.iter().map(|o| o.d_out).sum();
+                        if let Some(gf) = model_fits.get(&model).filter(|gf| gf.composite_per_m > 0.0)
+                        {
+                            let expected = (sum_in * gf.in_per_m
+                                + sum_hit * gf.cache_per_m
+                                + sum_out * gf.out_per_m)
+                                / 1_000_000.0;
+                            if expected > 0.0 {
+                                gf.composite_per_m * (sum_cr / expected)
+                            } else {
+                                let w_tok = sum_in * COMPOSITE_IN_WEIGHT
+                                    + sum_hit * COMPOSITE_CACHE_WEIGHT
+                                    + sum_out * COMPOSITE_OUT_WEIGHT;
+                                if w_tok > 0.0 {
+                                    (sum_cr / w_tok) * 1_000_000.0
+                                } else {
+                                    return None;
+                                }
+                            }
+                        } else {
+                            let w_tok = sum_in * COMPOSITE_IN_WEIGHT
+                                + sum_hit * COMPOSITE_CACHE_WEIGHT
+                                + sum_out * COMPOSITE_OUT_WEIGHT;
+                            if w_tok > 0.0 {
+                                (sum_cr / w_tok) * 1_000_000.0
+                            } else {
+                                return None;
+                            }
+                        }
+                    }
+                };
+                if !composite_per_m.is_finite() || composite_per_m <= 0.0 {
+                    return None;
+                }
+                let display_name = self
+                    .model_cfg
+                    .get(&model)
+                    .map(|c| c.display_name.clone())
+                    .unwrap_or_else(|| model.clone());
+                Some(WbDailyModelRate {
+                    date_ymd,
+                    model,
+                    display_name,
+                    composite_per_m: round4(composite_per_m),
+                    r_squared: round4(r2),
+                    sample_count,
+                })
+            })
+            .collect();
+        daily_model_rates.sort_by(|a, b| {
+            a.date_ymd
+                .cmp(&b.date_ymd)
+                .then_with(|| a.model.cmp(&b.model))
+        });
+
+        let active_secs = {
+            let mut active_f = 0.0_f64;
+            if !req_timestamps.is_empty() {
+                req_timestamps
+                    .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let mut cluster_span = 0.0_f64;
+                let mut cluster_count = 1u32;
+                for w in req_timestamps.windows(2) {
+                    let dt = w[1] - w[0];
+                    if dt <= 300.0 {
+                        if dt > 0.0 {
+                            cluster_span += dt;
+                        }
+                        cluster_count = cluster_count.saturating_add(1);
+                    } else {
+                        active_f += if cluster_count == 1 || cluster_span <= 0.0 {
+                            30.0
+                        } else {
+                            cluster_span
+                        };
+                        cluster_span = 0.0;
+                        cluster_count = 1;
+                    }
+                }
+                active_f += if cluster_count == 1 || cluster_span <= 0.0 {
+                    30.0
+                } else {
+                    cluster_span
+                };
+            }
+            active_f.round() as u64
+        };
+
+        let tier_presets = vec![
+            WbTierPreset {
+                name: "免费额度".to_string(),
+                credits: 100.0,
+            },
+            WbTierPreset {
+                name: "青春版".to_string(),
+                credits: 500.0,
+            },
+            WbTierPreset {
+                name: "专业版月卡".to_string(),
+                credits: 1000.0,
+            },
+            WbTierPreset {
+                name: "高级版".to_string(),
+                credits: 2500.0,
+            },
+            WbTierPreset {
+                name: "旗舰版".to_string(),
+                credits: 5000.0,
+            },
+        ];
 
         recent.sort_by(|a, b| b.ts.partial_cmp(&a.ts).unwrap_or(std::cmp::Ordering::Equal));
         recent.truncate(15);
@@ -973,6 +1228,10 @@ impl WorkbuddyTelemetry {
             completion_tokens: total_comp,
             total_tokens: total_prompt.saturating_add(total_comp),
             cache_hit_pct: total_hit_pct,
+            active_secs,
+            daily_model_rates,
+            tier_presets,
+            empirical_base_credits_per_m: empirical_base_credits_per_m.map(round4),
         }
     }
 
@@ -1317,6 +1576,112 @@ mod tests {
         assert_eq!(t_db.workspace_name, "my_workspace");
         let t_dir = turns.iter().find(|t| t.session_id == "sess-dir").unwrap();
         assert_eq!(t_dir.workspace_name, "gemini_quota");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fits_wb_three_rates_empirical_mult_daily_rates_and_active_secs() {
+        let root = std::env::temp_dir().join(format!("wb_tel_fit_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        // 构造两个模型：flash (x0.11 准确) 与 mid (标称 x0.50 但实际消耗按 x0.65，偏高 +30%)
+        // 时间戳：前 8 条集中在同一簇（每条间隔 30s -> 7*30 = 210s），最后 1 条隔离（+600s -> 30s），共 240s（或各模型）
+        let mut jsonl = String::new();
+        let mut credit_map = serde_json::Map::new();
+        for i in 0..8_i64 {
+            let rid = format!("f-{i}");
+            let ts = now_ms - 1_200_000 + i * 30_000;
+            let miss = 20_000 + (i % 4) * 10_000;
+            let hit = 200_000 + ((i * 3) % 5) * 80_000;
+            let comp = 5_000 + (i % 3) * 3_000;
+            let prompt = miss + hit;
+            let cr = (miss as f64 * 0.22 + hit as f64 * 0.022 + comp as f64 * 0.88) / 1_000_000.0
+                * 10.0; // wait: let's scale cleanly so composite ~ 0.22? Let's compute directly:
+            // 让 in=0.22*10=2.2? 不如直接用 exact 率：in=2.2, hit=0.11, out=4.4 => composite = 2.2*0.0495 + 0.11*0.9405 + 4.4*0.01 = 0.256355
+            // 更简单直观：in=0.22, hit=0.22, out=0.22 => composite 严格 = 0.22！
+            let _ = cr;
+            let cr_exact = (miss as f64 * 0.22 + hit as f64 * 0.22 + comp as f64 * 0.22) / 1_000_000.0;
+            credit_map.insert(rid.clone(), serde_json::json!(cr_exact));
+            jsonl.push_str(&format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s-fit","providerData":{{"conversationRequestId":"{}","model":"model-flash","rawUsage":{{"prompt_tokens":{},"prompt_cache_hit_tokens":{},"completion_tokens":{}}}}}}}"#,
+                ts, rid, prompt, hit, comp
+            ));
+            jsonl.push('\n');
+        }
+        // mid 模型 8 条，率 = 1.30 (标称 x0.50，实测 1.30 / 2.0 = 0.65 -> +30%)，且集中在另一簇（间隔 20s -> 7*20=140s）
+        for i in 0..8_i64 {
+            let rid = format!("m-{i}");
+            let ts = now_ms - 500_000 + i * 20_000;
+            let miss = 30_000 + (i % 3) * 15_000;
+            let hit = 150_000 + ((i * 2) % 4) * 60_000;
+            let comp = 8_000 + (i % 2) * 4_000;
+            let prompt = miss + hit;
+            let cr_exact = (miss as f64 * 1.30 + hit as f64 * 1.30 + comp as f64 * 1.30) / 1_000_000.0;
+            credit_map.insert(rid.clone(), serde_json::json!(cr_exact));
+            jsonl.push_str(&format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s-fit","providerData":{{"conversationRequestId":"{}","model":"model-mid","rawUsage":{{"prompt_tokens":{},"prompt_cache_hit_tokens":{},"completion_tokens":{}}}}}}}"#,
+                ts, rid, prompt, hit, comp
+            ));
+            jsonl.push('\n');
+        }
+        // 额外 1 条孤立请求（仅有 1 条的 model-solo，落在当前 +30s）
+        let ts_solo = now_ms - 10_000;
+        credit_map.insert("solo-1".to_string(), serde_json::json!(0.40));
+        jsonl.push_str(&format!(
+            r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s-fit","providerData":{{"conversationRequestId":"solo-1","model":"model-solo","rawUsage":{{"prompt_tokens":100000,"prompt_cache_hit_tokens":90000,"completion_tokens":5000}}}}}}"#,
+            ts_solo
+        ));
+        jsonl.push('\n');
+
+        write_file(&root.join("projects").join("ws").join("fit.jsonl"), &jsonl);
+        write_file(
+            &root.join("storage").join("u").join("scoped").join("c").join("wb-product-config.json"),
+            r#"{"product-config-snapshot":{"data":{"models":[
+                {"id":"model-flash","name":"Model Flash","vendor":"ds","credits":"x0.11"},
+                {"id":"model-mid","name":"Model Mid","vendor":"ant","credits":"x0.50"},
+                {"id":"model-solo","name":"Model Solo","vendor":"oai","credits":"x1.00"}
+            ]}}}"#,
+        );
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s-fit',?1,?2)",
+                rusqlite::params![now_ms, serde_json::Value::Object(credit_map).to_string()],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+
+        let mf = s.models.iter().find(|m| m.model == "model-flash").unwrap();
+        assert!((mf.composite_per_m.unwrap() - 0.22).abs() < 0.01, "mf={:?}", mf.composite_per_m);
+        assert_eq!(mf.fit_samples, 8);
+        assert!(mf.r_squared.unwrap() >= 0.99);
+
+        let mm = s.models.iter().find(|m| m.model == "model-mid").unwrap();
+        assert!((mm.composite_per_m.unwrap() - 1.30).abs() < 0.02, "mm={:?}", mm.composite_per_m);
+
+        // k_i: flash=0.22/0.11=2.0, mid=1.30/0.50=2.6 => median=2.3
+        assert!(s.empirical_base_credits_per_m.is_some());
+        assert!(mm.est_multiplier.unwrap() > 0.50);
+        assert!(mm.multiplier_dev_pct.unwrap() > 0.0);
+
+        // active_secs: 210 + 140 + 30 = 380s
+        assert_eq!(s.active_secs, 380);
+        // tier_presets
+        assert_eq!(s.tier_presets.len(), 5);
+        // daily_model_rates 包含 model-flash, model-mid, model-solo
+        assert!(s.daily_model_rates.iter().any(|d| d.model == "model-flash" && d.sample_count == 8));
+        assert!(s.daily_model_rates.iter().any(|d| d.model == "model-solo" && d.sample_count == 1 && d.composite_per_m > 0.0));
 
         let _ = fs::remove_dir_all(&root);
     }
