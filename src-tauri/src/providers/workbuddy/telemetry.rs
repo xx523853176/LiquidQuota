@@ -24,6 +24,7 @@ use chrono::{Local, TimeZone};
 struct ReqMeta {
     model: String,
     session_id: String,
+    workspace_fallback: String,
     first_ts_ms: i64,
     last_ts_ms: i64,
     last_type: String,
@@ -35,9 +36,16 @@ struct ReqMeta {
 }
 
 #[derive(Clone, Debug, Default)]
+struct SessionMeta {
+    title: String,
+    workspace_name: String,
+}
+
+#[derive(Clone, Debug, Default)]
 struct CreditEntry {
     credits: f64,
     updated_ms: i64,
+    session_id: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -80,6 +88,8 @@ pub struct WbModelStat {
 pub struct WbRequestStat {
     pub request_id: String,
     pub session_id: String,
+    pub title: String,
+    pub workspace_name: String,
     pub ts: f64,
     pub model: String,
     pub display_name: String,
@@ -142,6 +152,7 @@ pub struct WorkbuddyTelemetry {
     file_offsets: HashMap<PathBuf, u64>,
     credits: HashMap<String, CreditEntry>,
     sessions: Vec<SessionRow>,
+    session_meta: HashMap<String, SessionMeta>,
     model_cfg: HashMap<String, ModelConfigEntry>,
     persisted_wb_sigs: HashMap<String, String>,
     updated_at: f64,
@@ -202,6 +213,99 @@ fn ts_secs_to_ymd(ts: f64) -> String {
         .unwrap_or_default()
 }
 
+fn clean_session_title(raw: &str) -> String {
+    raw.replace(['\r', '\n', '\t'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_placeholder_project_dir(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    low.is_empty() || matches!(low.as_str(), "ws" | "tmp" | "temp" | "default" | "unknown")
+}
+
+fn normalize_workspace_name(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("file:///") {
+        s = rest;
+    } else if let Some(rest) = s.strip_prefix("file://") {
+        s = rest;
+    }
+    let s = s.trim_end_matches(['/', '\\']).trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    if s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+        return String::new();
+    }
+    if s.contains('/') || s.contains('\\') {
+        let last = s
+            .split(['/', '\\'])
+            .filter(|seg| !seg.is_empty())
+            .last()
+            .unwrap_or("")
+            .trim();
+        if last.len() == 2 && last.as_bytes()[0].is_ascii_alphabetic() && last.as_bytes()[1] == b':' {
+            return String::new();
+        }
+        return last.to_string();
+    }
+    let bytes = s.as_bytes();
+    let has_drive_prefix = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b"--";
+    if has_drive_prefix || s.starts_with('-') || s.contains("--") {
+        let stripped = if has_drive_prefix {
+            &s[3..]
+        } else {
+            s.trim_start_matches('-')
+        };
+        let last_double = stripped
+            .split("--")
+            .filter(|seg| !seg.is_empty())
+            .last()
+            .unwrap_or("");
+        return last_double
+            .split('-')
+            .filter(|seg| !seg.is_empty())
+            .last()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+    }
+    s.to_string()
+}
+
+fn probe_sessions_columns(con: &rusqlite::Connection) -> (Option<String>, Option<String>, Option<String>) {
+    let mut cols: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = con.prepare("PRAGMA table_info(sessions)") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
+            for col in rows.flatten() {
+                cols.push(col);
+            }
+        }
+    }
+    let find_col = |candidates: &[&str]| -> Option<String> {
+        for cand in candidates {
+            if let Some(found) = cols.iter().find(|c| c.eq_ignore_ascii_case(cand)) {
+                return Some(found.clone());
+            }
+        }
+        None
+    };
+    let id_col = find_col(&["id", "session_id"]);
+    let title_col = find_col(&["title", "name", "session_title", "summary"]);
+    let ws_col = find_col(&[
+        "workspace_path",
+        "project_path",
+        "cwd",
+        "working_dir",
+        "workspace",
+        "project_dir",
+        "folder_path",
+    ]);
+    (id_col, title_col, ws_col)
+}
+
 impl WorkbuddyTelemetry {
     pub fn new(data_dir: &Path) -> Self {
         let root = std::env::var_os("USERPROFILE")
@@ -216,6 +320,7 @@ impl WorkbuddyTelemetry {
             file_offsets: HashMap::new(),
             credits: HashMap::new(),
             sessions: Vec::new(),
+            session_meta: HashMap::new(),
             model_cfg: HashMap::new(),
             persisted_wb_sigs,
             updated_at: 0.0,
@@ -234,6 +339,7 @@ impl WorkbuddyTelemetry {
             file_offsets: HashMap::new(),
             credits: HashMap::new(),
             sessions: Vec::new(),
+            session_meta: HashMap::new(),
             model_cfg: HashMap::new(),
             persisted_wb_sigs,
             updated_at: 0.0,
@@ -267,7 +373,10 @@ impl WorkbuddyTelemetry {
                 continue;
             }
             let ts = ts_ms as f64 / 1000.0;
-            let sid = meta.map(|m| m.session_id.clone()).unwrap_or_default();
+            let sid = meta
+                .map(|m| m.session_id.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| ce.session_id.clone());
             let pi = meta.map(|m| m.prompt_tokens).unwrap_or(0);
             let ch = meta.map(|m| m.cache_hit_tokens).unwrap_or(0);
             let po = meta.map(|m| m.completion_tokens).unwrap_or(0);
@@ -368,28 +477,32 @@ impl WorkbuddyTelemetry {
         let Ok(dirs) = fs::read_dir(&projects) else {
             return;
         };
-        let mut files = Vec::new();
+        let mut files: Vec<(PathBuf, Option<String>)> = Vec::new();
         for d in dirs.flatten() {
             let p = d.path();
             if p.is_dir() {
+                let dir_name = p
+                    .file_name()
+                    .and_then(|x| x.to_str())
+                    .map(|s| s.to_string());
                 if let Ok(entries) = fs::read_dir(&p) {
                     for e in entries.flatten() {
                         let fp = e.path();
                         if fp.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("jsonl")).unwrap_or(false) {
-                            files.push(fp);
+                            files.push((fp, dir_name.clone()));
                         }
                     }
                 }
             } else if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("jsonl")).unwrap_or(false) {
-                files.push(p);
+                files.push((p, None));
             }
         }
-        for fp in files {
-            self.scan_one_jsonl(&fp);
+        for (fp, project_dir) in files {
+            self.scan_one_jsonl(&fp, project_dir.as_deref());
         }
     }
 
-    fn scan_one_jsonl(&mut self, path: &Path) {
+    fn scan_one_jsonl(&mut self, path: &Path, project_dir: Option<&str>) {
         let Ok(md) = fs::metadata(path) else {
             return;
         };
@@ -418,7 +531,7 @@ impl WorkbuddyTelemetry {
                 let line = &buf[start..i];
                 if !line.is_empty() {
                     if let Ok(v) = serde_json::from_slice::<Value>(line) {
-                        self.process_event_value(&v);
+                        self.process_event_value(&v, project_dir);
                     }
                 }
                 start = i + 1;
@@ -427,14 +540,14 @@ impl WorkbuddyTelemetry {
         }
         if start < buf.len() {
             if let Ok(v) = serde_json::from_slice::<Value>(&buf[start..]) {
-                self.process_event_value(&v);
+                self.process_event_value(&v, project_dir);
                 consumed = buf.len();
             }
         }
         self.file_offsets.insert(path.to_path_buf(), off + consumed as u64);
     }
 
-    fn process_event_value(&mut self, v: &Value) {
+    fn process_event_value(&mut self, v: &Value, project_dir: Option<&str>) {
         let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
         let ts_ms = v.get("timestamp").and_then(|x| x.as_i64()).unwrap_or(0);
         let pd = v.get("providerData");
@@ -454,6 +567,30 @@ impl WorkbuddyTelemetry {
             .and_then(|x| x.as_str())
             .unwrap_or("");
         let session_id = v.get("sessionId").and_then(|x| x.as_str()).unwrap_or("");
+        let event_ws_raw = v
+            .get("cwd")
+            .or_else(|| v.get("workspacePath"))
+            .or_else(|| v.get("workspace_path"))
+            .or_else(|| v.get("projectPath"))
+            .or_else(|| v.get("project_path"))
+            .or_else(|| {
+                pd.and_then(|p| {
+                    p.get("cwd")
+                        .or_else(|| p.get("workspacePath"))
+                        .or_else(|| p.get("workspace_path"))
+                        .or_else(|| p.get("projectPath"))
+                        .or_else(|| p.get("project_path"))
+                })
+            })
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let event_ws = normalize_workspace_name(event_ws_raw);
+        let fallback_ws = project_dir
+            .filter(|d| !is_placeholder_project_dir(d))
+            .map(normalize_workspace_name)
+            .filter(|w| !is_placeholder_project_dir(w))
+            .unwrap_or_default();
+
         let entry = self.requests.entry(req_id.to_string()).or_default();
         if entry.first_ts_ms == 0 || ts_ms < entry.first_ts_ms {
             entry.first_ts_ms = ts_ms;
@@ -466,6 +603,23 @@ impl WorkbuddyTelemetry {
         }
         if !session_id.is_empty() {
             entry.session_id = session_id.to_string();
+        }
+        if !event_ws.is_empty() {
+            entry.workspace_fallback = event_ws.clone();
+        } else if entry.workspace_fallback.is_empty() && !fallback_ws.is_empty() {
+            entry.workspace_fallback = fallback_ws.clone();
+        }
+        if !session_id.is_empty() {
+            let sm = self.session_meta.entry(session_id.to_string()).or_default();
+            if sm.workspace_name.is_empty() {
+                if !event_ws.is_empty() {
+                    sm.workspace_name = event_ws;
+                } else if !entry.workspace_fallback.is_empty() {
+                    sm.workspace_name = entry.workspace_fallback.clone();
+                } else if !fallback_ws.is_empty() {
+                    sm.workspace_name = fallback_ws;
+                }
+            }
         }
         if !typ.is_empty() {
             entry.last_type = typ.to_string();
@@ -528,6 +682,47 @@ impl WorkbuddyTelemetry {
             self.sessions = sessions;
         }
 
+        let (id_col, title_col, ws_col) = probe_sessions_columns(&con);
+        if let Some(id_c) = id_col {
+            if title_col.is_some() || ws_col.is_some() {
+                let title_expr = title_col
+                    .as_ref()
+                    .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
+                    .unwrap_or_else(|| "''".to_string());
+                let ws_expr = ws_col
+                    .as_ref()
+                    .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
+                    .unwrap_or_else(|| "''".to_string());
+                let sql = format!(
+                    "SELECT COALESCE(CAST({id_c} AS TEXT), ''), {title_expr}, {ws_expr} FROM sessions"
+                );
+                if let Ok(mut stmt) = con.prepare(&sql) {
+                    if let Ok(rows) = stmt.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    }) {
+                        for (sid, raw_title, raw_ws) in rows.flatten() {
+                            if sid.trim().is_empty() {
+                                continue;
+                            }
+                            let title = clean_session_title(&raw_title);
+                            let ws = normalize_workspace_name(&raw_ws);
+                            let sm = self.session_meta.entry(sid).or_default();
+                            if !title.is_empty() {
+                                sm.title = title;
+                            }
+                            if !ws.is_empty() {
+                                sm.workspace_name = ws;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let mut credits = HashMap::new();
         if let Ok(mut stmt) = con.prepare(
             "SELECT session_id, credit_json, COALESCE(updated_at, 0) FROM session_usage WHERE credit_json IS NOT NULL AND credit_json != ''",
@@ -535,7 +730,7 @@ impl WorkbuddyTelemetry {
             if let Ok(rows) = stmt.query_map([], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
             }) {
-                for (_sid, cj, upd) in rows.flatten() {
+                for (sid, cj, upd) in rows.flatten() {
                     let Ok(map) = serde_json::from_str::<HashMap<String, f64>>(&cj) else {
                         continue;
                     };
@@ -548,6 +743,7 @@ impl WorkbuddyTelemetry {
                             CreditEntry {
                                 credits: credits_v,
                                 updated_ms: upd,
+                                session_id: sid.clone(),
                             },
                         );
                     }
@@ -591,7 +787,20 @@ impl WorkbuddyTelemetry {
             let cache_hit_tokens = meta.map(|m| m.cache_hit_tokens).unwrap_or(0).min(prompt_tokens);
             let completion_tokens = meta.map(|m| m.completion_tokens).unwrap_or(0);
             let steps = meta.map(|m| m.steps).unwrap_or(0);
-            let session_id = meta.map(|m| m.session_id.clone()).unwrap_or_default();
+            let session_id = meta
+                .map(|m| m.session_id.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| ce.session_id.clone());
+            let sm = self.session_meta.get(&session_id);
+            let title = sm.map(|s| s.title.clone()).unwrap_or_default();
+            let workspace_name = sm
+                .map(|s| s.workspace_name.clone())
+                .filter(|w| !w.is_empty())
+                .or_else(|| {
+                    meta.map(|m| m.workspace_fallback.clone())
+                        .filter(|w| !w.is_empty())
+                })
+                .unwrap_or_default();
 
             total_credits += ce.credits;
             total_requests += 1;
@@ -634,6 +843,8 @@ impl WorkbuddyTelemetry {
             requests_out.push(WbRequestStat {
                 request_id: rid.clone(),
                 session_id,
+                title,
+                workspace_name,
                 ts,
                 model,
                 display_name,
@@ -802,15 +1013,28 @@ impl WorkbuddyTelemetry {
             let input_tokens = prompt_tokens.saturating_sub(cache_hit_tokens);
             let output_tokens = meta.map(|m| m.completion_tokens).unwrap_or(0);
             let steps = meta.map(|m| m.steps).unwrap_or(0);
-            let session_id = meta.map(|m| m.session_id.clone()).unwrap_or_default();
+            let session_id = meta
+                .map(|m| m.session_id.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| ce.session_id.clone());
+            let sm = self.session_meta.get(&session_id);
+            let session_title = sm.map(|s| s.title.clone()).unwrap_or_default();
+            let workspace_name = sm
+                .map(|s| s.workspace_name.clone())
+                .filter(|w| !w.is_empty())
+                .or_else(|| {
+                    meta.map(|m| m.workspace_fallback.clone())
+                        .filter(|w| !w.is_empty())
+                })
+                .unwrap_or_default();
 
             out.push(UnifiedTurn {
                 ts,
                 source: "workbuddy".to_string(),
                 pool: "workbuddy".to_string(),
                 session_id,
-                session_title: String::new(),
-                workspace_name: String::new(),
+                session_title,
+                workspace_name,
                 model_id: model,
                 display_name,
                 input_tokens,
@@ -1019,6 +1243,80 @@ mod tests {
         let s2 = tel.summary();
         assert_eq!(s2.total_requests, 3);
         assert!((s2.total_credits - 3.61).abs() < 1e-6, "total2 {}", s2.total_credits);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_session_title_and_workspace_name() {
+        assert_eq!(normalize_workspace_name(r"D:\AI\plugin\gemini_quota"), "gemini_quota");
+        assert_eq!(normalize_workspace_name("/Users/alice/dev/my-app/"), "my-app");
+        assert_eq!(normalize_workspace_name("d--AI-plugin-gemini_quota"), "gemini_quota");
+        assert_eq!(normalize_workspace_name("file:///d:/work/demo_repo"), "demo_repo");
+        assert_eq!(clean_session_title("  修复\n登录\t会话  "), "修复 登录 会话");
+
+        let root = std::env::temp_dir().join(format!("wb_tel_meta_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        let jsonl_a = format!(
+            "{}\n",
+            r#"{"type":"acp-terminal-state","timestamp":NOW,"sessionId":"sess-db","providerData":{"conversationRequestId":"req-db","model":"claude-sonnet-4","rawUsage":{"prompt_tokens":100,"prompt_cache_hit_tokens":50,"completion_tokens":20}}}"#.replace("NOW", &(now_ms - 1000).to_string())
+        );
+        write_file(&root.join("projects").join("ws").join("a.jsonl"), &jsonl_a);
+
+        // 另一条会话无 DB 元数据时回退到编码目录名 d--AI-plugin-gemini_quota
+        let jsonl_b = format!(
+            "{}\n",
+            r#"{"type":"acp-terminal-state","timestamp":NOW,"sessionId":"sess-dir","providerData":{"conversationRequestId":"req-dir","model":"claude-sonnet-4","rawUsage":{"prompt_tokens":80,"prompt_cache_hit_tokens":20,"completion_tokens":10}}}"#.replace("NOW", &(now_ms - 500).to_string())
+        );
+        write_file(
+            &root.join("projects").join("d--AI-plugin-gemini_quota").join("b.jsonl"),
+            &jsonl_b,
+        );
+
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT, title TEXT, workspace_path TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('sess-db','completed',?1,?1,0,'claude-sonnet-4','修复登录\n与余额','D:\\AI\\plugin\\my_workspace')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('sess-db',?1,?2)",
+                rusqlite::params![now_ms, r#"{"req-db":2.50}"#],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('sess-dir',?1,?2)",
+                rusqlite::params![now_ms, r#"{"req-dir":1.25}"#],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+
+        let s = tel.summary();
+        let req_db = s.requests.iter().find(|r| r.request_id == "req-db").unwrap();
+        assert_eq!(req_db.title, "修复登录 与余额");
+        assert_eq!(req_db.workspace_name, "my_workspace");
+
+        let req_dir = s.requests.iter().find(|r| r.request_id == "req-dir").unwrap();
+        assert_eq!(req_dir.title, "");
+        assert_eq!(req_dir.workspace_name, "gemini_quota");
+
+        let turns = tel.to_unified_turns();
+        let t_db = turns.iter().find(|t| t.session_id == "sess-db").unwrap();
+        assert_eq!(t_db.session_title, "修复登录 与余额");
+        assert_eq!(t_db.workspace_name, "my_workspace");
+        let t_dir = turns.iter().find(|t| t.session_id == "sess-dir").unwrap();
+        assert_eq!(t_dir.workspace_name, "gemini_quota");
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -1778,6 +1778,40 @@ pub(crate) fn extract_cdp_body(br: &Value) -> String {
     }
 }
 
+/// 将 `Network.requestWillBeSentExtraInfo` 中的请求头按大小写不敏感合并进 `base_headers`。
+/// 跳过 `:` 开头的 HTTP/2 伪头；若存在非空 `cookie` / `Cookie`，返回 `Some(cookie_str)`。
+pub(crate) fn merge_cdp_extra_headers(base_headers: &mut Value, extra_headers: &Value) -> Option<String> {
+    let extra_obj = extra_headers.as_object()?;
+    if !base_headers.is_object() {
+        *base_headers = Value::Object(Map::new());
+    }
+    let base_obj = base_headers.as_object_mut()?;
+    let mut cookie_out: Option<String> = None;
+
+    for (k, v) in extra_obj {
+        if k.starts_with(':') {
+            continue;
+        }
+        let stale_keys: Vec<String> = base_obj
+            .keys()
+            .filter(|existing| existing.eq_ignore_ascii_case(k))
+            .cloned()
+            .collect();
+        for old_k in stale_keys {
+            base_obj.remove(&old_k);
+        }
+        base_obj.insert(k.clone(), v.clone());
+        if k.eq_ignore_ascii_case("cookie") {
+            if let Some(s) = v.as_str() {
+                if !s.trim().is_empty() {
+                    cookie_out = Some(s.to_string());
+                }
+            }
+        }
+    }
+    cookie_out
+}
+
 const EXPIRED_LOGIN_MSG: &str = "NEED_LOGIN: 浏览器登录态已过期，请点击「登录 / 切换账号」重新登录";
 
 pub fn is_google_login_url(url: &str) -> bool {

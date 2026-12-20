@@ -774,6 +774,19 @@ fn default_wb_req(path: &str, body: Value) -> Value {
     })
 }
 
+fn should_retry_with_cookie_fallback(status: u16, body: &str, cookie_header_fallback: &str) -> bool {
+    if cookie_header_fallback.trim().is_empty() || count_cookie_pairs(cookie_header_fallback) == 0 {
+        return false;
+    }
+    if status == 401 || status == 403 {
+        return true;
+    }
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| auth_error(status, &v))
+        .is_some()
+}
+
 async fn exec_wb_req_with_fallback(
     client_lock: &Arc<AsyncMutex<reqwest::Client>>,
     req_val: &Value,
@@ -782,14 +795,19 @@ async fn exec_wb_req_with_fallback(
 ) -> Result<(u16, String, bool), String> {
     let (status, text, changed) =
         api_client::exec_saved_req(client_lock, req_val, cookies, WB_ORIGIN).await?;
-    if (status == 401 || status == 403)
-        && !cookie_header_fallback.trim().is_empty()
-        && count_cookie_pairs(cookie_header_fallback) > cookies.len()
-    {
+    if should_retry_with_cookie_fallback(status, &text, cookie_header_fallback) {
         let mut req_with_header = req_val.clone();
         if let Some(obj) = req_with_header.as_object_mut() {
             let headers = obj.entry("headers").or_insert_with(|| json!({}));
             if let Some(hobj) = headers.as_object_mut() {
+                let stale_keys: Vec<String> = hobj
+                    .keys()
+                    .filter(|k| k.eq_ignore_ascii_case("cookie"))
+                    .cloned()
+                    .collect();
+                for k in stale_keys {
+                    hobj.remove(&k);
+                }
                 hobj.insert(
                     "Cookie".to_string(),
                     Value::String(cookie_header_fallback.to_string()),
@@ -1078,6 +1096,8 @@ where
             .await;
 
         let mut pending: HashMap<String, PendingWbReq> = HashMap::new();
+        let mut extra_headers_by_rid: HashMap<String, Value> = HashMap::new();
+        let mut exact_cookie_header: Option<String> = None;
         let mut captured_summary: Option<(SavedWbReq, Value)> = None;
         let mut captured_paid: Option<(SavedWbReq, Value)> = None;
         let mut captured_free: Option<(SavedWbReq, Value)> = None;
@@ -1085,8 +1105,17 @@ where
 
         let mut summary_req_seen = false;
         let mut reloaded_once = false;
+        let mut navigated_to_plans_once = false;
         let mut plans_page_since = if init_url.contains("workbuddy.cn/profile/plans-usage")
             && !init_url.contains("/login")
+        {
+            Some(Instant::now())
+        } else {
+            None
+        };
+        let mut wb_other_page_since = if init_url.contains("workbuddy.cn")
+            && !init_url.contains("/login")
+            && !init_url.contains("workbuddy.cn/profile/plans-usage")
         {
             Some(Instant::now())
         } else {
@@ -1125,6 +1154,7 @@ where
                         };
                         let url = req.get("url").and_then(|v| v.as_str()).unwrap_or("");
                         let Some(kind) = classify_wb_endpoint(url) else {
+                            extra_headers_by_rid.remove(rid);
                             continue;
                         };
                         if kind == WbEndpointKind::Summary {
@@ -1134,7 +1164,7 @@ where
                             .get("hasPostData")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
-                        let saved = SavedWbReq {
+                        let mut saved = SavedWbReq {
                             url: url.to_string(),
                             method: req
                                 .get("method")
@@ -1147,6 +1177,11 @@ where
                                 .and_then(|v| v.as_str())
                                 .map(|s| s.to_string()),
                         };
+                        if let Some(extra) = extra_headers_by_rid.remove(rid) {
+                            if let Some(ck) = cdp::merge_cdp_extra_headers(&mut saved.headers, &extra) {
+                                exact_cookie_header = Some(ck);
+                            }
+                        }
                         pending.insert(
                             rid.to_string(),
                             PendingWbReq {
@@ -1157,6 +1192,23 @@ where
                                 finished: false,
                             },
                         );
+                    }
+                    "Network.requestWillBeSentExtraInfo" => {
+                        let Some(extra_headers) = params.get("headers") else {
+                            continue;
+                        };
+                        if let Some(entry) = pending.get_mut(rid) {
+                            if let Some(ck) =
+                                cdp::merge_cdp_extra_headers(&mut entry.req.headers, extra_headers)
+                            {
+                                exact_cookie_header = Some(ck);
+                            }
+                        } else if extra_headers.is_object() {
+                            let buf = extra_headers_by_rid
+                                .entry(rid.to_string())
+                                .or_insert_with(|| json!({}));
+                            let _ = cdp::merge_cdp_extra_headers(buf, extra_headers);
+                        }
                     }
                     "Network.responseReceived" => {
                         if let Some(entry) = pending.get_mut(rid) {
@@ -1213,7 +1265,7 @@ where
                     continue;
                 };
                 let body = cdp::extract_cdp_body(&body_res);
-                let Ok(data) = validate_wb_response(200, &body, true) else {
+                let Ok(data) = validate_wb_response(200, &body, false) else {
                     continue;
                 };
                 match entry.kind {
@@ -1241,7 +1293,18 @@ where
                 if (captured_paid.is_some() && captured_free.is_some())
                     || cap_at.elapsed() >= Duration::from_millis(1500)
                 {
-                    let (cookies_map, cookie_header) = capture_cookies_from_cdp(&mut cdp_client).await;
+                    let (mut cookies_map, cdp_cookie_header) =
+                        capture_cookies_from_cdp(&mut cdp_client).await;
+                    let cookie_header =
+                        if let Some(exact_ck) = exact_cookie_header.filter(|s| !s.trim().is_empty())
+                        {
+                            for (k, v) in parse_cookie_header_to_map(&exact_ck) {
+                                cookies_map.insert(k, v);
+                            }
+                            exact_ck
+                        } else {
+                            cdp_cookie_header
+                        };
                     cdp_client.close().await;
                     cdp::close_browser_on_port(port).await;
                     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1292,6 +1355,7 @@ where
                     if cur_url.contains("workbuddy.cn/profile/plans-usage")
                         && !cur_url.contains("/login")
                     {
+                        wb_other_page_since = None;
                         let since = plans_page_since.get_or_insert_with(Instant::now);
                         if !reloaded_once
                             && !summary_req_seen
@@ -1306,8 +1370,25 @@ where
                                 )
                                 .await;
                         }
+                    } else if cur_url.contains("workbuddy.cn") && !cur_url.contains("/login") {
+                        plans_page_since = None;
+                        let since = wb_other_page_since.get_or_insert_with(Instant::now);
+                        if !navigated_to_plans_once
+                            && !summary_req_seen
+                            && since.elapsed() >= Duration::from_secs_f64(2.5)
+                        {
+                            navigated_to_plans_once = true;
+                            let _ = cdp_client
+                                .call(
+                                    "Page.navigate",
+                                    json!({ "url": WB_LOGIN_URL }),
+                                    Duration::from_secs(5),
+                                )
+                                .await;
+                        }
                     } else {
                         plans_page_since = None;
+                        wb_other_page_since = None;
                     }
                 }
             }
@@ -1538,5 +1619,55 @@ mod tests {
         assert!(!has_saved_session(&tmp_root));
 
         let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn extra_info_merge_cookie_fallback_and_top_level_validate() {
+        // 1) merge_cdp_extra_headers：跳过 : 伪头、大小写覆盖旧键、提取 Cookie
+        let mut base = json!({
+            "User-Agent": "old-ua",
+            "Cookie": "a=1",
+            "Accept": "application/json"
+        });
+        let extra = json!({
+            ":method": "POST",
+            ":path": "/billing/meter/get-user-resource-summary",
+            "user-agent": "new-ua",
+            "cookie": "a=2; sid=xyz"
+        });
+        let ck = cdp::merge_cdp_extra_headers(&mut base, &extra);
+        assert_eq!(ck.as_deref(), Some("a=2; sid=xyz"));
+        let obj = base.as_object().unwrap();
+        assert!(!obj.contains_key(":method"));
+        assert!(!obj.contains_key(":path"));
+        assert!(!obj.contains_key("User-Agent"));
+        assert_eq!(obj.get("user-agent").and_then(|v| v.as_str()), Some("new-ua"));
+        assert!(!obj.contains_key("Cookie"));
+        assert_eq!(obj.get("cookie").and_then(|v| v.as_str()), Some("a=2; sid=xyz"));
+        assert_eq!(obj.get("Accept").and_then(|v| v.as_str()), Some("application/json"));
+
+        // 无 cookie 时返回 None
+        let no_ck = cdp::merge_cdp_extra_headers(&mut base, &json!({"X-Test": "1"}));
+        assert!(no_ck.is_none());
+
+        // 2) HTTP 200 + invalid_token / 登录态已失效 触发 fallback 重试判定
+        assert!(should_retry_with_cookie_fallback(
+            200,
+            r#"{"error":"invalid_token","msg":"登录态已失效"}"#,
+            "sid=abc; uid=1"
+        ));
+        assert!(should_retry_with_cookie_fallback(401, "{}", "sid=abc"));
+        assert!(!should_retry_with_cookie_fallback(
+            200,
+            r#"{"code":0,"data":{"Packages":[]}}"#,
+            "sid=abc"
+        ));
+        assert!(!should_retry_with_cookie_fallback(401, "{}", "   "));
+
+        // 3) require_data_field = false 兼容顶层直接含 Packages / Accounts
+        let top_level = r#"{"Packages":[],"IsPaidUser":false}"#;
+        assert!(validate_wb_response(200, top_level, true).is_err());
+        let ok = validate_wb_response(200, top_level, false).unwrap();
+        assert!(ok.get("Packages").is_some());
     }
 }

@@ -5911,7 +5911,10 @@ fn main() {
                         .lock()
                         .map(|c| c.show_workbuddy)
                         .unwrap_or(false);
-                    if enabled && workbuddy_billing::has_saved_session(&state_wbb.data_dir) {
+                    if !state_wbb.wb_login_watching.load(Ordering::SeqCst)
+                        && enabled
+                        && workbuddy_billing::has_saved_session(&state_wbb.data_dir)
+                    {
                         match workbuddy_billing::fetch_billing(&state_wbb.http_client, &state_wbb.data_dir).await {
                             Ok(b) => {
                                 if let Ok(mut g) = state_wbb.wb_billing.lock() {
