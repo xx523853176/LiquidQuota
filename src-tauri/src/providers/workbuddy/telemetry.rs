@@ -48,9 +48,9 @@ struct SessionMeta {
     context_used: u64,
     context_size: u64,
     thought_level: String,
-    interrupted: bool,
     is_automation: bool,
     status: String,
+    last_ts_ms: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -211,7 +211,7 @@ pub struct WorkbuddyTelemetry {
     credits: HashMap<String, CreditEntry>,
     sessions: Vec<SessionRow>,
     session_meta: HashMap<String, SessionMeta>,
-    interrupted_sessions: HashSet<String>,
+    interrupted_sessions: HashMap<String, Option<i64>>,
     model_cfg: HashMap<String, ModelConfigEntry>,
     persisted_wb_sigs: HashMap<String, String>,
     updated_at: f64,
@@ -375,6 +375,36 @@ fn table_columns(con: &rusqlite::Connection, table: &str) -> Vec<String> {
     cols
 }
 
+fn parse_db_ts_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(n) = s.parse::<i64>() {
+        if n <= 0 {
+            return None;
+        }
+        return Some(if n < 1_000_000_000_000 { n * 1000 } else { n });
+    }
+    if let Ok(f) = s.parse::<f64>() {
+        if !f.is_finite() || f <= 0.0 {
+            return None;
+        }
+        let n = f.round() as i64;
+        return Some(if n < 1_000_000_000_000 { n * 1000 } else { n });
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp_millis());
+    }
+    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
+        return Local
+            .from_local_datetime(&ndt)
+            .single()
+            .map(|d| d.timestamp_millis());
+    }
+    None
+}
+
 fn find_col(cols: &[String], candidates: &[&str]) -> Option<String> {
     for cand in candidates {
         if let Some(found) = cols.iter().find(|c| c.eq_ignore_ascii_case(cand)) {
@@ -399,7 +429,7 @@ impl WorkbuddyTelemetry {
             credits: HashMap::new(),
             sessions: Vec::new(),
             session_meta: HashMap::new(),
-            interrupted_sessions: HashSet::new(),
+            interrupted_sessions: HashMap::new(),
             model_cfg: HashMap::new(),
             persisted_wb_sigs,
             updated_at: 0.0,
@@ -419,7 +449,7 @@ impl WorkbuddyTelemetry {
             credits: HashMap::new(),
             sessions: Vec::new(),
             session_meta: HashMap::new(),
-            interrupted_sessions: HashSet::new(),
+            interrupted_sessions: HashMap::new(),
             model_cfg: HashMap::new(),
             persisted_wb_sigs,
             updated_at: 0.0,
@@ -942,6 +972,9 @@ impl WorkbuddyTelemetry {
                                 sm.is_automation = is_auto != 0;
                             }
                             sm.status = row.status.trim().to_ascii_lowercase();
+                            sm.last_ts_ms = sm
+                                .last_ts_ms
+                                .max(row.last_activity_ms.max(row.updated_ms));
                         }
                         sessions.push(row);
                     }
@@ -1028,22 +1061,37 @@ impl WorkbuddyTelemetry {
         self.credits = credits;
 
         self.interrupted_sessions.clear();
-        for sm in self.session_meta.values_mut() {
-            sm.interrupted = false;
-        }
         let intr_cols = table_columns(&con, "session_turn_interruptions");
         if let Some(sid_c) = find_col(&intr_cols, &["session_id", "sessionId"]) {
+            let ts_col = find_col(
+                &intr_cols,
+                &["created_at", "updated_at", "timestamp", "createdAt", "updatedAt"],
+            );
+            let ts_expr = ts_col
+                .as_ref()
+                .map(|c| format!("COALESCE(CAST({c} AS TEXT), '')"))
+                .unwrap_or_else(|| "''".to_string());
             let intr_sql = format!(
-                "SELECT DISTINCT COALESCE(CAST({sid_c} AS TEXT), '') FROM session_turn_interruptions"
+                "SELECT COALESCE(CAST({sid_c} AS TEXT), ''), {ts_expr} FROM session_turn_interruptions"
             );
             if let Ok(mut stmt) = con.prepare(&intr_sql) {
-                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                    for sid in rows.flatten() {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for (sid, raw_ts) in rows.flatten() {
                         let s = sid.trim().to_string();
-                        if !s.is_empty() {
-                            self.interrupted_sessions.insert(s.clone());
-                            self.session_meta.entry(s).or_default().interrupted = true;
+                        if s.is_empty() {
+                            continue;
                         }
+                        let ts_ms = parse_db_ts_ms(&raw_ts);
+                        self.interrupted_sessions
+                            .entry(s)
+                            .and_modify(|cur| {
+                                if let Some(t) = ts_ms {
+                                    *cur = Some(cur.map_or(t, |prev| prev.max(t)));
+                                }
+                            })
+                            .or_insert(ts_ms);
                     }
                 }
             }
@@ -1419,24 +1467,20 @@ impl WorkbuddyTelemetry {
 
         let tier_presets = vec![
             WbTierPreset {
-                name: "免费额度".to_string(),
-                credits: 100.0,
-            },
-            WbTierPreset {
-                name: "青春版".to_string(),
+                name: "体验版".to_string(),
                 credits: 500.0,
             },
             WbTierPreset {
-                name: "专业版月卡".to_string(),
-                credits: 1000.0,
+                name: "标准版".to_string(),
+                credits: 4000.0,
             },
             WbTierPreset {
                 name: "高级版".to_string(),
-                credits: 2500.0,
+                credits: 9000.0,
             },
             WbTierPreset {
                 name: "旗舰版".to_string(),
-                credits: 5000.0,
+                credits: 50000.0,
             },
         ];
 
@@ -1488,7 +1532,7 @@ impl WorkbuddyTelemetry {
             }
             active_set.insert(sid.to_string());
         }
-        let mut active_session_ids: Vec<String> = active_set.into_iter().collect();
+        let mut active_session_ids: Vec<String> = active_set.iter().cloned().collect();
         active_session_ids.sort();
         let session_states: HashMap<String, String> = active_session_ids
             .iter()
@@ -1547,6 +1591,55 @@ impl WorkbuddyTelemetry {
             .map(|s| s.id.trim())
             .filter(|id| !id.is_empty())
             .collect();
+        let mut latest_req_by_sid: HashMap<&str, (&str, i64)> = HashMap::new();
+        for (rid, req) in &self.requests {
+            let sid = req.session_id.trim();
+            if sid.is_empty() {
+                continue;
+            }
+            latest_req_by_sid
+                .entry(sid)
+                .and_modify(|cur| {
+                    if req.last_ts_ms >= cur.1 {
+                        *cur = (rid.as_str(), req.last_ts_ms);
+                    }
+                })
+                .or_insert((rid.as_str(), req.last_ts_ms));
+        }
+        let mut session_last_ts_map: HashMap<&str, i64> = HashMap::new();
+        for s in &live_sessions {
+            let sid_t = s.id.trim();
+            if !sid_t.is_empty() {
+                let ts = s.last_activity_ms.max(s.updated_ms);
+                session_last_ts_map
+                    .entry(sid_t)
+                    .and_modify(|cur| *cur = (*cur).max(ts))
+                    .or_insert(ts);
+            }
+        }
+        let is_session_interrupted = |sid_t: &str, status: &str, sess_last_ts: i64| -> bool {
+            let Some(&latest_intr_opt) = self.interrupted_sessions.get(sid_t) else {
+                return false;
+            };
+            if active_set.contains(sid_t) || status.eq_ignore_ascii_case("working") {
+                return false;
+            }
+            if !status.eq_ignore_ascii_case("completed") {
+                return true;
+            }
+            let Some(intr_ms) = latest_intr_opt else {
+                return false;
+            };
+            if intr_ms < sess_last_ts {
+                return false;
+            }
+            let latest_req_billed = latest_req_by_sid
+                .get(sid_t)
+                .map(|(rid, _)| self.credits.contains_key(*rid))
+                .unwrap_or(false);
+            !latest_req_billed
+        };
+
         let mut session_meta_map: HashMap<String, WbSessionMetaOut> = HashMap::new();
         for (sid, sm) in &self.session_meta {
             let sid_t = sid.trim();
@@ -1558,6 +1651,11 @@ impl WorkbuddyTelemetry {
             } else {
                 sm.context_window
             };
+            let sess_last_ts = session_last_ts_map
+                .get(sid_t)
+                .copied()
+                .unwrap_or(sm.last_ts_ms)
+                .max(sm.last_ts_ms);
             session_meta_map.insert(
                 sid_t.to_string(),
                 WbSessionMetaOut {
@@ -1566,7 +1664,7 @@ impl WorkbuddyTelemetry {
                     context_used: sm.context_used,
                     context_limit,
                     thought_level: sm.thought_level.clone(),
-                    interrupted: sm.interrupted || self.interrupted_sessions.contains(sid_t),
+                    interrupted: is_session_interrupted(sid_t, &sm.status, sess_last_ts),
                     is_automation: sm.is_automation,
                     status: sm.status.clone(),
                 },
@@ -1577,11 +1675,13 @@ impl WorkbuddyTelemetry {
             if sid_t.is_empty() {
                 continue;
             }
+            let st = s.status.trim().to_ascii_lowercase();
+            let sess_last_ts = s.last_activity_ms.max(s.updated_ms);
             session_meta_map
                 .entry(sid_t.to_string())
                 .or_insert_with(|| WbSessionMetaOut {
-                    status: s.status.trim().to_ascii_lowercase(),
-                    interrupted: self.interrupted_sessions.contains(sid_t),
+                    interrupted: is_session_interrupted(sid_t, &st, sess_last_ts),
+                    status: st,
                     ..Default::default()
                 });
         }
@@ -2090,7 +2190,11 @@ mod tests {
         // active_secs: flash (-1200s..-990s)、pro (-800s..-660s，间隔190s<=300s)、mid (-500s..-360s，间隔160s<=300s) 合并为 840s，solo (-10s，间隔350s>300s) 为 30s => 870s
         assert_eq!(s.active_secs, 870);
         // tier_presets
-        assert_eq!(s.tier_presets.len(), 5);
+        assert_eq!(s.tier_presets.len(), 4);
+        assert_eq!(s.tier_presets[0].name, "体验版");
+        assert!((s.tier_presets[0].credits - 500.0).abs() < 1e-6);
+        assert_eq!(s.tier_presets[3].name, "旗舰版");
+        assert!((s.tier_presets[3].credits - 50000.0).abs() < 1e-6);
         // daily_model_rates 包含 model-flash, model-mid, model-solo
         assert!(s.daily_model_rates.iter().any(|d| d.model == "model-flash" && d.sample_count == 8));
         assert!(s.daily_model_rates.iter().any(|d| d.model == "model-solo" && d.sample_count == 1 && d.composite_per_m > 0.0));
@@ -2377,7 +2481,7 @@ mod tests {
         assert_eq!(sm_col.context_used, 45_000);
         assert_eq!(sm_col.context_limit, 200_000);
         assert_eq!(sm_col.thought_level, "high");
-        assert!(sm_col.interrupted);
+        assert!(!sm_col.interrupted); // 表无时间戳列且已 completed，绝不误标已中断
         assert!(sm_col.is_automation);
         assert_eq!(sm_col.status, "completed");
 
@@ -2397,6 +2501,106 @@ mod tests {
             db_turns.iter().filter(|t| t.model_id == "claude-sonnet-4::high").count(),
             6
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wb_interrupted_flag_ignores_recovered_completed_sessions() {
+        let root = std::env::temp_dir().join(format!("wb_tel_intr_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        let jsonl = format!(
+            "{}\n{}\n",
+            format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s-billed-done","providerData":{{"conversationRequestId":"r-billed-done","model":"m1"}}}}"#,
+                now_ms - 5_000
+            ),
+            format!(
+                r#"{{"type":"reasoning","timestamp":{},"sessionId":"s-unbilled-intr","providerData":{{"conversationRequestId":"r-unbilled-intr","model":"m1"}}}}"#,
+                now_ms - 40_000
+            ),
+        );
+        write_file(&root.join("projects").join("ws").join("intr.jsonl"), &jsonl);
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);
+                 CREATE TABLE session_turn_interruptions (id INTEGER PRIMARY KEY, session_id TEXT, created_at INTEGER);",
+            )
+            .unwrap();
+            // 1) 历史上中断过（created_at < last_activity_at），后来恢复并 completed -> false
+            con.execute(
+                "INSERT INTO sessions VALUES ('s-hist-recovered','completed',?1,?1,0,'m1')",
+                [now_ms - 10_000],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_turn_interruptions (session_id, created_at) VALUES ('s-hist-recovered', ?1)",
+                [now_ms - 60_000],
+            )
+            .unwrap();
+            // 2) 中断时间戳 >= session.updated_at，但 completed 且最新请求已正常落入 credits -> false
+            con.execute(
+                "INSERT INTO sessions VALUES ('s-billed-done','completed',?1,?1,0,'m1')",
+                [now_ms - 10_000],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_turn_interruptions (session_id, created_at) VALUES ('s-billed-done', ?1)",
+                [now_ms - 5_000],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s-billed-done',?1,?2)",
+                rusqlite::params![now_ms - 4_000, r#"{"r-billed-done":0.8}"#],
+            )
+            .unwrap();
+            // 3) 中断时间戳 >= session.updated_at，completed 但最新请求未落入 credits -> true
+            con.execute(
+                "INSERT INTO sessions VALUES ('s-unbilled-intr','completed',?1,?1,0,'m1')",
+                [now_ms - 30_000],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_turn_interruptions (session_id, created_at) VALUES ('s-unbilled-intr', ?1)",
+                [now_ms - 20_000],
+            )
+            .unwrap();
+            // 4) 非 working 且非 completed -> true
+            con.execute(
+                "INSERT INTO sessions VALUES ('s-status-intr','interrupted',?1,?1,0,'m1')",
+                [now_ms - 10_000],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_turn_interruptions (session_id, created_at) VALUES ('s-status-intr', ?1)",
+                [now_ms - 50_000],
+            )
+            .unwrap();
+            // 5) 正在 working -> false
+            con.execute(
+                "INSERT INTO sessions VALUES ('s-working','working',?1,?1,0,'m1')",
+                [now_ms - 2_000],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_turn_interruptions (session_id, created_at) VALUES ('s-working', ?1)",
+                [now_ms - 10_000],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+        assert!(!s.session_meta_map["s-hist-recovered"].interrupted);
+        assert!(!s.session_meta_map["s-billed-done"].interrupted);
+        assert!(s.session_meta_map["s-unbilled-intr"].interrupted);
+        assert!(s.session_meta_map["s-status-intr"].interrupted);
+        assert!(!s.session_meta_map["s-working"].interrupted);
 
         let _ = fs::remove_dir_all(&root);
     }

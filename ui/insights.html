@@ -1530,8 +1530,12 @@
     flex-direction: column;
     gap: 4px;
   }
-  .cap-chart-hdr { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: nowrap; }
+  .cap-chart-hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cap-leg-rows { display: flex; flex-direction: column; gap: 3px; }
+  .cap-leg-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .cap-leg-bar { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; row-gap: 3px; }
+  .cap-leg-pair { display: inline-flex; align-items: center; gap: 3px; }
+  .seg-group.compact .seg-btn { font-size: 9.5px; padding: 1px 7px; height: 18px; }
   .cap-leg-pill {
     display: inline-flex;
     align-items: center;
@@ -4117,10 +4121,10 @@ function renderEstimateTab(d) {
           <div class="est-sec">
             <div class="est-sec-hdr">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="est-sec-title">单模型 5h 额度预估</span>
+                <span class="est-sec-title">单模型额度预估</span>
                 ${estPoolSwitchHtml}
               </div>
-              <span class="est-sec-sub">每 1M Token 占 5h 额度百分比</span>
+              <span class="est-sec-sub">基于近 7 天实测反推</span>
             </div>
             <div class="table-box">
               <table class="data-table">
@@ -4210,19 +4214,24 @@ function renderEstimateTab(d) {
             }).join("");
 
         const defaultTiers = [
-          { name: "免费额度", credits: 100 },
-          { name: "青春版", credits: 500 },
-          { name: "专业版月卡", credits: 1000 },
-          { name: "高级版", credits: 2500 },
-          { name: "旗舰版", credits: 5000 },
+          { name: "体验版", credits: 500 },
+          { name: "标准版", credits: 4000 },
+          { name: "高级版", credits: 9000 },
+          { name: "旗舰版", credits: 50000 },
         ];
         const presets = (Array.isArray(wbSummary.tier_presets) && wbSummary.tier_presets.length > 0)
           ? wbSummary.tier_presets
           : defaultTiers;
         const tierCols = [];
-        if (latestWbBilling?.logged_in && Number(latestWbBilling.remaining || 0) >= 0) {
+        if (latestWbBilling?.logged_in) {
           const remCr = Number(latestWbBilling.remaining || 0);
-          tierCols.push({ name: "当前剩余", credits: remCr, sub: `${Math.round(remCr)} 积分`, isCurrent: true });
+          const totCr = Number(latestWbBilling.total || 0);
+          if (remCr >= 0) {
+            tierCols.push({ name: "当前剩余", credits: remCr, sub: `${Math.round(remCr)} 积分`, isCurrent: true });
+          }
+          if (totCr > 0 && Math.abs(totCr - remCr) > 0.01) {
+            tierCols.push({ name: "持有总额", credits: totCr, sub: `${Math.round(totCr)} 积分`, isCurrent: true });
+          }
         }
         presets.forEach((tp) => {
           const cr = Number(tp.credits || 0);
@@ -4720,34 +4729,62 @@ function renderHistoryTab(d) {
     });
   });
 
-  // 叠加可选不同模型独立参考虚线（默认不勾选，与所属池同色系、不同线型）
+  // 叠加可选不同模型独立参考虚线（默认不勾选，与所属池同色系、不同线型；5h 与 7d 成对生成）
   const agModels = (Array.isArray(d?.models) ? d.models : []).filter(
     (m) => m.pool !== "wb" && m.source !== "wb" && discoveredPools.includes(m.pool)
-      && (Number(m.cap_5h_tokens || 0) > 0 || Number(m.cap_5h_usd || 0) > 0 || Array.isArray(m.daily_series)),
+      && (
+        Number(m.cap_5h_tokens || 0) > 0 || Number(m.cap_5h_usd || 0) > 0 || Array.isArray(m.daily_series)
+        || Number(m.cap_7d_tokens || 0) > 0 || Number(m.cap_7d_usd || 0) > 0
+      ),
   );
   const poolModelCounter = new Map();
   agModels.forEach((m) => {
     const c5 = caps5h[m.pool] || {};
-    const mKey = `model:${m.pool}:${m.model_id}`;
+    const c7 = capsWk[m.pool] || {};
     const pIdx = poolModelCounter.get(m.pool) || 0;
     poolModelCounter.set(m.pool, pIdx + 1);
     const meta = getCapPoolMeta(m.pool);
     const dashPattern = MODEL_DASH_PATTERNS[pIdx % MODEL_DASH_PATTERNS.length];
-    seriesDefs.push({
-      key: mKey,
-      pid: m.pool,
-      period: "5h",
-      label: shortModelRefLabel(m.display_name || m.model_id),
-      symbol: "┄",
-      color: meta.color,
-      dashed: true,
-      dashArray: dashPattern,
-      capObj: c5,
-      modelObj: m,
-      plan: normPlan(c5.plan),
-      labelOff: -6,
-      isModel: true,
-    });
+    const baseLabel = shortModelRefLabel(m.display_name || m.model_id);
+    const pairKey = `${m.pool}:${m.model_id}`;
+    const has5h = Number(m.cap_5h_tokens || 0) > 0 || Number(m.cap_5h_usd || 0) > 0 || Array.isArray(m.daily_series);
+    const has7d = Number(m.cap_7d_usd || 0) > 0 || Number(m.cap_7d_tokens || 0) > 0;
+    if (has5h) {
+      seriesDefs.push({
+        key: `model:${m.pool}:${m.model_id}`,
+        pairKey,
+        pid: m.pool,
+        period: "5h",
+        label: `${baseLabel} 5h`,
+        symbol: "┄",
+        color: meta.color,
+        dashed: true,
+        dashArray: dashPattern,
+        capObj: c5,
+        modelObj: m,
+        plan: normPlan(c5.plan),
+        labelOff: -6,
+        isModel: true,
+      });
+    }
+    if (has7d) {
+      seriesDefs.push({
+        key: `model:${m.pool}:${m.model_id}:7d`,
+        pairKey,
+        pid: m.pool,
+        period: "7d",
+        label: `${baseLabel} 7d`,
+        symbol: "┈",
+        color: meta.color,
+        dashed: true,
+        dashArray: "6 3 1.5 3",
+        capObj: c7,
+        modelObj: m,
+        plan: normPlan(c7.plan),
+        labelOff: 10,
+        isModel: true,
+      });
+    }
   });
 
   const isSeriesVisible = (sd) => {
@@ -4765,12 +4802,13 @@ function renderHistoryTab(d) {
     const m = new Map();
     if (sd.isModel) {
       const mod = sd.modelObj;
-      const hasModSeries = Array.isArray(mod.daily_series);
+      const is7d = sd.period === "7d";
+      const hasModSeries = !is7d && Array.isArray(mod.daily_series);
       const basePts = hasModSeries ? mod.daily_series : (capObj.daily_series || []);
       const poolTok = Number(capObj.est_capacity_tokens || 0);
       const poolUsd = Number(capObj.est_capacity_usd || 0);
-      const modTok = Number(mod.cap_5h_tokens || 0);
-      const modUsd = Number(mod.cap_5h_usd || 0);
+      const modTok = Number(is7d ? (mod.cap_7d_tokens || 0) : (mod.cap_5h_tokens || 0));
+      const modUsd = Number(is7d ? (mod.cap_7d_usd || 0) : (mod.cap_5h_usd || 0));
       const hasHist = basePts.length > 0 && (modTok > 0 || modUsd > 0);
       if (hasHist) anyQualifiedInData = true;
       if (hasHist && isSeriesVisible(sd)) {
@@ -4779,9 +4817,13 @@ function renderHistoryTab(d) {
           if (cutoffDateStr && p.date_ymd < cutoffDateStr) return;
           const ptTok = Number(p.est_capacity_tokens || 0);
           const ptPoolUsd = Number(p.est_capacity_usd || 0);
-          const ratio = (poolTok > 0 && ptTok > 0)
-            ? (ptTok / poolTok)
-            : (poolUsd > 0 && ptPoolUsd > 0 ? (ptPoolUsd / poolUsd) : 1);
+          const ratio = is7d
+            ? (poolUsd > 0 && ptPoolUsd > 0
+                ? (ptPoolUsd / poolUsd)
+                : (poolTok > 0 && ptTok > 0 ? (ptTok / poolTok) : 1))
+            : (poolTok > 0 && ptTok > 0
+                ? (ptTok / poolTok)
+                : (poolUsd > 0 && ptPoolUsd > 0 ? (ptPoolUsd / poolUsd) : 1));
           const tok = hasModSeries
             ? ptTok
             : (modTok > 0 ? modTok * ratio : 0);
@@ -4857,16 +4899,45 @@ function renderHistoryTab(d) {
     </button>
   `).join("");
   const modelRefDefs = seriesDefs.filter((sd) => sd.isModel);
-  const modelLegendHtml = modelRefDefs.length > 0
-    ? `<span class="cap-leg-sep" aria-hidden="true"></span><span class="cap-leg-grp-lbl">单模型 5h 参考线：</span>` + modelRefDefs.map((sd) => `
-        <button type="button" class="cap-leg-pill ${isSeriesVisible(sd) ? "on" : ""}" data-capseries="${esc(sd.key)}" data-ismodel="1" title="按当前拟合测算的该模型 5h 美元容量参考虚线，用于对比池级走势">
-          <span style="color:${sd.color};font-size:10px;line-height:1;">${isSeriesVisible(sd) ? "☑" : "☐"}</span>
-          ${legLineSvg(sd)}
-          <span>${esc(sd.label)}</span>
-        </button>
-      `).join("")
+  const modelPairs = [];
+  const modelPairMap = new Map();
+  modelRefDefs.forEach((sd) => {
+    const pk = sd.pairKey || sd.key;
+    if (!modelPairMap.has(pk)) {
+      const grp = [];
+      modelPairMap.set(pk, grp);
+      modelPairs.push(grp);
+    }
+    modelPairMap.get(pk).push(sd);
+  });
+  const modelLegendRowHtml = modelPairs.length > 0
+    ? `
+      <div class="cap-leg-row">
+        <span class="cap-leg-grp-lbl">单模型参考线：</span>
+        <div class="cap-leg-bar">
+          ${modelPairs.map((grp) => `
+            <span class="cap-leg-pair">
+              ${grp.map((sd) => `
+                <button type="button" class="cap-leg-pill ${isSeriesVisible(sd) ? "on" : ""}" data-capseries="${esc(sd.key)}" data-ismodel="1" title="按当前拟合测算的该模型 ${sd.period} 美元容量参考虚线，用于对比池级走势">
+                  <span style="color:${sd.color};font-size:10px;line-height:1;">${isSeriesVisible(sd) ? "☑" : "☐"}</span>
+                  ${legLineSvg(sd)}
+                  <span>${esc(sd.label)}</span>
+                </button>
+              `).join("")}
+            </span>
+          `).join("")}
+        </div>
+      </div>
+    `
     : "";
-  const legendHtml = poolLegendHtml + modelLegendHtml;
+
+  const quickMode = (() => {
+    if (seriesDefs.length === 0) return "";
+    if (seriesDefs.some((s) => s.period === "5h") && seriesDefs.every((s) => isSeriesVisible(s) === (s.period === "5h"))) return "only5h";
+    if (seriesDefs.some((s) => s.period === "7d") && seriesDefs.every((s) => isSeriesVisible(s) === (s.period === "7d"))) return "only7d";
+    if (seriesDefs.every((s) => isSeriesVisible(s) === !s.isModel)) return "pools";
+    return "";
+  })();
 
   const savedUsd = (Number(d?.cache_read_tokens || 0) / 1_000_000) * 1.15;
   const drops = Number(d?.cache_drop_count || 0);
@@ -4878,15 +4949,26 @@ function renderHistoryTab(d) {
     <div class="cap-wrap">
       <div class="cap-chart-card">
         <div class="cap-chart-hdr">
-          <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;">
             <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">${useUsdAxis ? "按天美元容量走势 ($)" : "按天等效容量走势"}</span>
             ${chartSwitchHtml}
-            <div class="cap-leg-bar" id="capLegBar">${legendHtml}</div>
+            <div class="seg-group compact" id="capQuickPresets">
+              <button type="button" class="seg-btn ${quickMode === "only5h" ? "active" : ""}" data-cappreset="only5h" title="勾选全部池级 5h 线与单模型 5h 参考线，关闭 7d 线">仅看 5h 对比</button>
+              <button type="button" class="seg-btn ${quickMode === "only7d" ? "active" : ""}" data-cappreset="only7d" title="勾选全部池级 7d 线与单模型 7d 参考线，关闭 5h 线">仅看 7d 对比</button>
+              <button type="button" class="seg-btn ${quickMode === "pools" ? "active" : ""}" data-cappreset="pools" title="只看池级 5h/7d 线，关闭单模型参考线">池级总览</button>
+            </div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
             ${dates.length === 1 ? `<span style="font-size:9.2px;color:var(--text-muted);white-space:nowrap;">已记录 1 天，跨天后自动连线</span>` : ""}
             ${spanTabsHtml}
           </div>
+        </div>
+        <div class="cap-leg-rows" id="capLegBar">
+          <div class="cap-leg-row">
+            <span class="cap-leg-grp-lbl">池级线：</span>
+            <div class="cap-leg-bar">${poolLegendHtml}</div>
+          </div>
+          ${modelLegendRowHtml}
         </div>
         ${dates.length === 0 ? `
           <div class="cap-empty-soft">${emptyHint}</div>
@@ -4912,6 +4994,18 @@ function renderHistoryTab(d) {
     const btn = e.target.closest("[data-capmode]");
     if (!btn) return;
     capAllViewMode = btn.dataset.capmode || "ag";
+    renderHistoryTab(d);
+  });
+
+  document.getElementById("capQuickPresets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cappreset]");
+    if (!btn) return;
+    const preset = btn.dataset.cappreset;
+    seriesDefs.forEach((sd) => {
+      if (preset === "only5h") capVisible[sd.key] = (sd.period === "5h");
+      else if (preset === "only7d") capVisible[sd.key] = (sd.period === "7d");
+      else if (preset === "pools") capVisible[sd.key] = !sd.isModel;
+    });
     renderHistoryTab(d);
   });
 
@@ -5102,7 +5196,11 @@ function renderHistoryTab(d) {
         }
         const valParts = [];
         if (entry.usd > 0) valParts.push(`$${entry.usd.toFixed(2)}`);
-        if (entry.tok > 0) valParts.push(`≈${fmtTok(entry.tok)}`);
+        if (sd.isModel) {
+          if (entry.tok > 0) valParts.push(`≈${fmtTok(entry.tok)}`);
+        } else if (entry.usd <= 0 && entry.tok > 0) {
+          valParts.push(`≈${fmtTok(entry.tok)}`);
+        }
         const metaStr = entry.samples > 0 ? `${entry.samples} 样本` : "—";
         ttRows += `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val">${valParts.join(" · ") || "—"}</span><span class="tt-meta">${metaStr}</span></div>`;
       } else {
@@ -5111,7 +5209,7 @@ function renderHistoryTab(d) {
       }
     });
 
-    capTooltip.innerHTML = `<div class="tt-head"><span>${esc(best.dt)}</span><span>美元与等效容量</span></div>${ttRows}`;
+    capTooltip.innerHTML = `<div class="tt-head"><span>${esc(best.dt)}</span><span>${useUsdAxis ? "美元容量" : "等效容量"}</span></div>${ttRows}`;
     const wrapRect = capWrap.getBoundingClientRect();
     const px = (best.x / W) * svgRect.width;
     const py = e.clientY - svgRect.top;

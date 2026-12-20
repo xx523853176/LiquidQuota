@@ -124,6 +124,10 @@ pub struct TelemetryCalib {
     pub recent_samples: HashMap<String, Vec<PoolCapSample>>,
     pub pool_plans: HashMap<String, PoolPlanEpoch>,
     pub ratio_5h_7d_samples: HashMap<String, Vec<(f64, f64, f64)>>,
+    #[serde(default)]
+    pub ratio_window_anchors: HashMap<String, (f64, f64, Option<f64>, Option<f64>)>,
+    #[serde(default)]
+    pub ratio_window_samples: HashMap<String, Vec<(f64, f64, f64)>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1890,6 +1894,79 @@ impl LocalTelemetry {
         turn_log::upsert_unified_turns(&self.data_dir, &batch);
     }
 
+    fn update_ratio_window_state(&mut self, base_pool: &str, now_ts: f64) {
+        let wk_pool = format!("{base_pool}_wk");
+        let Some(a5) = self.calib.pool_anchors.get(base_pool).cloned() else {
+            return;
+        };
+        let Some(a7) = self.calib.pool_anchors.get(&wk_pool).cloned() else {
+            return;
+        };
+        let r5 = a5.reset_ts;
+        let r7 = a7.reset_ts;
+        let reset_diff = |a: Option<f64>, b: Option<f64>| -> bool {
+            match (a, b) {
+                (Some(x), Some(y)) => (x - y).abs() > 120.0,
+                _ => false,
+            }
+        };
+        let Some((start_5h, start_7d, anc_r5, anc_r7)) =
+            self.calib.ratio_window_anchors.get(base_pool).copied()
+        else {
+            self.calib
+                .ratio_window_anchors
+                .insert(base_pool.to_string(), (a5.pct, a7.pct, r5, r7));
+            return;
+        };
+        if reset_diff(anc_r5, r5)
+            || reset_diff(anc_r7, r7)
+            || a5.pct < start_5h - 2.0
+            || a7.pct < start_7d - 2.0
+        {
+            self.calib
+                .ratio_window_anchors
+                .insert(base_pool.to_string(), (a5.pct, a7.pct, r5, r7));
+            return;
+        }
+        let merged_r5 = r5.or(anc_r5);
+        let merged_r7 = r7.or(anc_r7);
+        if merged_r5 != anc_r5 || merged_r7 != anc_r7 {
+            self.calib.ratio_window_anchors.insert(
+                base_pool.to_string(),
+                (start_5h, start_7d, merged_r5, merged_r7),
+            );
+        }
+        let cum_5h = a5.pct - start_5h;
+        let cum_7d = a7.pct - start_7d;
+        if cum_5h >= 15.0 && cum_7d > 0.0 && (1.0..=50.0).contains(&(cum_5h / cum_7d)) {
+            let wlist = self
+                .calib
+                .ratio_window_samples
+                .entry(base_pool.to_string())
+                .or_default();
+            let same_window = wlist.last().map_or(false, |&(p5, p7, pts)| {
+                let mono = cum_5h >= p5 - 1e-6 && cum_7d >= p7 - 1e-6;
+                let within_5h = (now_ts - pts).abs() <= 18_120.0;
+                let same_reset = match merged_r5 {
+                    Some(rv) => pts >= rv - 18_060.0,
+                    None => true,
+                };
+                mono && within_5h && same_reset
+            });
+            if same_window {
+                if let Some(last) = wlist.last_mut() {
+                    *last = (cum_5h, cum_7d, now_ts);
+                }
+            } else {
+                wlist.push((cum_5h, cum_7d, now_ts));
+                if wlist.len() > 60 {
+                    let excess = wlist.len() - 60;
+                    wlist.drain(0..excess);
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     pub fn record_quota_observation(
         &mut self,
@@ -1977,6 +2054,8 @@ impl LocalTelemetry {
                     self.calib.recent_samples.remove(&key);
                 }
                 self.calib.ratio_5h_7d_samples.remove(base_pool);
+                self.calib.ratio_window_anchors.remove(base_pool);
+                self.calib.ratio_window_samples.remove(base_pool);
             }
         }
         let active_plan = self
@@ -1996,6 +2075,7 @@ impl LocalTelemetry {
                     cold_anchor: true,
                 },
             );
+            self.update_ratio_window_state(base_pool, now_ts);
             save_calib(&self.calib);
             return false;
         };
@@ -2004,7 +2084,7 @@ impl LocalTelemetry {
             (Some(a), Some(b)) => (a - b).abs() > 120.0,
             _ => false,
         };
-        if new_pct < prev.pct || reset_changed {
+        if reset_changed {
             self.calib.pool_anchors.insert(
                 obs_pool.to_string(),
                 PoolObsAnchor {
@@ -2014,7 +2094,54 @@ impl LocalTelemetry {
                     cold_anchor: true,
                 },
             );
+            self.update_ratio_window_state(base_pool, now_ts);
             save_calib(&self.calib);
+            return false;
+        }
+        if new_pct < prev.pct {
+            // 同一未重置周期内轻微短暂回弹（<=2.0%）保持单调最大包络，防止读数抖动误触冷锚点
+            if prev.pct - new_pct <= 2.0 {
+                if prev.reset_ts.is_none() && reset_ts.is_some() {
+                    if let Some(a) = self.calib.pool_anchors.get_mut(obs_pool) {
+                        a.reset_ts = reset_ts;
+                        save_calib(&self.calib);
+                    }
+                }
+                return false;
+            }
+            self.calib.pool_anchors.insert(
+                obs_pool.to_string(),
+                PoolObsAnchor {
+                    pct: new_pct,
+                    ts: now_ts,
+                    reset_ts,
+                    cold_anchor: true,
+                },
+            );
+            self.update_ratio_window_state(base_pool, now_ts);
+            save_calib(&self.calib);
+            return false;
+        }
+
+        let merged_reset_ts = reset_ts.or(prev.reset_ts);
+        let advance_anchor = |calib: &mut TelemetryCalib| {
+            calib.pool_anchors.insert(
+                obs_pool.to_string(),
+                PoolObsAnchor {
+                    pct: new_pct,
+                    ts: now_ts,
+                    reset_ts: merged_reset_ts,
+                    cold_anchor: false,
+                },
+            );
+        };
+
+        // 额度耗尽（>=99.9%，可能开启了 AI 积分超额）：更新锚点后停止该周期后续容量样本累计
+        if new_pct >= 99.9 {
+            if prev.pct < 99.9 || (prev.reset_ts.is_none() && reset_ts.is_some()) || prev.cold_anchor {
+                advance_anchor(&mut self.calib);
+                save_calib(&self.calib);
+            }
             return false;
         }
 
@@ -2035,21 +2162,9 @@ impl LocalTelemetry {
             return false;
         }
 
-        let merged_reset_ts = reset_ts.or(prev.reset_ts);
-        let advance_anchor = |calib: &mut TelemetryCalib| {
-            calib.pool_anchors.insert(
-                obs_pool.to_string(),
-                PoolObsAnchor {
-                    pct: new_pct,
-                    ts: now_ts,
-                    reset_ts: merged_reset_ts,
-                    cold_anchor: false,
-                },
-            );
-        };
-
         if prev.cold_anchor && delta_pct >= 0.9 && (delta_pct - delta_pct.round()).abs() < 0.05 {
             advance_anchor(&mut self.calib);
+            self.update_ratio_window_state(base_pool, now_ts);
             save_calib(&self.calib);
             return false;
         }
@@ -2183,6 +2298,7 @@ impl LocalTelemetry {
         }
 
         advance_anchor(&mut self.calib);
+        self.update_ratio_window_state(base_pool, now_ts);
 
         if is_pure_dominant {
             let target_map = if is_weekly {
@@ -4068,17 +4184,29 @@ impl LocalTelemetry {
             };
 
             let ratio_5h_7d_k = if is_weekly {
-                self.calib.ratio_5h_7d_samples.get(pool).and_then(|vec| {
-                    let pairs: Vec<(f64, f64)> = vec
-                        .iter()
+                let filter_epoch = |vec: &Vec<(f64, f64, f64)>| -> Vec<(f64, f64)> {
+                    vec.iter()
                         .filter(|(_, _, ts)| {
                             plan_state.epoch < 2
                                 || plan_state.since_ts <= 0.0
                                 || *ts >= plan_state.since_ts - 1.0
                         })
                         .map(|&(d5, d7, _)| (d5, d7))
-                        .collect();
-                    estimate_weekly_ratio_k(&pairs).map(|(k, _)| k)
+                        .collect()
+                };
+                let win_k = self.calib.ratio_window_samples.get(pool).and_then(|vec| {
+                    let pairs = filter_epoch(vec);
+                    if pairs.len() >= 2 {
+                        estimate_weekly_ratio_k(&pairs).map(|(k, _)| k)
+                    } else {
+                        None
+                    }
+                });
+                win_k.or_else(|| {
+                    self.calib.ratio_5h_7d_samples.get(pool).and_then(|vec| {
+                        let pairs = filter_epoch(vec);
+                        estimate_weekly_ratio_k(&pairs).map(|(k, _)| k)
+                    })
                 })
             } else {
                 None
@@ -6857,6 +6985,94 @@ mod tests {
         });
         let ins_5h = tel.build_insights("ag_gem", "5h", "auto");
         assert!(ins_5h.turn_details.iter().any(|t| t.input_tokens == 999));
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn test_window_ratio_samples_and_antidistortion_safeguards() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "gem_quota_window_ratio_safeguard_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let data_dir = tmp_root.join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+        let now = now_unix_secs();
+        let reset_w1 = now - 20_000.0;
+        let reset_w2 = now + 10_000.0;
+        let reset_7d = now + 500_000.0;
+
+        let push_ev = |tel: &mut LocalTelemetry, ts: f64, in_tok: u64| {
+            tel.events.push(TokenEvent {
+                ts,
+                model: "gemini-4-neon".to_string(),
+                pool: "ag_gem".to_string(),
+                input_tokens: in_tok,
+                cache_read_tokens: 0,
+                output_tokens: 0,
+                session_id: "s-win".to_string(),
+                is_cache_drop: false,
+            });
+        };
+
+        // 注入一条早期的失真小步长样本（k = 30x），验证窗口样本达 2 条后优先使用窗口样本而非它
+        tel.calib
+            .ratio_5h_7d_samples
+            .entry("ag_gem".to_string())
+            .or_default()
+            .push((30.0, 1.0, now - 40_000.0));
+
+        // 窗口 1（5h = 0 -> 11.2 -> 16.0 -> 24.0，7d = 0 -> 1.12 -> 1.6 -> 2.4，真实倍率 K = 10）
+        assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 0.0, Some(reset_w1), now - 35_000.0, "PRO"));
+        assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", 0.0, Some(reset_7d), now - 35_000.0, "PRO"));
+        push_ev(&mut tel, now - 34_500.0, 100_000);
+        assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 11.2, Some(reset_w1), now - 34_000.0, "PRO"));
+        assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", 1.12, Some(reset_7d), now - 34_000.0, "PRO"));
+        assert!(tel.calib.ratio_window_samples.get("ag_gem").map_or(0, |v| v.len()) == 0);
+
+        // 同一 5h 窗口内两次跨过 15% 门槛，应持续刷新最后一条记录而非重复追加
+        push_ev(&mut tel, now - 33_500.0, 100_000);
+        assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 16.0, Some(reset_w1), now - 33_000.0, "PRO"));
+        assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", 1.6, Some(reset_7d), now - 33_000.0, "PRO"));
+        assert_eq!(tel.calib.ratio_window_samples["ag_gem"].len(), 1);
+
+        push_ev(&mut tel, now - 32_500.0, 100_000);
+        assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 24.0, Some(reset_w1), now - 32_000.0, "PRO"));
+        assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", 2.4, Some(reset_7d), now - 32_000.0, "PRO"));
+        assert_eq!(tel.calib.ratio_window_samples["ag_gem"].len(), 1);
+        assert!((tel.calib.ratio_window_samples["ag_gem"][0].0 - 24.0).abs() < 1e-6);
+
+        // 轻微短暂回弹（24.0 -> 22.5 <= 2.0，reset_ts 未变）保持单调最大包络，不重置锚点
+        assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 22.5, Some(reset_w1), now - 31_000.0, "PRO"));
+        assert!((tel.calib.pool_anchors["ag_gem"].pct - 24.0).abs() < 1e-6);
+        assert!(!tel.calib.pool_anchors["ag_gem"].cold_anchor);
+
+        // 仅有 1 条窗口样本时，回退使用小步长样本（此时受失真小步长样本影响）
+        let caps_1 = tel.build_pool_caps_map(true);
+        assert!(caps_1["ag_gem"].ratio_5h_7d_k.is_some());
+
+        // 窗口 2（reset_ts 切换为 reset_w2，5h = 0 -> 20.2，7d = 2.4 -> 4.42，真实倍率 K = 10）
+        assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 0.0, Some(reset_w2), now - 5_000.0, "PRO"));
+        push_ev(&mut tel, now - 4_500.0, 200_000);
+        assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 20.2, Some(reset_w2), now - 4_000.0, "PRO"));
+        assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", 4.42, Some(reset_7d), now - 4_000.0, "PRO"));
+        assert_eq!(tel.calib.ratio_window_samples["ag_gem"].len(), 2);
+
+        // >= 2 条窗口样本时，优先使用高精度窗口样本，精准收敛到 K = 10.0
+        let caps_2 = tel.build_pool_caps_map(true);
+        let k2 = caps_2["ag_gem"].ratio_5h_7d_k.unwrap();
+        assert!((k2 - 10.0).abs() < 0.1, "expected k≈10.0, got {k2}");
+
+        // 额度耗尽 >= 99.9%：更新锚点后停止该周期后续样本累计
+        let samples_before_exh = tel.calib.recent_samples["ag_gem"].len();
+        push_ev(&mut tel, now - 3_500.0, 5_000_000);
+        assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 100.0, Some(reset_w2), now - 3_000.0, "PRO"));
+        assert!((tel.calib.pool_anchors["ag_gem"].pct - 100.0).abs() < 1e-6);
+        assert!(!tel.calib.pool_anchors["ag_gem"].cold_anchor);
+        assert_eq!(tel.calib.recent_samples["ag_gem"].len(), samples_before_exh);
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
