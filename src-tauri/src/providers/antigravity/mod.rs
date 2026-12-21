@@ -113,6 +113,10 @@ pub struct PoolPlanEpoch {
 pub struct TelemetryCalib {
     pub models: HashMap<String, ModelCalibEntry>,
     pub weekly_models: HashMap<String, ModelCalibEntry>,
+    #[serde(default)]
+    pub plan_models: HashMap<String, HashMap<String, ModelCalibEntry>>,
+    #[serde(default)]
+    pub plan_weekly_models: HashMap<String, HashMap<String, ModelCalibEntry>>,
     pub pool_anchors: HashMap<String, PoolObsAnchor>,
     pub recent_samples: HashMap<String, Vec<PoolCapSample>>,
     pub pool_plans: HashMap<String, PoolPlanEpoch>,
@@ -361,6 +365,8 @@ pub struct InsightModelRow {
     pub out_per_m: Option<f64>,
     pub composite_per_m: Option<f64>,
     pub r_squared: Option<f64>,
+    #[serde(default)]
+    pub display_r_squared: Option<f64>,
     pub fit_confidence: String,
     pub fit_samples: u32,
     pub fit_mode: String,
@@ -368,6 +374,9 @@ pub struct InsightModelRow {
     pub cap_5h_usd: Option<f64>,
     pub cap_7d_tokens: Option<f64>,
     pub cap_7d_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap_7d_source: Option<String>,
+    pub cap_7d_samples: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -30,24 +30,31 @@ function fmtRatePerM(v, suffix = "", emptyTip = "") {
   return `${str}${suffix}`;
 }
 
-function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "") {
+function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "", displayRSquared = null) {
   const samples = Number(fitSamples || 0);
-  if (rSquared === null || rSquared === undefined || !Number.isFinite(Number(rSquared)) || samples <= 0) {
+  const shownRaw = (displayRSquared !== null && displayRSquared !== undefined && Number.isFinite(Number(displayRSquared)))
+    ? displayRSquared
+    : rSquared;
+  if (shownRaw === null || shownRaw === undefined || !Number.isFinite(Number(shownRaw)) || samples <= 0) {
     const emptyTip = fitMode === "composite_only"
       ? `已采集 ${samples} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
       : `当前已采集 ${samples}/6 次有效样本（满 6 次后自动反推三项单价与拟合度）`;
     return `<span class="fit-badge none" title="${esc(emptyTip)}">待拟合 (${samples}/6)</span>`;
   }
-  const r2 = Math.max(0, Math.min(1, Number(rSquared)));
-  const pct = Math.round(r2 * 100);
+  const dispR2 = Math.max(0, Math.min(1, Number(shownRaw)));
+  const statR2 = (rSquared !== null && rSquared !== undefined && Number.isFinite(Number(rSquared)))
+    ? Math.max(0, Math.min(1, Number(rSquared)))
+    : dispR2;
+  const pct = Math.round(dispR2 * 100);
   const cls = fitConfidence === "high" ? "high" : (fitConfidence === "medium" ? "med" : "low");
+  const dualTip = `统计拟合度 R² = ${statR2.toFixed(2)} · 稳健吻合度 = ${Math.round(dispR2 * 100)}%`;
   if (fitMode === "prior_ratio") {
-    const tip = `R²（官方比例估算）= ${r2.toFixed(2)} · 基于 ${samples} 次样本拟合`;
+    const tip = `${dualTip}（官方比例估算）· 基于 ${samples} 次样本拟合`;
     const priorTip = "缓存命中率高度接近或样本呈台阶分布，已采用官方定价比例先验中心岭回归估算三项单价";
     return `<div class="fit-cell-stack"><span class="fit-badge ${cls}" title="${esc(tip)}">${pct}% (${samples})</span><span class="fit-prior-tag" title="${esc(priorTip)}">官方比例估算</span></div>`;
   }
-  const r2Prefix = fitMode === "composite_only" ? "综合实测拟合度 R²" : "R²";
-  return `<span class="fit-badge ${cls}" title="${r2Prefix} = ${r2.toFixed(2)} · 基于 ${samples} 次样本拟合">${pct}% (${samples})</span>`;
+  const modeTag = fitMode === "composite_only" ? "（综合实测）" : "";
+  return `<span class="fit-badge ${cls}" title="${esc(`${dualTip}${modeTag} · 基于 ${samples} 次样本拟合`)}">${pct}% (${samples})</span>`;
 }
 
 function fmtEstCapCell(tok, usd) {
@@ -126,10 +133,22 @@ function renderEstimateTab(d) {
     const c7 = capsWk[pid] || {};
     const kVal = Number(c7.ratio_5h_7d_k || 0);
     const wCnt = Number(c7.window_ratio_sample_count || 0);
-    const kTip = `5h / 7d 容量联动倍率 K · 高精度大步长窗口已采集 ${wCnt}/2 个（单窗累计 ≥15% 计 1 次，满 2 次后优先采用窗口级联动）`;
-    const kHtml = kVal > 0
-      ? `<span class="est-sec-sub" title="${esc(kTip)}">7d/5h 倍率 ${kVal.toFixed(2)}x</span>`
-      : `<span class="est-sec-sub" title="${esc(kTip)}">窗口联动 ${wCnt}/2</span>`;
+    const u5 = Number(c5.est_capacity_usd || 0);
+    const u7 = Number(c7.est_capacity_usd || 0);
+    const t5 = Number(c5.est_capacity_tokens || 0);
+    const t7 = Number(c7.est_capacity_tokens || 0);
+    const actualRatio = (u5 > 0 && u7 > 0)
+      ? (u7 / u5)
+      : ((t5 > 0 && t7 > 0) ? (t7 / t5) : 0);
+    const kRefTxt = kVal > 0 ? ` · 同步掉电参考倍率 K = ${kVal.toFixed(2)}x` : "";
+    const ratioTip = actualRatio > 0
+      ? `实际容量比来源于 5h 与 7d 各自独立实测${kRefTxt} · 大步长窗口已采集 ${wCnt}/2`
+      : `5h / 7d 容量联动倍率 K · 高精度大步长窗口已采集 ${wCnt}/2 个（单窗累计 ≥15% 计 1 次，满 2 次后优先采用窗口级联动）`;
+    const kHtml = actualRatio > 0
+      ? `<span class="est-sec-sub" title="${esc(ratioTip)}">7d/5h ≈ ${actualRatio.toFixed(2)}x</span>`
+      : (kVal > 0
+          ? `<span class="est-sec-sub" title="${esc(ratioTip)}">7d/5h 倍率 ${kVal.toFixed(2)}x</span>`
+          : `<span class="est-sec-sub" title="${esc(ratioTip)}">窗口联动 ${wCnt}/2</span>`);
     const isCardAct = activePool === "all" && resolvedEstPool === pid;
     return `
       <div class="cap-mini ${isCardAct ? "est-active" : ""}" ${activePool === "all" ? `data-est-pool="${esc(pid)}"` : ""}>
@@ -171,7 +190,7 @@ function renderEstimateTab(d) {
         : (mtokPerCredit >= 0.001 ? mtokPerCredit.toFixed(4) : Number(mtokPerCredit.toPrecision(4)).toString());
       return {
         val: `≈ ${mtokStr} MToken`,
-        sub: `约 ${(mtokPerCredit * 1000).toFixed(1)}K Token / 积分 · 1M ≈ ${baseRate.toFixed(1)} 积分`,
+        sub: `约 ${(mtokPerCredit * 1000).toFixed(1)}K Token / 积分 · 1M ≈ ${baseRate.toFixed(1)} 积分（按标准高缓存配比折算）`,
       };
     }
     return {
@@ -220,7 +239,7 @@ function renderEstimateTab(d) {
         </div>
         <div class="cap-mini-dual">
           ${wbBillingSlotHtml()}
-          <div class="cap-slot">
+          <div class="cap-slot" title="基准采用当前池内 1.0x 综合基准、按标准高缓存配比（95% 命中 / 1% 输出）折算">
             <div class="cap-slot-top"><span class="cap-slot-lbl">预计 1 积分可用量（x1.0）</span><span class="cap-slot-val">${wbPerCreditValHtml.val}</span></div>
             <div class="cap-slot-sub">${wbPerCreditValHtml.sub}</div>
           </div>
@@ -275,6 +294,12 @@ function renderEstimateTab(d) {
                 const cls = mv >= 3.0 ? "high" : "gt";
                 multHtml = `<span class="mult-pill ${cls}" title="1% ≈ ${fmtTok(m.tokens_per_pct)}">${mv.toFixed(2)}x</span>`;
               }
+              const cap7dTip = m.cap_7d_source === "direct"
+                ? "7d 实测直推（基于本机纯模型 7d 掉电样本，美元按实际缓存命中率折算）"
+                : (m.cap_7d_source === "pool_ratio"
+                    ? "按当前池 7d/5h 倍率推算（该模型 7d 独立样本尚不足）"
+                    : "");
+              const cap7dTipAttr = cap7dTip ? ` title="${esc(cap7dTip)}"` : "";
               return `
                 <tr>
                   <td title="${esc(m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${esc(m.display_name || m.model_id)}</td>
@@ -284,8 +309,8 @@ function renderEstimateTab(d) {
                   <td><b>${fmtRatePerM(m.composite_per_m, "%")}</b></td>
                   <td>${multHtml}</td>
                   <td>${fmtEstCapCell(m.cap_5h_tokens, m.cap_5h_usd)}</td>
-                  <td>${fmtEstCapCell(m.cap_7d_tokens, m.cap_7d_usd)}</td>
-                  <td>${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode)}</td>
+                  <td${cap7dTipAttr}>${fmtEstCapCell(m.cap_7d_tokens, m.cap_7d_usd)}</td>
+                  <td>${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
                 </tr>
               `;
             }).join("");
@@ -386,7 +411,7 @@ function renderEstimateTab(d) {
                   reasonTip = `池内已达标，当前模型已采集 ${fitObsCnt}/6 次样本（满 6 次后自动测算实测倍率）`;
                 } else if (m.r_squared === null || m.r_squared === undefined || !Number.isFinite(Number(m.r_squared)) || Number(m.r_squared) < 0.60) {
                   reasonTxt = "拟合度偏低";
-                  reasonTip = "池内已达标，当前模型拟合度偏低（需 R² ≥ 60%），暂不输出实测倍率";
+                  reasonTip = "池内已达标，当前模型统计拟合度 R² 偏低（需 R² ≥ 60%），暂不输出实测倍率";
                 } else if (!hasNom || Number(nom) === 0) {
                   reasonTxt = Number(nom) === 0 ? "免费标称" : "无标称倍率";
                   reasonTip = Number(nom) === 0 ? "官方标称为免费（x0）" : "当前模型缺少官方标称倍率";
@@ -405,7 +430,7 @@ function renderEstimateTab(d) {
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.out_per_m, "", rateEmptyTip)}</td>
                   <td><b>${fmtRatePerM(m.composite_per_m)}</b></td>
                   <td>${multHtml}</td>
-                  <td>${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode)}</td>
+                  <td>${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
                 </tr>
               `;
             }).join("");

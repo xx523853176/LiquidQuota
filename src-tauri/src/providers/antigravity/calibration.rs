@@ -67,6 +67,36 @@ pub(super) fn estimate_trimmed_pool_cap(
     (est_tok, est_usd)
 }
 
+fn fuse_5h_7d_cap(
+    self_val: Option<f64>,
+    val_5h: Option<f64>,
+    k: f64,
+    n_7d_samples: u32,
+) -> Option<f64> {
+    let v5 = val_5h.filter(|&v| v > 0.0)?;
+    let derived = v5 * k;
+    let w_self = (n_7d_samples as f64) / (n_7d_samples as f64 + 8.0);
+    Some(match self_val {
+        Some(sv) if sv > 0.0 => w_self * sv + (1.0 - w_self) * derived,
+        _ => derived,
+    })
+}
+
+fn merge_model_calib_entry(dst: &mut ModelCalibEntry, src: ModelCalibEntry) {
+    dst.sum_weighted += src.sum_weighted;
+    dst.sum_usd += src.sum_usd;
+    dst.sum_pct += src.sum_pct;
+    dst.sum_pct_usd += src.sum_pct_usd;
+    dst.samples = dst.samples.saturating_add(src.samples);
+    if !src.raw_obs.is_empty() {
+        dst.raw_obs.extend(src.raw_obs);
+        if dst.raw_obs.len() > MAX_RAW_OBS_PER_MODEL {
+            let excess = dst.raw_obs.len() - MAX_RAW_OBS_PER_MODEL;
+            dst.raw_obs.drain(0..excess);
+        }
+    }
+}
+
 impl super::LocalTelemetry {
     pub(super) fn backfill_initial_pool_plans(&mut self, data_dir: &Path) {
         let candidates: Vec<(String, String)> = self
@@ -143,6 +173,48 @@ impl super::LocalTelemetry {
             }
         }
         self.history.daily_pool_caps = merged_caps;
+
+        // 将属于该池的旧无套餐单模型校准平滑迁移到 plan_models[norm_plan] / plan_weekly_models[norm_plan]
+        let legacy_5h_keys: Vec<String> = self
+            .calib
+            .models
+            .keys()
+            .filter(|mid| classify_model_pool(mid) == event_pool)
+            .cloned()
+            .collect();
+        for mid in legacy_5h_keys {
+            if let Some(src) = self.calib.models.remove(&mid) {
+                let dst = self
+                    .calib
+                    .plan_models
+                    .entry(norm_plan.clone())
+                    .or_default()
+                    .entry(mid)
+                    .or_default();
+                merge_model_calib_entry(dst, src);
+                changed = true;
+            }
+        }
+        let legacy_wk_keys: Vec<String> = self
+            .calib
+            .weekly_models
+            .keys()
+            .filter(|mid| classify_model_pool(mid) == event_pool)
+            .cloned()
+            .collect();
+        for mid in legacy_wk_keys {
+            if let Some(src) = self.calib.weekly_models.remove(&mid) {
+                let dst = self
+                    .calib
+                    .plan_weekly_models
+                    .entry(norm_plan.clone())
+                    .or_default()
+                    .entry(mid)
+                    .or_default();
+                merge_model_calib_entry(dst, src);
+                changed = true;
+            }
+        }
 
         if changed {
             let _ = atomic_write_json(&data_dir.join("telemetry_calib.json"), &self.calib);
@@ -558,12 +630,25 @@ impl super::LocalTelemetry {
         self.update_ratio_window_state(base_pool, now_ts);
 
         if is_pure_dominant {
-            let target_map = if is_weekly {
-                &mut self.calib.weekly_models
+            let entry = if !active_plan.is_empty() {
+                let plan_bucket = if is_weekly {
+                    &mut self.calib.plan_weekly_models
+                } else {
+                    &mut self.calib.plan_models
+                };
+                plan_bucket
+                    .entry(active_plan.clone())
+                    .or_default()
+                    .entry(dominant_model)
+                    .or_default()
             } else {
-                &mut self.calib.models
+                let target_map = if is_weekly {
+                    &mut self.calib.weekly_models
+                } else {
+                    &mut self.calib.models
+                };
+                target_map.entry(dominant_model).or_default()
             };
-            let entry = target_map.entry(dominant_model).or_default();
             entry.sum_weighted += total_weighted;
             entry.sum_usd += sum_usd;
             entry.sum_pct += delta_pct;
@@ -671,6 +756,77 @@ impl super::LocalTelemetry {
         true
     }
 
+    pub(super) fn active_plan_for_pool(&self, pool: &str) -> String {
+        self.calib
+            .pool_plans
+            .get(pool)
+            .map(|ep| ep.plan.trim().to_ascii_uppercase())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn is_first_epoch_for_pool(&self, pool: &str) -> bool {
+        self.calib
+            .pool_plans
+            .get(pool)
+            .map_or(true, |ep| ep.epoch <= 1 && ep.history.is_empty())
+    }
+
+    pub(super) fn get_model_calib(
+        &self,
+        pool: &str,
+        model_id: &str,
+        is_weekly: bool,
+    ) -> Option<&ModelCalibEntry> {
+        let active_plan = self.active_plan_for_pool(pool);
+        if !active_plan.is_empty() {
+            let plan_bucket = if is_weekly {
+                &self.calib.plan_weekly_models
+            } else {
+                &self.calib.plan_models
+            };
+            if let Some(entry) = plan_bucket.get(&active_plan).and_then(|m| m.get(model_id)) {
+                return Some(entry);
+            }
+            if !self.is_first_epoch_for_pool(pool) {
+                return None;
+            }
+        }
+        let legacy_map = if is_weekly {
+            &self.calib.weekly_models
+        } else {
+            &self.calib.models
+        };
+        legacy_map.get(model_id)
+    }
+
+    fn active_model_calib_map_for_pool(
+        &self,
+        pool: &str,
+        is_weekly: bool,
+    ) -> Option<&HashMap<String, ModelCalibEntry>> {
+        let active_plan = self.active_plan_for_pool(pool);
+        if !active_plan.is_empty() {
+            let plan_bucket = if is_weekly {
+                &self.calib.plan_weekly_models
+            } else {
+                &self.calib.plan_models
+            };
+            if let Some(m) = plan_bucket.get(&active_plan) {
+                if m.keys().any(|mid| classify_model_pool(mid) == pool) {
+                    return Some(m);
+                }
+            }
+            if !self.is_first_epoch_for_pool(pool) {
+                return None;
+            }
+        }
+        Some(if is_weekly {
+            &self.calib.weekly_models
+        } else {
+            &self.calib.models
+        })
+    }
+
     pub(super) fn pool_base_info_in(
         map: &HashMap<String, ModelCalibEntry>,
         pool: &str,
@@ -701,7 +857,8 @@ impl super::LocalTelemetry {
     }
 
     pub(super) fn pool_base_info(&self, pool: &str) -> Option<(f64, String)> {
-        Self::pool_base_info_in(&self.calib.models, pool, false)
+        self.active_model_calib_map_for_pool(pool, false)
+            .and_then(|map| Self::pool_base_info_in(map, pool, false))
     }
 
     pub(super) fn pool_base_tpp(&self, pool: &str) -> Option<f64> {
@@ -735,11 +892,6 @@ impl super::LocalTelemetry {
     ) -> HashMap<String, PoolCapacitySummary> {
         let now = now_unix_secs();
         let cutoff_7d = now - SEVEN_DAYS_SECS;
-        let calib_map = if is_weekly {
-            &self.calib.weekly_models
-        } else {
-            &self.calib.models
-        };
         let ready_fn = if is_weekly {
             is_weekly_calib_ready
         } else {
@@ -753,19 +905,22 @@ impl super::LocalTelemetry {
                 .get(pool)
                 .cloned()
                 .unwrap_or_default();
-            let base = Self::pool_base_info_in(calib_map, pool, is_weekly);
+            let calib_map_opt = self.active_model_calib_map_for_pool(pool, is_weekly);
+            let base = calib_map_opt.and_then(|m| Self::pool_base_info_in(m, pool, is_weekly));
             let mut total_samples = 0u32;
             let mut total_sum_pct = 0.0_f64;
             let mut total_sum_pct_usd = 0.0_f64;
             let mut total_sum_weighted = 0.0_f64;
             let mut total_sum_usd = 0.0_f64;
-            for (mid, c) in calib_map {
-                if classify_model_pool(mid) == pool {
-                    total_samples = total_samples.saturating_add(c.samples);
-                    total_sum_pct += c.sum_pct;
-                    total_sum_pct_usd += c.sum_pct_usd;
-                    total_sum_weighted += c.sum_weighted;
-                    total_sum_usd += c.sum_usd;
+            if let Some(calib_map) = calib_map_opt {
+                for (mid, c) in calib_map {
+                    if classify_model_pool(mid) == pool {
+                        total_samples = total_samples.saturating_add(c.samples);
+                        total_sum_pct += c.sum_pct;
+                        total_sum_pct_usd += c.sum_pct_usd;
+                        total_sum_weighted += c.sum_weighted;
+                        total_sum_usd += c.sum_usd;
+                    }
                 }
             }
             let cap_pool_key = if is_weekly {
@@ -930,7 +1085,42 @@ impl super::LocalTelemetry {
                 }
             }
 
+            let (ratio_5h_7d_k, window_ratio_sample_count) = if is_weekly {
+                let filter_epoch = |vec: &Vec<(f64, f64, f64)>| -> Vec<(f64, f64)> {
+                    vec.iter()
+                        .filter(|(_, _, ts)| {
+                            plan_state.epoch < 2
+                                || plan_state.since_ts <= 0.0
+                                || *ts >= plan_state.since_ts - 1.0
+                        })
+                        .map(|&(d5, d7, _)| (d5, d7))
+                        .collect()
+                };
+                let win_pairs = self
+                    .calib
+                    .ratio_window_samples
+                    .get(pool)
+                    .map(filter_epoch)
+                    .unwrap_or_default();
+                let win_cnt = win_pairs.len() as u32;
+                let win_k = if win_pairs.len() >= 2 {
+                    estimate_weekly_ratio_k(&win_pairs).map(|(k, _)| k)
+                } else {
+                    None
+                };
+                let k = win_k.or_else(|| {
+                    self.calib.ratio_5h_7d_samples.get(pool).and_then(|vec| {
+                        let pairs = filter_epoch(vec);
+                        estimate_weekly_ratio_k(&pairs).map(|(k, _)| k)
+                    })
+                });
+                (k, win_cnt)
+            } else {
+                (None, 0)
+            };
+
             let today_ymd = unix_secs_to_ymd(now);
+            let cap_5h_ref = caps_5h_map.and_then(|m| m.get(pool));
             let mut daily_series: Vec<DailyCapPoint> = {
                 let fallback_hist_plan = plan_state
                     .history
@@ -1062,6 +1252,50 @@ impl super::LocalTelemetry {
                         }
                     }
 
+                    if is_weekly && win_samples < 15 {
+                        let day_plan_matches = is_first_epoch
+                            || plan_state.plan.trim().is_empty()
+                            || cap.plan.eq_ignore_ascii_case(&plan_state.plan);
+                        if day_plan_matches {
+                            if let (Some(k), Some(cap_5h)) = (ratio_5h_7d_k, cap_5h_ref) {
+                                let pt_5h = cap_5h.daily_series.iter().find(|p| {
+                                    p.date_ymd == *date_ymd
+                                        && (cap.plan.trim().is_empty()
+                                            || p.plan.trim().is_empty()
+                                            || p.plan.eq_ignore_ascii_case(&cap.plan))
+                                });
+                                let tok_5h_day = pt_5h
+                                    .and_then(|p| p.est_capacity_tokens)
+                                    .or_else(|| {
+                                        if *date_ymd == today_ymd {
+                                            cap_5h.est_capacity_tokens
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                let usd_5h_day = pt_5h
+                                    .and_then(|p| p.est_capacity_usd)
+                                    .or_else(|| {
+                                        if *date_ymd == today_ymd {
+                                            cap_5h.est_capacity_usd
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                if let Some(fused_tok) =
+                                    fuse_5h_7d_cap(est_tok_opt, tok_5h_day, k, win_samples)
+                                {
+                                    est_tok_opt = Some(fused_tok);
+                                }
+                                if let Some(fused_usd) =
+                                    fuse_5h_7d_cap(est_usd_opt, usd_5h_day, k, win_samples)
+                                {
+                                    est_usd_opt = Some(fused_usd);
+                                }
+                            }
+                        }
+                    }
+
                     let Some(est) = est_tok_opt.filter(|&v| v.is_finite() && v > 0.0) else {
                         continue;
                     };
@@ -1101,66 +1335,26 @@ impl super::LocalTelemetry {
                 by_date.into_values().collect()
             };
 
-            let (ratio_5h_7d_k, window_ratio_sample_count) = if is_weekly {
-                let filter_epoch = |vec: &Vec<(f64, f64, f64)>| -> Vec<(f64, f64)> {
-                    vec.iter()
-                        .filter(|(_, _, ts)| {
-                            plan_state.epoch < 2
-                                || plan_state.since_ts <= 0.0
-                                || *ts >= plan_state.since_ts - 1.0
-                        })
-                        .map(|&(d5, d7, _)| (d5, d7))
-                        .collect()
-                };
-                let win_pairs = self
-                    .calib
-                    .ratio_window_samples
-                    .get(pool)
-                    .map(filter_epoch)
-                    .unwrap_or_default();
-                let win_cnt = win_pairs.len() as u32;
-                let win_k = if win_pairs.len() >= 2 {
-                    estimate_weekly_ratio_k(&win_pairs).map(|(k, _)| k)
-                } else {
-                    None
-                };
-                let k = win_k.or_else(|| {
-                    self.calib.ratio_5h_7d_samples.get(pool).and_then(|vec| {
-                        let pairs = filter_epoch(vec);
-                        estimate_weekly_ratio_k(&pairs).map(|(k, _)| k)
-                    })
-                });
-                (k, win_cnt)
-            } else {
-                (None, 0)
-            };
-
             if is_weekly && n_7d_samples < 15 {
-                if let (Some(k), Some(cap_5h)) = (
-                    ratio_5h_7d_k,
-                    caps_5h_map.and_then(|m| m.get(pool)),
-                ) {
-                    let w_self = (n_7d_samples as f64) / (n_7d_samples as f64 + 8.0);
-                    if let Some(tok_5h) = cap_5h.est_capacity_tokens.filter(|&v| v > 0.0) {
-                        let derived_tok = tok_5h * k;
-                        est_capacity_tokens = Some(match est_capacity_tokens {
-                            Some(self_tok) if self_tok > 0.0 => {
-                                w_self * self_tok + (1.0 - w_self) * derived_tok
-                            }
-                            _ => derived_tok,
-                        });
+                if let (Some(k), Some(cap_5h)) = (ratio_5h_7d_k, cap_5h_ref) {
+                    if let Some(fused_tok) = fuse_5h_7d_cap(
+                        est_capacity_tokens,
+                        cap_5h.est_capacity_tokens,
+                        k,
+                        n_7d_samples,
+                    ) {
+                        est_capacity_tokens = Some(fused_tok);
                         if baseline_model.is_none() {
                             baseline_model = Some("5h/7d 联动估算".to_string());
                         }
                     }
-                    if let Some(usd_5h) = cap_5h.est_capacity_usd.filter(|&v| v > 0.0) {
-                        let derived_usd = usd_5h * k;
-                        est_capacity_usd = Some(match est_capacity_usd {
-                            Some(self_usd) if self_usd > 0.0 => {
-                                w_self * self_usd + (1.0 - w_self) * derived_usd
-                            }
-                            _ => derived_usd,
-                        });
+                    if let Some(fused_usd) = fuse_5h_7d_cap(
+                        est_capacity_usd,
+                        cap_5h.est_capacity_usd,
+                        k,
+                        n_7d_samples,
+                    ) {
+                        est_capacity_usd = Some(fused_usd);
                     }
                 }
             }

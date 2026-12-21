@@ -3,7 +3,7 @@ use super::session_flow::{
 };
 use super::telemetry::{load_calib, load_history};
 use super::*;
-use crate::analytics::{compute_composite_per_m, solve_three_weights};
+use crate::analytics::{solve_three_weights, STANDARD_WEIGHTED_PER_REAL};
 use crate::config::atomic_write_json;
 use crate::pricing::{
     builtin_fallback_pricing, classify_model_pool, default_model_rates, infer_context_limit,
@@ -1366,9 +1366,12 @@ fn test_5h_7d_ratio_fusion_and_model_three_rate_fit() {
         "cap_5h_tokens={:?} expected={expected_cap_5h_tok}",
         row.cap_5h_tokens
     );
-    let (in_r, cr_r, out_r) = model_rates_with_pricing(&tel.pricing, "gemini-4-neon");
-    let blended = compute_composite_per_m(in_r, cr_r, out_r);
-    let expected_cap_5h_usd = (expected_cap_5h_tok / 1_000_000.0) * blended;
+    let calib_5h = tel
+        .get_model_calib("ag_gem", "gemini-4-neon", false)
+        .expect("PRO plan 5h model calib should exist");
+    assert!(tel.calib.plan_models["PRO"].contains_key("gemini-4-neon"));
+    assert!(tel.calib.plan_weekly_models["PRO"].contains_key("gemini-4-neon"));
+    let expected_cap_5h_usd = (calib_5h.sum_usd / calib_5h.sum_pct_usd) * 100.0;
     assert!(
         (row.cap_5h_usd.unwrap() - expected_cap_5h_usd).abs() < 1e-4,
         "cap_5h_usd={:?} expected={expected_cap_5h_usd}",
@@ -1636,7 +1639,7 @@ fn test_collinear_model_fit_degrades_honestly_without_fake_three_rates() {
     assert!(row.in_per_m.unwrap_or(0.0) > 0.0);
     assert!(row.cache_per_m.unwrap_or(-1.0) >= 0.0);
     assert!(row.out_per_m.unwrap_or(0.0) > 0.0);
-    assert!(row.r_squared.unwrap_or(0.0) > 0.5);
+    assert!(row.display_r_squared.unwrap_or(0.0) > 0.5);
     assert!(row.composite_per_m.is_some());
     assert!(row.cap_5h_tokens.is_some());
     assert!(row.cap_5h_usd.is_some());
@@ -1813,6 +1816,241 @@ fn test_window_ratio_samples_and_antidistortion_safeguards() {
     assert!((tel.calib.pool_anchors["ag_gem"].pct - 100.0).abs() < 1e-6);
     assert!(!tel.calib.pool_anchors["ag_gem"].cold_anchor);
     assert_eq!(tel.calib.recent_samples["ag_gem"].len(), samples_before_exh);
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn test_model_7d_direct_priority_and_pool_ratio_fallback() {
+    let tmp_root = std::env::temp_dir().join(format!(
+        "gem_quota_model_7d_direct_vs_pool_ratio_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let data_dir = tmp_root.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+
+    let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+    let now = now_unix_secs();
+
+    // 注入两个 ag_gem 模型近期事件，使其出现在 build_insights("ag_gem", "5h", "auto").models 中
+    for (mid, ts_off) in [("gemini-4-neon", -600.0), ("gemini-3-pro", -300.0)] {
+        tel.events.push(TokenEvent {
+            ts: now + ts_off,
+            model: mid.to_string(),
+            pool: "ag_gem".to_string(),
+            input_tokens: 100_000,
+            cache_read_tokens: 200_000,
+            output_tokens: 5_000,
+            session_id: "s-7d-prio".to_string(),
+            is_cache_drop: false,
+        });
+    }
+
+    // 5h 模型实测校准（均具备 sum_usd > 0 && sum_pct_usd >= 2.0）
+    tel.calib.models.insert(
+        "gemini-4-neon".to_string(),
+        ModelCalibEntry {
+            sum_weighted: 500_000.0, // 5h = 10M tok
+            sum_usd: 1.0,            // 5h = $20.00
+            sum_pct: 5.0,
+            sum_pct_usd: 5.0,
+            samples: 5,
+            raw_obs: vec![],
+        },
+    );
+    tel.calib.models.insert(
+        "gemini-3-pro".to_string(),
+        ModelCalibEntry {
+            sum_weighted: 250_000.0, // 5h = 5M tok
+            sum_usd: 0.75,           // 5h = $15.00
+            sum_pct: 5.0,
+            sum_pct_usd: 5.0,
+            samples: 5,
+            raw_obs: vec![],
+        },
+    );
+
+    // 仅 gemini-4-neon 有足够 7d 实测直推数据（7d = 60M tok, $90.00）
+    tel.calib.weekly_models.insert(
+        "gemini-4-neon".to_string(),
+        ModelCalibEntry {
+            sum_weighted: 3_000_000.0,
+            sum_usd: 4.5,
+            sum_pct: 5.0,
+            sum_pct_usd: 5.0,
+            samples: 4,
+            raw_obs: vec![],
+        },
+    );
+
+    // 池级 5h / 7d 独立样本：pool_5h_usd = $20, pool_7d_usd = $100 => pool_7d / pool_5h = 5.0
+    // ag_gem_wk 提供 15 条样本（达到 >=15 自洽门槛，不触发 <15 融合），同时注入脱节的同步掉电 K = 12.0，验证不会被 K 抢占或误乘
+    let today = unix_secs_to_ymd(now);
+    for i in 0..4 {
+        tel.calib
+            .recent_samples
+            .entry("ag_gem".to_string())
+            .or_default()
+            .push(PoolCapSample {
+                ts: now - 1_000.0 + i as f64 * 10.0,
+                date_ymd: today.clone(),
+                delta_weighted: 200_000.0,
+                delta_usd: 0.4, // 0.4 / 2.0 * 100 = $20
+                delta_pct: 2.0,
+                plan: "PRO".to_string(),
+            });
+    }
+    for i in 0..15 {
+        tel.calib
+            .recent_samples
+            .entry("ag_gem_wk".to_string())
+            .or_default()
+            .push(PoolCapSample {
+                ts: now - 1_000.0 + i as f64 * 10.0,
+                date_ymd: today.clone(),
+                delta_weighted: 1_000_000.0,
+                delta_usd: 2.0, // 2.0 / 2.0 * 100 = $100
+                delta_pct: 2.0,
+                plan: "PRO".to_string(),
+            });
+    }
+    tel.calib
+        .ratio_5h_7d_samples
+        .entry("ag_gem".to_string())
+        .or_default()
+        .push((24.0, 2.0, now - 500.0));
+
+    let ins = tel.build_insights("ag_gem", "5h", "auto");
+    let neon = ins
+        .models
+        .iter()
+        .find(|m| m.model_id == "gemini-4-neon")
+        .unwrap();
+    assert_eq!(neon.cap_7d_source.as_deref(), Some("direct"));
+    assert_eq!(neon.cap_7d_samples, 4);
+    let expected_neon_tok7 = 60_000_000.0 / STANDARD_WEIGHTED_PER_REAL;
+    assert!(
+        (neon.cap_7d_tokens.unwrap() - expected_neon_tok7).abs() < 1e-2,
+        "tok7={:?} expected={expected_neon_tok7}",
+        neon.cap_7d_tokens
+    );
+    assert!((neon.cap_7d_usd.unwrap() - 90.0).abs() < 1e-4);
+
+    let pro = ins
+        .models
+        .iter()
+        .find(|m| m.model_id == "gemini-3-pro")
+        .unwrap();
+    assert_eq!(pro.cap_7d_source.as_deref(), Some("pool_ratio"));
+    assert_eq!(pro.cap_7d_samples, 0);
+    // 兜底优先乘 pool_7d_usd / pool_5h_usd = 100 / 20 = 5.0（而非脱节的 K = 12.0）
+    assert!((pro.cap_5h_usd.unwrap() - 15.0).abs() < 1e-4);
+    assert!((pro.cap_7d_usd.unwrap() - 75.0).abs() < 1e-4);
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn test_plan_isolated_model_calib_and_backfill_migration() {
+    let tmp_root = std::env::temp_dir().join(format!(
+        "gem_quota_plan_model_isolation_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let data_dir = tmp_root.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+
+    let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+    let now = now_unix_secs();
+
+    // 1) 预置旧版无套餐遗留校准（含 ag_gem 与 ag_cg），验证首次识别 PRO 时仅迁移 ag_gem 到 plan_models["PRO"]
+    tel.calib.models.insert(
+        "gemini-2.5-pro".to_string(),
+        ModelCalibEntry {
+            sum_weighted: 100_000.0,
+            sum_usd: 0.25,
+            sum_pct: 2.0,
+            sum_pct_usd: 2.0,
+            samples: 2,
+            raw_obs: vec![],
+        },
+    );
+    tel.calib.models.insert(
+        "claude-sonnet-4-6".to_string(),
+        ModelCalibEntry {
+            sum_weighted: 120_000.0,
+            sum_usd: 0.36,
+            sum_pct: 3.0,
+            sum_pct_usd: 3.0,
+            samples: 3,
+            raw_obs: vec![],
+        },
+    );
+    tel.calib.weekly_models.insert(
+        "gemini-2.5-pro".to_string(),
+        ModelCalibEntry {
+            sum_weighted: 500_000.0,
+            sum_usd: 1.0,
+            sum_pct: 2.0,
+            sum_pct_usd: 2.0,
+            samples: 2,
+            raw_obs: vec![],
+        },
+    );
+
+    // PRO 阶段写入 gemini-2.5-pro 5h & 7d 观测
+    let r_pro = now + 10_000.0;
+    let r_7d = now + 500_000.0;
+    assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 10.0, Some(r_pro), now - 5_000.0, "PRO"));
+    assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 11.0, Some(r_pro), now - 4_900.0, "PRO"));
+    assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", 1.0, Some(r_7d), now - 4_900.0, "PRO"));
+    // 迁移后旧 models 中 ag_gem 已移入 plan_models["PRO"]，ag_cg 仍保留在 legacy models
+    assert!(!tel.calib.models.contains_key("gemini-2.5-pro"));
+    assert!(tel.calib.models.contains_key("claude-sonnet-4-6"));
+    assert_eq!(tel.calib.plan_models["PRO"]["gemini-2.5-pro"].samples, 2);
+    assert_eq!(tel.calib.plan_weekly_models["PRO"]["gemini-2.5-pro"].samples, 2);
+
+    let push_gem = |tel: &mut LocalTelemetry, ts: f64, in_tok: u64| {
+        tel.events.push(TokenEvent {
+            ts,
+            model: "gemini-2.5-pro".to_string(),
+            pool: "ag_gem".to_string(),
+            input_tokens: in_tok,
+            cache_read_tokens: 0,
+            output_tokens: 0,
+            session_id: "s-plan-iso".to_string(),
+            is_cache_drop: false,
+        });
+    };
+    push_gem(&mut tel, now - 4_500.0, 200_000);
+    assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 14.0, Some(r_pro), now - 4_400.0, "PRO"));
+    assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem_wk", 1.5, Some(r_7d), now - 4_400.0, "PRO"));
+    assert_eq!(tel.calib.plan_models["PRO"]["gemini-2.5-pro"].samples, 3);
+    assert_eq!(tel.calib.plan_weekly_models["PRO"]["gemini-2.5-pro"].samples, 3);
+    let pro_sum_pct = tel.calib.plan_models["PRO"]["gemini-2.5-pro"].sum_pct;
+
+    // 2) 切换到 ULTRA：绝不清空 PRO 的 plan_models / plan_weekly_models；且在 ULTRA 下读取不到 PRO 模型校准
+    assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 0.0, Some(r_pro), now - 3_000.0, "ULTRA"));
+    assert_eq!(tel.calib.plan_models["PRO"]["gemini-2.5-pro"].samples, 3);
+    assert_eq!(tel.calib.plan_weekly_models["PRO"]["gemini-2.5-pro"].samples, 3);
+    assert!(tel.get_model_calib("ag_gem", "gemini-2.5-pro", false).is_none());
+    assert!(tel.get_model_calib("ag_gem", "gemini-2.5-pro", true).is_none());
+
+    // ULTRA 下写入独立观测
+    assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 1.0, Some(r_pro), now - 2_900.0, "ULTRA"));
+    push_gem(&mut tel, now - 2_500.0, 400_000);
+    assert!(tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 2.0, Some(r_pro), now - 2_400.0, "ULTRA"));
+    assert_eq!(tel.calib.plan_models["ULTRA"]["gemini-2.5-pro"].samples, 1);
+    assert_eq!(tel.calib.plan_models["PRO"]["gemini-2.5-pro"].samples, 3);
+    assert!((tel.calib.plan_models["PRO"]["gemini-2.5-pro"].sum_pct - pro_sum_pct).abs() < 1e-9);
+
+    // 3) 切回 PRO：原 PRO 校准完好保留且不混入 ULTRA 数据
+    assert!(!tel.record_quota_observation_with_plan(&data_dir, "ag_gem", 14.0, Some(r_pro), now - 1_000.0, "PRO"));
+    let restored = tel.get_model_calib("ag_gem", "gemini-2.5-pro", false).unwrap();
+    assert_eq!(restored.samples, 3);
+    assert!((restored.sum_pct - pro_sum_pct).abs() < 1e-9);
+    assert_eq!(tel.calib.plan_models["ULTRA"]["gemini-2.5-pro"].samples, 1);
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

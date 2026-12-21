@@ -10,6 +10,9 @@ pub const MIN_THREE_RATE_FIT_SAMPLES: usize = 6;
 pub const COMPOSITE_IN_WEIGHT: f64 = 0.99 * 0.05;
 pub const COMPOSITE_CACHE_WEIGHT: f64 = 0.99 * 0.95;
 pub const COMPOSITE_OUT_WEIGHT: f64 = 0.01;
+/// 标准 95% 缓存命中、1% 输出配比下，每 1 个真实总 Token 对应的加权等效 Token 数
+pub const STANDARD_WEIGHTED_PER_REAL: f64 =
+    COMPOSITE_IN_WEIGHT * 1.0 + COMPOSITE_CACHE_WEIGHT * 0.1 + COMPOSITE_OUT_WEIGHT * 4.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -27,6 +30,7 @@ pub struct ThreeRateFit {
     pub out_per_m: f64,
     pub composite_per_m: f64,
     pub r_squared: f64,
+    pub display_r_squared: f64,
     pub sample_count: u32,
     pub confidence: String,
     pub three_rate_reliable: bool,
@@ -559,17 +563,18 @@ pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
     } else {
         0.0
     };
-    let r_squared = classic_r2.max(wmape_acc);
+    let display_r_squared = classic_r2.max(wmape_acc);
 
     let sample_count = samples.len() as u32;
-    let confidence = fit_confidence(r_squared, sample_count);
+    let confidence = fit_confidence(display_r_squared, sample_count);
 
     Some(ThreeRateFit {
         in_per_m: 0.0,
         cache_per_m: 0.0,
         out_per_m: 0.0,
         composite_per_m: k,
-        r_squared,
+        r_squared: classic_r2,
+        display_r_squared,
         sample_count,
         confidence,
         three_rate_reliable: false,
@@ -651,7 +656,8 @@ pub fn fit_three_rates_with_prior(
                         cache_per_m: w_clamped[1],
                         out_per_m: w_clamped[2],
                         composite_per_m,
-                        r_squared: robust_r2,
+                        r_squared: classic_r2,
+                        display_r_squared: robust_r2,
                         sample_count,
                         confidence,
                         three_rate_reliable: true,
@@ -683,21 +689,22 @@ pub fn fit_three_rates_with_prior(
         r = r0;
     }
     refresh_huber_weights(&samples, &mut prior_weights, r, y_scale);
-    let Some((_classic_r2, _wmape_acc, r_squared)) =
+    let Some((classic_r2, _wmape_acc, display_r_squared)) =
         compute_robust_r_squared(&samples, &prior_weights, r)
     else {
         return fit_composite_only(obs);
     };
 
     let composite_per_m = compute_composite_per_m(r[0], r[1], r[2]);
-    let confidence = fit_confidence(r_squared, sample_count);
+    let confidence = fit_confidence(display_r_squared, sample_count);
 
     Some(ThreeRateFit {
         in_per_m: r[0],
         cache_per_m: r[1],
         out_per_m: r[2],
         composite_per_m,
-        r_squared,
+        r_squared: classic_r2,
+        display_r_squared,
         sample_count,
         confidence,
         three_rate_reliable: true,
@@ -779,7 +786,10 @@ pub fn compute_wb_empirical_multipliers(
         return (None, HashMap::new());
     };
     let mut out = HashMap::with_capacity(valid.len());
-    for (id, comp, nom_opt, _, _) in valid {
+    for (id, comp, nom_opt, r2, cnt) in valid {
+        if !r2.is_finite() || r2 < 0.60 || cnt < 6 {
+            continue;
+        }
         let est_mult = comp / k_base;
         let dev_pct = nom_opt
             .filter(|n| n.is_finite() && *n > 0.0)
@@ -956,7 +966,7 @@ mod tests {
         assert!((prior_fit.out_per_m - 15.0).abs() < 0.5, "out={}", prior_fit.out_per_m);
         assert!(prior_fit.r_squared >= 0.95, "r2={}", prior_fit.r_squared);
 
-        // 3) 60 个整数台阶量化样本（经典 R² 被台阶击穿为 0），wmape_acc 兜底使拟合度不再归零
+        // 3) 60 个整数台阶量化样本（经典 R² 被台阶击穿为 0），r_squared 严格守门、display_r_squared 稳健展示
         let step_obs: Vec<RawCalibObs> = (0..60)
             .map(|i| {
                 let d_in = 80_000.0 + ((i % 3) as f64) * 10_000.0;
@@ -975,7 +985,8 @@ mod tests {
         assert!(step_fit.three_rate_reliable);
         assert_eq!(step_fit.fit_mode, "prior_ratio");
         assert!(step_fit.in_per_m > 0.0 && step_fit.cache_per_m >= 0.0 && step_fit.out_per_m > 0.0);
-        assert!(step_fit.r_squared >= 0.80, "step r2={}", step_fit.r_squared);
+        assert!(step_fit.r_squared < 0.60, "strict classic_r2={}", step_fit.r_squared);
+        assert!(step_fit.display_r_squared >= 0.80, "step display_r2={}", step_fit.display_r_squared);
     }
 
     #[test]
@@ -992,11 +1003,13 @@ mod tests {
         assert_eq!(cnt, 6);
         assert!((k - 10.0).abs() < 0.1, "k={k}");
 
-        // 无 1.0x 模型（只有 x0.11 / x0.50 / x2.00），其中 x0.50 实测偏高 +30%
+        // 无 1.0x 模型（只有 x0.11 / x0.50 / x2.00），其中 x0.50 实测偏高 +30%，另混入低 R² 与低样本模型
         let items = vec![
             ("flash".to_string(), 0.22, Some(0.11), 0.92, 12), // k_i = 2.0
             ("mid".to_string(), 1.30, Some(0.50), 0.88, 10),   // k_i = 2.6 (+30%)
             ("pro".to_string(), 4.00, Some(2.00), 0.75, 6),    // k_i = 2.0
+            ("noisy".to_string(), 5.00, Some(1.00), 0.42, 12), // 低 R²，不应输出 est_mult
+            ("few".to_string(), 2.00, Some(1.00), 0.95, 4),    // 样本不足，不应输出 est_mult
         ];
         let (base_opt, mults) = compute_wb_empirical_multipliers(&items);
         let base = base_opt.expect("median base");
@@ -1007,6 +1020,8 @@ mod tests {
         assert!((mults["mid"].1.unwrap() - 30.0).abs() < 1e-6);
         assert!((mults["pro"].0 - 2.00).abs() < 1e-9);
         assert!(mults["pro"].1.unwrap().abs() < 1e-9);
+        assert!(!mults.contains_key("noisy"));
+        assert!(!mults.contains_key("few"));
 
         // 不足 3 个达标模型（仅 2 个高可信 + 1 个样本不足/低 R²）-> 返回 (None, empty)，不输出假偏离
         let insufficient = vec![

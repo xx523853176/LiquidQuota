@@ -17,11 +17,12 @@ use std::sync::Mutex as StdMutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::analytics::{
-    compute_wb_empirical_multipliers, fit_three_rates, RawCalibObs, ThreeRateFit,
-    COMPOSITE_CACHE_WEIGHT, COMPOSITE_IN_WEIGHT, COMPOSITE_OUT_WEIGHT,
+    compute_wb_empirical_multipliers, fit_three_rates_with_prior, RawCalibObs, ThreeRateFit,
 };
 use crate::models::UnifiedTurn;
-use crate::pricing::{lookup_model_rates, PricingCache};
+use crate::pricing::{
+    builtin_fallback_pricing, load_pricing, lookup_model_rates, PricingCache,
+};
 use crate::turn_log;
 use chrono::{Local, TimeZone};
 
@@ -115,6 +116,7 @@ pub struct WbModelStat {
     pub est_multiplier: Option<f64>,
     pub multiplier_dev_pct: Option<f64>,
     pub r_squared: Option<f64>,
+    pub display_r_squared: Option<f64>,
     pub fit_confidence: String,
     pub fit_samples: u32,
     pub fit_mode: String,
@@ -165,6 +167,7 @@ pub struct WbDailyModelRate {
     pub display_name: String,
     pub composite_per_m: f64,
     pub r_squared: f64,
+    pub display_r_squared: f64,
     pub sample_count: u32,
 }
 
@@ -1531,6 +1534,11 @@ impl WorkbuddyTelemetry {
             });
         }
 
+        let pricing = self
+            .data_dir
+            .as_deref()
+            .map(load_pricing)
+            .unwrap_or_else(builtin_fallback_pricing);
         let mut model_fits: HashMap<String, ThreeRateFit> = HashMap::new();
         for (model, mut rows) in model_obs_acc {
             rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -1565,7 +1573,8 @@ impl WorkbuddyTelemetry {
                     }
                 }
             };
-            if let Some(fit) = fit_three_rates(&chosen_obs) {
+            let prior = lookup_model_rates(&pricing, base_model_id(&model));
+            if let Some(fit) = fit_three_rates_with_prior(&chosen_obs, prior) {
                 model_fits.insert(model, fit);
             }
         }
@@ -1623,6 +1632,7 @@ impl WorkbuddyTelemetry {
                     est_multiplier: mult_entry.map(|(m, _)| round4(*m)),
                     multiplier_dev_pct: mult_entry.and_then(|(_, d)| d.map(round2)),
                     r_squared: fit.map(|f| round4(f.r_squared)),
+                    display_r_squared: fit.map(|f| round4(f.display_r_squared)),
                     fit_confidence: fit.map(|f| f.confidence.clone()).unwrap_or_default(),
                     fit_samples: fit.map(|f| f.sample_count).unwrap_or(0),
                     fit_mode: fit.map(|f| f.fit_mode.clone()).unwrap_or_default(),
@@ -1661,14 +1671,15 @@ impl WorkbuddyTelemetry {
                     }
                 }
                 let sample_count = obs_vec.len() as u32;
-                let (comp_opt, r2) = if obs_vec.len() >= 6 {
-                    if let Some(f) = fit_three_rates(&obs_vec) {
-                        (Some(f.composite_per_m), f.r_squared)
+                let (comp_opt, r2, disp_r2) = if obs_vec.len() >= 6 {
+                    let prior = lookup_model_rates(&pricing, base_model_id(&model));
+                    if let Some(f) = fit_three_rates_with_prior(&obs_vec, prior) {
+                        (Some(f.composite_per_m), f.r_squared, f.display_r_squared)
                     } else {
-                        (None, 0.0)
+                        (None, 0.0, 0.0)
                     }
                 } else {
-                    (None, 0.0)
+                    (None, 0.0, 0.0)
                 };
                 let composite_per_m = match comp_opt {
                     Some(c) if c.is_finite() && c > 0.0 => c,
@@ -1677,6 +1688,14 @@ impl WorkbuddyTelemetry {
                         let sum_in: f64 = obs_vec.iter().map(|o| o.d_in).sum();
                         let sum_hit: f64 = obs_vec.iter().map(|o| o.d_cr).sum();
                         let sum_out: f64 = obs_vec.iter().map(|o| o.d_out).sum();
+                        let fallback_total_rate = || -> Option<f64> {
+                            let total_tok = sum_in + sum_hit + sum_out;
+                            if total_tok > 0.0 {
+                                Some((sum_cr / total_tok) * 1_000_000.0)
+                            } else {
+                                None
+                            }
+                        };
                         if let Some(gf) = model_fits
                             .get(&model)
                             .filter(|gf| gf.three_rate_reliable && gf.composite_per_m > 0.0)
@@ -1688,23 +1707,15 @@ impl WorkbuddyTelemetry {
                             if expected > 0.0 {
                                 gf.composite_per_m * (sum_cr / expected)
                             } else {
-                                let w_tok = sum_in * COMPOSITE_IN_WEIGHT
-                                    + sum_hit * COMPOSITE_CACHE_WEIGHT
-                                    + sum_out * COMPOSITE_OUT_WEIGHT;
-                                if w_tok > 0.0 {
-                                    (sum_cr / w_tok) * 1_000_000.0
-                                } else {
-                                    return None;
+                                match fallback_total_rate() {
+                                    Some(v) => v,
+                                    None => return None,
                                 }
                             }
                         } else {
-                            let w_tok = sum_in * COMPOSITE_IN_WEIGHT
-                                + sum_hit * COMPOSITE_CACHE_WEIGHT
-                                + sum_out * COMPOSITE_OUT_WEIGHT;
-                            if w_tok > 0.0 {
-                                (sum_cr / w_tok) * 1_000_000.0
-                            } else {
-                                return None;
+                            match fallback_total_rate() {
+                                Some(v) => v,
+                                None => return None,
                             }
                         }
                     }
@@ -1719,6 +1730,7 @@ impl WorkbuddyTelemetry {
                     display_name,
                     composite_per_m: round4(composite_per_m),
                     r_squared: round4(r2),
+                    display_r_squared: round4(disp_r2),
                     sample_count,
                 })
             })
@@ -2786,7 +2798,7 @@ mod tests {
         assert!(m_high.in_per_m.unwrap_or(0.0) > 0.0);
         assert!(m_high.cache_per_m.unwrap_or(-1.0) >= 0.0);
         assert!(m_high.out_per_m.unwrap_or(0.0) > 0.0);
-        assert!(m_high.r_squared.unwrap_or(0.0) > 0.5);
+        assert!(m_high.display_r_squared.unwrap_or(0.0) > 0.5);
         assert!(m_high.composite_per_m.is_some());
 
         let m_none = s.models.iter().find(|m| m.model == "claude-sonnet-4").unwrap();
@@ -3028,6 +3040,63 @@ mod tests {
         let s3 = tel.summary();
         assert_eq!(s3.total_requests, 4);
         assert_ne!(tel.signature(), sig1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn low_sample_daily_model_rate_uses_real_total_tokens_not_weighted() {
+        let root = std::env::temp_dir().join(format!("wb_tel_low_sample_rate_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        // 当日仅 2 条请求（< 6，无全局拟合），每条 1M 总 token（900k 缓存命中 + 100k 未命中），各扣 1.0 积分
+        let jsonl = format!(
+            "{}\n{}\n",
+            format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r1","model":"test-low-sample","rawUsage":{{"prompt_tokens":1000000,"prompt_cache_hit_tokens":900000,"completion_tokens":0}}}}}}"#,
+                now_ms - 20_000
+            ),
+            format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r2","model":"test-low-sample","rawUsage":{{"prompt_tokens":1000000,"prompt_cache_hit_tokens":900000,"completion_tokens":0}}}}}}"#,
+                now_ms - 10_000
+            ),
+        );
+        write_file(&root.join("projects").join("ws").join("low.jsonl"), &jsonl);
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('s1','completed',?1,?1,0,'test-low-sample')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s1',?1,?2)",
+                rusqlite::params![now_ms, r#"{"r1":1.0,"r2":1.0}"#],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+        let rate = s
+            .daily_model_rates
+            .iter()
+            .find(|r| r.model == "test-low-sample")
+            .expect("daily rate should exist");
+        assert_eq!(rate.sample_count, 2);
+        // 真实总 token 口径：2.0 积分 / 2.0M total_tok = 1.0 积分/M（绝非 0.9405 误当权重算出的 ~1.1745）
+        assert!(
+            (rate.composite_per_m - 1.0).abs() < 1e-4,
+            "expected 1.0, got {}",
+            rate.composite_per_m
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

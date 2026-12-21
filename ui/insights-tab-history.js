@@ -447,7 +447,7 @@ function renderHistoryTab(d) {
       series: wbSeriesDefs,
       minMaxFloor: 1.0,
       formatYTick: (v, isZero) => (isZero ? "0x" : `${v >= 10 ? v.toFixed(1) : v.toFixed(2)}x`),
-      tooltipHeaderRight: "实测倍率 (x)",
+      tooltipHeaderRight: "实测倍率 (x · 相对当前 1.0x 基准)",
       renderTooltipRow: (sd, entry, pv) => {
         if (!entry || pv === undefined) return "";
         const nom = sd.nominalMult;
@@ -463,6 +463,7 @@ function renderHistoryTab(d) {
           }
         }
         subParts.push(`当日 ${Number(entry.sample_count || 0)} 次样本`);
+        subParts.push("按当前 1.0x 基准与标准高缓存配比折算");
         return `<div class="tt-wb-item"><div class="tt-wb-top"><span class="tt-wb-name"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${sd.color};flex-shrink:0;"></span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;">${esc(sd.label)}</span></span><span class="tt-wb-val">${pv.toFixed(2)}x</span></div><div class="tt-wb-sub">${esc(subParts.join(" · "))}</div></div>`;
       },
     });
@@ -609,6 +610,7 @@ function renderHistoryTab(d) {
     return !sd.isModel;
   };
 
+  const STANDARD_WEIGHTED_PER_REAL = 0.0495 * 1.0 + 0.9405 * 0.1 + 0.01 * 4.0;
   const seriesMaps = new Map();
   let anyQualifiedInData = false;
   let anyVisibleUsd = false;
@@ -634,13 +636,9 @@ function renderHistoryTab(d) {
           if (cutoffDateStr && p.date_ymd < cutoffDateStr) return;
           const ptTok = Number(p.est_capacity_tokens || 0);
           const ptPoolUsd = Number(p.est_capacity_usd || 0);
-          const ratio = is7d
-            ? (poolUsd > 0 && ptPoolUsd > 0
-                ? (ptPoolUsd / poolUsd)
-                : (poolTok > 0 && ptTok > 0 ? (ptTok / poolTok) : 1))
-            : (poolTok > 0 && ptTok > 0
-                ? (ptTok / poolTok)
-                : (poolUsd > 0 && ptPoolUsd > 0 ? (ptPoolUsd / poolUsd) : 1));
+          const ratio = (poolUsd > 0 && ptPoolUsd > 0)
+            ? (ptPoolUsd / poolUsd)
+            : ((poolTok > 0 && ptTok > 0) ? (ptTok / poolTok) : 1);
           const tok = hasModSeries
             ? ptTok
             : (modTok > 0 ? modTok * ratio : 0);
@@ -681,18 +679,22 @@ function renderHistoryTab(d) {
     if (planPoints.length > 0 && isSeriesVisible(sd)) {
       planPoints.forEach((p) => {
         if (!cutoffDateStr || p.date_ymd >= cutoffDateStr) {
-          const tok = Number(p.est_capacity_tokens || 0);
+          const weightedTok = Number(p.est_capacity_tokens || 0);
+          const tok = weightedTok > 0 ? (weightedTok / STANDARD_WEIGHTED_PER_REAL) : 0;
+          const ptPlan = sd.plan || resolveCapPointPlan(p, capObj);
+          const canBackfillUsd = !curPlan || !ptPlan || ptPlan === curPlan;
           const usd = p.est_capacity_usd != null && Number(p.est_capacity_usd) > 0
             ? Number(p.est_capacity_usd)
-            : (usdPerTok > 0 && tok > 0 ? tok * usdPerTok : 0);
+            : (canBackfillUsd && usdPerTok > 0 && weightedTok > 0 ? weightedTok * usdPerTok : 0);
           if (usd > 0) anyVisibleUsd = true;
           allDatesSet.add(p.date_ymd);
           m.set(p.date_ymd, {
             tok,
+            weightedTok,
             usd,
             samples: Number(p.samples || 0),
             window_samples: Number(p.window_samples || 0),
-            plan: sd.plan || resolveCapPointPlan(p, capObj),
+            plan: ptPlan,
           });
         }
       });
@@ -758,7 +760,48 @@ function renderHistoryTab(d) {
     return "";
   })();
 
-  const savedUsd = (Number(d?.cache_read_tokens || 0) / 1_000_000) * 1.15;
+  const savedUsd = (() => {
+    if (d?.cache_saved_usd != null && Number.isFinite(Number(d.cache_saved_usd)) && Number(d.cache_saved_usd) > 0) {
+      return Number(d.cache_saved_usd);
+    }
+    const cacheReadTotal = Number(d?.cache_read_tokens || 0);
+    if (cacheReadTotal <= 0) return 0;
+    let modelSaved = 0;
+    let modelHasUsd = false;
+    (Array.isArray(d?.models) ? d.models : []).forEach((m) => {
+      if (!m || m.pool === "wb" || m.source === "wb") return;
+      if (activePool !== "all" && m.pool !== activePool) return;
+      const cr = Number(m.cache_read_tokens || 0);
+      const usd = Number(m.equiv_usd || 0);
+      if (cr > 0 && usd > 0) {
+        const wTok = Number(m.input_tokens || 0) + cr * 0.1 + Number(m.output_tokens || 0) * 4.0;
+        if (wTok > 0) {
+          modelSaved += (usd / wTok) * 0.9 * cr;
+          modelHasUsd = true;
+        }
+      }
+    });
+    if (modelHasUsd && modelSaved > 0) return modelSaved;
+    const totalUsd = Number(d?.equiv_usd || 0);
+    const totalW = Number(d?.input_tokens || 0) + cacheReadTotal * 0.1 + Number(d?.output_tokens || 0) * 4.0;
+    if (totalUsd > 0 && totalW > 0) {
+      return (totalUsd / totalW) * 0.9 * cacheReadTotal;
+    }
+    let poolUsdSum = 0;
+    let poolTokSum = 0;
+    discoveredPools.forEach((pid) => {
+      const c5 = caps5h[pid];
+      if (c5 && Number(c5.est_capacity_usd || 0) > 0 && Number(c5.est_capacity_tokens || 0) > 0) {
+        poolUsdSum += Number(c5.est_capacity_usd);
+        poolTokSum += Number(c5.est_capacity_tokens);
+      }
+    });
+    if (poolUsdSum > 0 && poolTokSum > 0) {
+      return (poolUsdSum / poolTokSum) * 0.9 * cacheReadTotal;
+    }
+    return 0;
+  })();
+  const savedUsdText = savedUsd > 0 ? `（≈ $${savedUsd.toFixed(2)}）` : "";
   const drops = Number(d?.cache_drop_count || 0);
   const emptyHint = !anyQualifiedInData
     ? "暂无达标额度维度 · 随日常使用自动校准后自动绘制"
@@ -769,7 +812,7 @@ function renderHistoryTab(d) {
       <div class="cap-chart-card">
         <div class="cap-chart-hdr">
           <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;">
-            <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">${useUsdAxis ? "按天美元容量走势 ($)" : "按天等效容量走势"}</span>
+            <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">${useUsdAxis ? "按天美元容量走势 ($)" : "按天估算容量走势 (折算总 Token)"}</span>
             ${chartSwitchHtml}
             <div class="seg-group compact" id="capQuickPresets">
               <button type="button" class="seg-btn ${quickMode === "only5h" ? "active" : ""}" data-cappreset="only5h" title="勾选全部池级 5h 线与单模型 5h 参考线，关闭 7d 线">仅看 5h 对比</button>
@@ -801,7 +844,7 @@ function renderHistoryTab(d) {
 
       <div class="health-strip">
         <div style="display:flex;align-items:center;gap:7px;">
-          <span class="h-badge ok">节省重复输入 ${fmtTok(d?.cache_read_tokens || 0)}（≈ $${savedUsd.toFixed(2)}）</span>
+          <span class="h-badge ok">节省重复输入 ${fmtTok(d?.cache_read_tokens || 0)}${savedUsdText}</span>
           <span class="h-badge warn">掉缓存 ${drops} 次</span>
         </div>
         <span style="color:var(--text-3);">同会话 5 分钟内连续追问可最大化 KV 缓存命中</span>
@@ -882,7 +925,7 @@ function renderHistoryTab(d) {
     series: agChartSeries,
     minMaxFloor: 1,
     formatYTick: (v, isZero) => (isZero ? (useUsdAxis ? "$0" : "0") : fmtAxisVal(v)),
-    tooltipHeaderRight: useUsdAxis ? "美元容量" : "等效容量",
+    tooltipHeaderRight: useUsdAxis ? "美元容量" : "折算总 Token",
     renderTooltipRow: (sd, entry, pv) => {
       if (!sd.hasHist) {
         return `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">采集中 (${sd.capObj.total_samples || 0})</span></div>`;

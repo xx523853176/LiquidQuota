@@ -2,6 +2,7 @@ use super::session_flow::work_state_priority;
 use super::*;
 use crate::analytics::{
     compute_composite_per_m, fit_three_rates_with_prior, solve_three_weights,
+    STANDARD_WEIGHTED_PER_REAL,
 };
 use crate::config::atomic_write_json;
 use crate::pricing::{
@@ -126,7 +127,7 @@ impl super::LocalTelemetry {
                 } else {
                     0.0
                 };
-                let calib_entry = self.calib.models.get(&model_id);
+                let calib_entry = self.get_model_calib(&agg.pool, &model_id, false);
                 let (tokens_per_pct, sample_count) = match calib_entry {
                     Some(c) if is_calib_ready(c.samples, c.sum_pct) && c.sum_weighted > 0.0 => {
                         (Some(c.sum_weighted / c.sum_pct), c.samples)
@@ -615,7 +616,7 @@ impl super::LocalTelemetry {
                 } else {
                     0.0
                 };
-                let calib_entry = self.calib.models.get(&model_id);
+                let calib_entry = self.get_model_calib(&agg.pool, &model_id, false);
                 let (tokens_per_pct, sample_count, weight_sample_count, solved_w, three_fit) =
                     match calib_entry {
                         Some(c) => {
@@ -660,6 +661,7 @@ impl super::LocalTelemetry {
                     out_per_m,
                     composite_per_m,
                     r_squared,
+                    display_r_squared,
                     fit_confidence,
                     fit_samples,
                     fit_mode,
@@ -676,12 +678,13 @@ impl super::LocalTelemetry {
                             opm,
                             Some(tf.composite_per_m),
                             Some(tf.r_squared),
+                            Some(tf.display_r_squared),
                             tf.confidence,
                             tf.sample_count,
                             tf.fit_mode,
                         )
                     }
-                    None => (None, None, None, None, None, String::new(), 0, String::new()),
+                    None => (None, None, None, None, None, None, String::new(), 0, String::new()),
                 };
 
                 let (in_rate, cache_read_rate, out_rate) =
@@ -689,21 +692,38 @@ impl super::LocalTelemetry {
                 let blended_usd_per_m =
                     compute_composite_per_m(in_rate, cache_read_rate, out_rate);
 
-                let has_composite = composite_per_m.filter(|&c| c > 0.0).is_some();
+                let real_tokens_from_calib = |c: &ModelCalibEntry| -> Option<f64> {
+                    let obs_pct: f64 = c
+                        .raw_obs
+                        .iter()
+                        .filter(|o| o.d_pct > 0.0)
+                        .map(|o| o.d_pct)
+                        .sum();
+                    let obs_real: f64 = c
+                        .raw_obs
+                        .iter()
+                        .filter(|o| o.d_pct > 0.0)
+                        .map(|o| (o.d_in + o.d_cr + o.d_out).max(0.0))
+                        .sum();
+                    if obs_pct > 0.0 && obs_real > 0.0 {
+                        Some((obs_real / obs_pct) * 100.0)
+                    } else if c.sum_pct > 0.0 && c.sum_weighted > 0.0 {
+                        Some(((c.sum_weighted / c.sum_pct) * 100.0) / STANDARD_WEIGHTED_PER_REAL)
+                    } else {
+                        None
+                    }
+                };
+
                 let cap_5h_tokens = composite_per_m
                     .filter(|&c| c > 0.0)
                     .map(|c| (100.0 / c) * 1_000_000.0)
-                    .or_else(|| tokens_per_pct.filter(|&v| v > 0.0).map(|t| t * 100.0));
+                    .or_else(|| {
+                        calib_entry
+                            .filter(|c| is_calib_ready(c.samples, c.sum_pct))
+                            .and_then(real_tokens_from_calib)
+                    });
                 let cap_5h_usd = cap_5h_tokens.and_then(|cap_tok| {
-                    if has_composite {
-                        if blended_usd_per_m > 0.0 {
-                            Some((cap_tok / 1_000_000.0) * blended_usd_per_m)
-                        } else {
-                            calib_entry
-                                .filter(|c| c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0)
-                                .map(|c| (c.sum_usd / c.sum_pct_usd) * 100.0)
-                        }
-                    } else if let Some(c) =
+                    if let Some(c) =
                         calib_entry.filter(|c| c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0)
                     {
                         Some((c.sum_usd / c.sum_pct_usd) * 100.0)
@@ -714,9 +734,18 @@ impl super::LocalTelemetry {
                     }
                 });
 
-                let ratio_k = pool_caps_weekly
+                let effective_ratio_k = pool_caps
                     .get(&agg.pool)
-                    .and_then(|pw| pw.ratio_5h_7d_k)
+                    .and_then(|p5| {
+                        let p7 = pool_caps_weekly.get(&agg.pool)?;
+                        let u5 = p5.est_capacity_usd?;
+                        let u7 = p7.est_capacity_usd?;
+                        if u5 > 0.0 && u7 > 0.0 {
+                            Some(u7 / u5)
+                        } else {
+                            None
+                        }
+                    })
                     .or_else(|| {
                         let c5 = pool_caps.get(&agg.pool)?.est_capacity_tokens?;
                         let c7 = pool_caps_weekly.get(&agg.pool)?.est_capacity_tokens?;
@@ -727,39 +756,35 @@ impl super::LocalTelemetry {
                         }
                     })
                     .or_else(|| {
-                        let u5 = pool_caps.get(&agg.pool)?.est_capacity_usd?;
-                        let u7 = pool_caps_weekly.get(&agg.pool)?.est_capacity_usd?;
-                        if u5 > 0.0 && u7 > 0.0 {
-                            Some(u7 / u5)
-                        } else {
-                            None
-                        }
+                        pool_caps_weekly
+                            .get(&agg.pool)
+                            .and_then(|pw| pw.ratio_5h_7d_k)
+                            .filter(|&k| k > 0.0)
                     });
-                let weekly_calib = self.calib.weekly_models.get(&model_id);
+                let weekly_calib = self.get_model_calib(&agg.pool, &model_id, true);
+                let cap_7d_samples = weekly_calib.map_or(0, |wc| wc.samples);
                 let prior_wk = lookup_model_rates(&self.pricing, &model_id);
                 let weekly_fit = weekly_calib
                     .filter(|wc| is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.samples >= 6)
                     .and_then(|wc| fit_three_rates_with_prior(&wc.raw_obs, prior_wk))
                     .filter(|wf| wf.composite_per_m > 0.0 && wf.r_squared >= 0.60);
-                let (cap_7d_tokens, cap_7d_usd) = if let Some(wf) = weekly_fit {
+                let (cap_7d_tokens, cap_7d_usd, cap_7d_source) = if let Some(wf) = weekly_fit {
                     let tok7 = (100.0 / wf.composite_per_m) * 1_000_000.0;
-                    let usd7 = if blended_usd_per_m > 0.0 {
+                    let usd7 = if let Some(wc) =
+                        weekly_calib.filter(|wc| wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0)
+                    {
+                        Some((wc.sum_usd / wc.sum_pct_usd) * 100.0)
+                    } else if blended_usd_per_m > 0.0 {
                         Some((tok7 / 1_000_000.0) * blended_usd_per_m)
                     } else {
-                        weekly_calib
-                            .filter(|wc| wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0)
-                            .map(|wc| (wc.sum_usd / wc.sum_pct_usd) * 100.0)
+                        None
                     };
-                    (Some(tok7), usd7)
-                } else if let Some(k) = ratio_k {
-                    (
-                        cap_5h_tokens.map(|c5| c5 * k),
-                        cap_5h_usd.map(|u5| u5 * k),
-                    )
+                    (Some(tok7), usd7, Some("direct".to_string()))
                 } else if let Some(wc) = weekly_calib
                     .filter(|wc| is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.sum_weighted > 0.0)
                 {
-                    let tok7 = (wc.sum_weighted / wc.sum_pct) * 100.0;
+                    let tok7 = real_tokens_from_calib(wc)
+                        .unwrap_or_else(|| ((wc.sum_weighted / wc.sum_pct) * 100.0) / STANDARD_WEIGHTED_PER_REAL);
                     let usd7 = if wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0 {
                         Some((wc.sum_usd / wc.sum_pct_usd) * 100.0)
                     } else if blended_usd_per_m > 0.0 {
@@ -767,9 +792,18 @@ impl super::LocalTelemetry {
                     } else {
                         None
                     };
-                    (Some(tok7), usd7)
+                    (Some(tok7), usd7, Some("direct".to_string()))
+                } else if let Some(k) = effective_ratio_k {
+                    let tok7 = cap_5h_tokens.map(|c5| c5 * k);
+                    let usd7 = cap_5h_usd.map(|u5| u5 * k);
+                    let src7 = if tok7.is_some() || usd7.is_some() {
+                        Some("pool_ratio".to_string())
+                    } else {
+                        None
+                    };
+                    (tok7, usd7, src7)
                 } else {
-                    (None, None)
+                    (None, None, None)
                 };
 
                 InsightModelRow {
@@ -795,6 +829,7 @@ impl super::LocalTelemetry {
                     out_per_m,
                     composite_per_m,
                     r_squared,
+                    display_r_squared,
                     fit_confidence,
                     fit_samples,
                     fit_mode,
@@ -802,6 +837,8 @@ impl super::LocalTelemetry {
                     cap_5h_usd,
                     cap_7d_tokens,
                     cap_7d_usd,
+                    cap_7d_source,
+                    cap_7d_samples,
                 }
             })
             .collect();
