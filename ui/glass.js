@@ -88,9 +88,13 @@
     let awaitingLiveBackdrop = false;
     let fastUntilTs = 0;
     let backdropTimer = 0;
+    let queuedBackdropTimer = 0;
+    let bootStartTimer = 0;
+    let resumeSnapTimer = 0;
     let directTex = null;
     let paused = opts.autoStart === false;
     let explicitlyPaused = opts.autoStart === false;
+    let rendererInitTried = false;
     let nativeBackdropEnabled = false;
     let colorScheme = "system";
     let inViewTransitionUntil = 0;
@@ -896,7 +900,13 @@
         }
       }
     }
-    initRenderer();
+    function ensureRendererInitialized() {
+      if (nativeBackdropEnabled) return false;
+      if (rendererInitTried) return Boolean((gl && glProgram) || fallback2dCtx);
+      rendererInitTried = true;
+      initRenderer();
+      return Boolean((gl && glProgram) || fallback2dCtx);
+    }
 
     function createRenderTex(tw, th) {
       const t = gl.createTexture();
@@ -1182,6 +1192,7 @@
 
     function renderGlassFrame() {
       if (nativeBackdropEnabled) return;
+      ensureRendererInitialized();
       const activeTuning = getActiveTuning();
       const cropPos = pendingMovePos || latestWinPos || (preSnap ? { x: preSnap.winX, y: preSnap.winY } : null);
       const inTransition = Date.now() < inViewTransitionUntil || awaitingLiveBackdrop;
@@ -1343,6 +1354,7 @@
     async function prepMonitorSnapshot(force = false) {
       if (nativeBackdropEnabled || staticBackdrop || !enableDrag || snapBusy || !window.__TAURI__) return;
       if (!force && !preSnapStale && preSnap && Date.now() - preSnapTs < 3000) return;
+      ensureRendererInitialized();
       snapBusy = true;
       try {
         const buf = await invoke("capture_monitor_snapshot");
@@ -1409,6 +1421,7 @@
         setDraggingClass(false);
       }
       if (isTakingShot || isDragging || !window.__TAURI__) return;
+      ensureRendererInitialized();
       if (capturingBg) {
         backdropQueued = true;
         if (force) backdropQueuedForce = true;
@@ -1475,7 +1488,11 @@
           const nextForce = backdropQueuedForce;
           backdropQueued = false;
           backdropQueuedForce = false;
-          setTimeout(() => refreshBackdrop(nextForce), 0);
+          if (queuedBackdropTimer) clearTimeout(queuedBackdropTimer);
+          queuedBackdropTimer = setTimeout(() => {
+            queuedBackdropTimer = 0;
+            if (!paused && !nativeBackdropEnabled) refreshBackdrop(nextForce);
+          }, 0);
         }
       }
     }
@@ -1486,6 +1503,14 @@
         clearTimeout(backdropTimer);
         backdropTimer = 0;
       }
+      if (queuedBackdropTimer) {
+        clearTimeout(queuedBackdropTimer);
+        queuedBackdropTimer = 0;
+      }
+      if (bootStartTimer) {
+        clearTimeout(bootStartTimer);
+        bootStartTimer = 0;
+      }
       const run = async () => {
         backdropTimer = 0;
         if (paused) return;
@@ -1494,7 +1519,61 @@
         const elapsed = performance.now() - t0;
         const budget = Date.now() < fastUntilTs ? 16 : 50;
         const delay = Math.max(0, budget - elapsed);
-        if (!paused) {
+        function stopAllLoopsAndTimers() {
+      isDragging = false;
+      dragMoved = false;
+      setDraggingClass(false);
+      stopDragSnapLoop();
+      backdropQueued = false;
+      backdropQueuedForce = false;
+      pendingMovePos = null;
+      if (backdropTimer) {
+        clearTimeout(backdropTimer);
+        backdropTimer = 0;
+      }
+      if (queuedBackdropTimer) {
+        clearTimeout(queuedBackdropTimer);
+        queuedBackdropTimer = 0;
+      }
+      if (bootStartTimer) {
+        clearTimeout(bootStartTimer);
+        bootStartTimer = 0;
+      }
+      if (resumeSnapTimer) {
+        clearTimeout(resumeSnapTimer);
+        resumeSnapTimer = 0;
+      }
+      if (dragEndSnapTimer) {
+        clearTimeout(dragEndSnapTimer);
+        dragEndSnapTimer = 0;
+      }
+      if (dirtySnapTimer) {
+        clearTimeout(dirtySnapTimer);
+        dirtySnapTimer = 0;
+      }
+      if (bgChangedTrailTimer) {
+        clearTimeout(bgChangedTrailTimer);
+        bgChangedTrailTimer = 0;
+      }
+      if (moveRafId) {
+        cancelAnimationFrame(moveRafId);
+        moveRafId = 0;
+      }
+      if (earSpringRaf) {
+        cancelAnimationFrame(earSpringRaf);
+        earSpringRaf = 0;
+      }
+      if (ptrRaf) {
+        cancelAnimationFrame(ptrRaf);
+        ptrRaf = 0;
+      }
+      if (clickRaf) {
+        cancelAnimationFrame(clickRaf);
+        clickRaf = 0;
+      }
+    }
+
+    if (!paused) {
           backdropTimer = setTimeout(run, delay);
         }
       };
@@ -1640,29 +1719,36 @@
     window.addEventListener("mouseup", releaseClickPulse, true);
 
     window.addEventListener("mousemove", (e) => {
+      if (paused || nativeBackdropEnabled) return;
       ptrX = Math.max(0, Math.min(1, e.clientX / Math.max(1, window.innerWidth)));
       ptrY = Math.max(0, Math.min(1, e.clientY / Math.max(1, window.innerHeight)));
       ptrTarget = 1.0;
       schedulePointerTick();
     });
     document.addEventListener("mouseleave", () => {
+      if (paused || nativeBackdropEnabled) return;
       ptrTarget = 0.0;
       schedulePointerTick();
     });
     window.addEventListener("blur", () => {
+      if (paused || nativeBackdropEnabled) return;
       ptrTarget = 0.0;
       schedulePointerTick();
       releaseClickPulse();
     });
 
     window.addEventListener("resize", () => {
+      if (paused || nativeBackdropEnabled) return;
       ensureFixedBackdropCanvasSize();
       renderGlassFrame();
     });
 
     if (enableDrag) {
       const dragEl = opts.dragTarget || document.body;
-      dragEl.addEventListener("mouseenter", () => prepMonitorSnapshot(preSnapStale));
+      dragEl.addEventListener("mouseenter", () => {
+        if (paused || nativeBackdropEnabled) return;
+        prepMonitorSnapshot(preSnapStale);
+      });
       dragEl.addEventListener("mousedown", (e) => {
         if (e.button !== 0 || e.detail > 1) return;
         if (!shouldStartDrag(e)) return;
@@ -1738,19 +1824,22 @@
       preSnapTs = 0;
       preSnapStale = false;
       fastUntilTs = Math.max(fastUntilTs, Date.now() + 650);
+      if (dirtySnapTimer) {
+        clearTimeout(dirtySnapTimer);
+        dirtySnapTimer = 0;
+      }
       if (!nativeBackdropEnabled && !paused) {
         ensureFixedBackdropCanvasSize();
         renderGlassFrame();
         if (!staticBackdrop) {
           refreshBackdrop(false);
           scheduleNextBackdrop();
+          dirtySnapTimer = setTimeout(() => {
+            dirtySnapTimer = 0;
+            if (!staticBackdrop && !isDragging && !isTakingShot && !paused) prepMonitorSnapshot(true);
+          }, 160);
         }
       }
-      if (dirtySnapTimer) clearTimeout(dirtySnapTimer);
-      dirtySnapTimer = setTimeout(() => {
-        dirtySnapTimer = 0;
-        if (!staticBackdrop && !isDragging && !isTakingShot && !paused) prepMonitorSnapshot(true);
-      }, 160);
     });
 
     function triggerBgChangedRefresh() {
@@ -1865,7 +1954,7 @@
         syncAdaptFromProfile(tuningProfiles[targetMode]);
       }
       applyCssTuningVars();
-      if (!nativeBackdropEnabled) {
+      if (!nativeBackdropEnabled && !paused) {
         renderGlassFrame();
       }
     }
@@ -1901,8 +1990,64 @@
       listenGlobal("debug-glass-tuning", onDebugTuningMsg);
     }
 
+    function stopAllLoopsAndTimers() {
+      isDragging = false;
+      dragMoved = false;
+      setDraggingClass(false);
+      stopDragSnapLoop();
+      backdropQueued = false;
+      backdropQueuedForce = false;
+      pendingMovePos = null;
+      if (backdropTimer) {
+        clearTimeout(backdropTimer);
+        backdropTimer = 0;
+      }
+      if (queuedBackdropTimer) {
+        clearTimeout(queuedBackdropTimer);
+        queuedBackdropTimer = 0;
+      }
+      if (bootStartTimer) {
+        clearTimeout(bootStartTimer);
+        bootStartTimer = 0;
+      }
+      if (resumeSnapTimer) {
+        clearTimeout(resumeSnapTimer);
+        resumeSnapTimer = 0;
+      }
+      if (dragEndSnapTimer) {
+        clearTimeout(dragEndSnapTimer);
+        dragEndSnapTimer = 0;
+      }
+      if (dirtySnapTimer) {
+        clearTimeout(dirtySnapTimer);
+        dirtySnapTimer = 0;
+      }
+      if (bgChangedTrailTimer) {
+        clearTimeout(bgChangedTrailTimer);
+        bgChangedTrailTimer = 0;
+      }
+      if (moveRafId) {
+        cancelAnimationFrame(moveRafId);
+        moveRafId = 0;
+      }
+      if (earSpringRaf) {
+        cancelAnimationFrame(earSpringRaf);
+        earSpringRaf = 0;
+      }
+      if (ptrRaf) {
+        cancelAnimationFrame(ptrRaf);
+        ptrRaf = 0;
+      }
+      if (clickRaf) {
+        cancelAnimationFrame(clickRaf);
+        clickRaf = 0;
+      }
+    }
+
     if (!paused) {
-      setTimeout(() => {
+      bootStartTimer = setTimeout(() => {
+        bootStartTimer = 0;
+        if (paused || nativeBackdropEnabled) return;
         refreshBackdrop(true);
         scheduleNextBackdrop();
       }, 60);
@@ -1950,14 +2095,20 @@
       pause() {
         explicitlyPaused = true;
         paused = true;
-        isDragging = false;
-        dragMoved = false;
-        setDraggingClass(false);
-        stopDragSnapLoop();
-        if (backdropTimer) {
-          clearTimeout(backdropTimer);
-          backdropTimer = 0;
-        }
+        stopAllLoopsAndTimers();
+        ptrTarget = 0.0;
+        ptrActive = 0.0;
+        ptrLastTs = 0;
+        clickDown = false;
+        clickTarget = 0.0;
+        clickPulse = 0.0;
+        clickVel = 0.0;
+        clickLastTs = 0;
+        preSnap = null;
+        preSnapTs = 0;
+        preSnapStale = false;
+        latestWinPos = null;
+        directTex = null;
       },
       async resume() {
         explicitlyPaused = false;
@@ -1966,10 +2117,28 @@
           return;
         }
         paused = false;
+        if (backdropTimer) {
+          clearTimeout(backdropTimer);
+          backdropTimer = 0;
+        }
+        if (resumeSnapTimer) {
+          clearTimeout(resumeSnapTimer);
+          resumeSnapTimer = 0;
+        }
+        ensureRendererInitialized();
+        ensureFixedBackdropCanvasSize();
         fastUntilTs = Math.max(fastUntilTs, Date.now() + 650);
         await refreshBackdrop(true);
-        prepMonitorSnapshot(false);
+        if (paused || nativeBackdropEnabled) return;
         scheduleNextBackdrop();
+        if (!staticBackdrop && enableDrag) {
+          resumeSnapTimer = setTimeout(() => {
+            resumeSnapTimer = 0;
+            if (!paused && !nativeBackdropEnabled && !staticBackdrop) {
+              prepMonitorSnapshot(false);
+            }
+          }, 120);
+        }
       },
       setColorScheme(scheme) {
         colorScheme = (scheme === "dark" || scheme === "light") ? scheme : "system";
@@ -1982,20 +2151,9 @@
         if (useNative) {
           nativeBackdropEnabled = true;
           lgLightActive = false;
-          isDragging = false;
-          dragMoved = false;
-          setDraggingClass(false);
           document.body.classList.remove("lg-light");
           paused = true;
-          stopDragSnapLoop();
-          if (backdropTimer) {
-            clearTimeout(backdropTimer);
-            backdropTimer = 0;
-          }
-          if (moveRafId) {
-            cancelAnimationFrame(moveRafId);
-            moveRafId = 0;
-          }
+          stopAllLoopsAndTimers();
           bgCanvas.style.display = "none";
           document.body.classList.add("native-backdrop", `mat-${mat}`);
           syncNativeLightClass();
@@ -2007,11 +2165,13 @@
           applyCssTuningVars();
           if (wasNative && !explicitlyPaused) {
             paused = false;
+            ensureRendererInitialized();
             ensureFixedBackdropCanvasSize();
             fastUntilTs = Math.max(fastUntilTs, Date.now() + 650);
             refreshBackdrop(true);
             scheduleNextBackdrop();
           } else if (!explicitlyPaused) {
+            ensureRendererInitialized();
             ensureFixedBackdropCanvasSize();
             renderGlassFrame();
           }

@@ -177,28 +177,7 @@ pub fn solve_three_weights(obs: &[RawCalibObs]) -> Option<(f64, f64, f64)> {
     Some((1.0, cr_w, out_w))
 }
 
-fn solve_weighted_normal_eq_ridge(
-    samples: &[([f64; 3], f64)],
-    row_weights: &[f64],
-) -> Option<[f64; 3]> {
-    let mut a = [[0.0_f64; 3]; 3];
-    let mut b = [0.0_f64; 3];
-    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
-        if !rw.is_finite() || rw <= 0.0 {
-            continue;
-        }
-        for i in 0..3 {
-            b[i] += rw * x[i] * y;
-            for j in 0..3 {
-                a[i][j] += rw * x[i] * x[j];
-            }
-        }
-    }
-    let trace_avg = ((a[0][0] + a[1][1] + a[2][2]) / 3.0).max(1e-9);
-    for i in 0..3 {
-        a[i][i] += (1e-6 * a[i][i]).max(1e-9 * trace_avg).max(1e-9);
-    }
-
+fn solve_3x3(a: [[f64; 3]; 3], b: [f64; 3], eps: f64) -> Option<[f64; 3]> {
     let mut m = [
         [a[0][0], a[0][1], a[0][2], b[0]],
         [a[1][0], a[1][1], a[1][2], b[1]],
@@ -213,7 +192,7 @@ fn solve_weighted_normal_eq_ridge(
                 piv_row = r;
             }
         }
-        if piv_val < 1e-12 || !piv_val.is_finite() {
+        if piv_val < eps || !piv_val.is_finite() {
             return None;
         }
         if piv_row != col {
@@ -233,7 +212,7 @@ fn solve_weighted_normal_eq_ridge(
         for j in (i + 1)..3 {
             s -= m[i][j] * w[j];
         }
-        if m[i][i].abs() < 1e-12 {
+        if m[i][i].abs() < eps {
             return None;
         }
         w[i] = s / m[i][i];
@@ -243,6 +222,207 @@ fn solve_weighted_normal_eq_ridge(
     } else {
         None
     }
+}
+
+fn build_xtwx_xtwy(
+    samples: &[([f64; 3], f64)],
+    row_weights: &[f64],
+) -> ([[f64; 3]; 3], [f64; 3]) {
+    let mut a = [[0.0_f64; 3]; 3];
+    let mut b = [0.0_f64; 3];
+    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
+        if !rw.is_finite() || rw <= 0.0 {
+            continue;
+        }
+        for i in 0..3 {
+            b[i] += rw * x[i] * y;
+            for j in 0..3 {
+                a[i][j] += rw * x[i] * x[j];
+            }
+        }
+    }
+    (a, b)
+}
+
+fn solve_weighted_normal_eq_ridge(
+    samples: &[([f64; 3], f64)],
+    row_weights: &[f64],
+) -> Option<[f64; 3]> {
+    let (mut a, b) = build_xtwx_xtwy(samples, row_weights);
+    let trace_avg = ((a[0][0] + a[1][1] + a[2][2]) / 3.0).max(1e-9);
+    for i in 0..3 {
+        a[i][i] += (1e-6 * a[i][i]).max(1e-9 * trace_avg).max(1e-9);
+    }
+    solve_3x3(a, b, 1e-12)
+}
+
+fn solve_prior_centered_ridge(
+    samples: &[([f64; 3], f64)],
+    row_weights: &[f64],
+    r0: [f64; 3],
+    lambda_ratio: f64,
+) -> Option<[f64; 3]> {
+    let mut a = [[0.0_f64; 3]; 3];
+    let mut b = [0.0_f64; 3];
+    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
+        if !rw.is_finite() || rw <= 0.0 {
+            continue;
+        }
+        let y_adj = y - (r0[0] * x[0] + r0[1] * x[1] + r0[2] * x[2]);
+        for i in 0..3 {
+            b[i] += rw * x[i] * y_adj;
+            for j in 0..3 {
+                a[i][j] += rw * x[i] * x[j];
+            }
+        }
+    }
+    let trace_avg = ((a[0][0] + a[1][1] + a[2][2]) / 3.0).max(1e-9);
+    let lambda = (lambda_ratio * trace_avg).max(1e-7);
+    for i in 0..3 {
+        a[i][i] += lambda;
+    }
+    let dr = solve_3x3(a, b, 1e-12)?;
+    let r = [r0[0] + dr[0], r0[1] + dr[1], r0[2] + dr[2]];
+    if r.iter().all(|v| v.is_finite()) {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+fn is_collinear_or_degenerate(samples: &[([f64; 3], f64)], row_weights: &[f64]) -> bool {
+    let (a, _) = build_xtwx_xtwy(samples, row_weights);
+    let n_act = (0..3).filter(|&i| a[i][i] > 1e-12).count();
+    if n_act < 2 {
+        return true;
+    }
+    // 真实会话中最典型的共线场景是未命中输入 (0) 与缓存命中 (1) 比例高度锁定（缓存命中率几乎恒定）
+    if a[0][0] > 1e-12 && a[1][1] > 1e-12 {
+        let c01 = a[0][1] / (a[0][0] * a[1][1]).sqrt();
+        if (1.0 - c01 * c01) < 5e-4 {
+            return true;
+        }
+    }
+    false
+}
+
+fn sanitize_prior_ratios(prior: Option<(f64, f64, f64)>) -> [f64; 3] {
+    if let Some((pi, pc, po)) = prior {
+        if pi.is_finite() && pc.is_finite() && po.is_finite() && pi > 0.0 && pc >= 0.0 && po > 0.0 {
+            return [pi, pc, po];
+        }
+    }
+    [1.0, 0.1, 4.0]
+}
+
+fn compute_prior_center_r0(
+    samples: &[([f64; 3], f64)],
+    row_weights: &[f64],
+    p: [f64; 3],
+) -> Option<[f64; 3]> {
+    let mut num = 0.0_f64;
+    let mut den = 0.0_f64;
+    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
+        if !rw.is_finite() || rw <= 0.0 {
+            continue;
+        }
+        let px = p[0] * x[0] + p[1] * x[1] + p[2] * x[2];
+        num += rw * y;
+        den += rw * px;
+    }
+    if den <= 1e-18 || !den.is_finite() || !num.is_finite() {
+        return None;
+    }
+    let alpha = num / den;
+    if !alpha.is_finite() || alpha <= 0.0 {
+        return None;
+    }
+    Some([alpha * p[0], alpha * p[1], alpha * p[2]])
+}
+
+fn is_rate_vec_sane(r: [f64; 3], p: [f64; 3]) -> bool {
+    if !r.iter().all(|v| v.is_finite()) || r[0] <= 0.0 || r[1] < 0.0 || r[2] <= 0.0 {
+        return false;
+    }
+    if p[1] <= p[0] && r[1] > r[0] * 1.05 {
+        return false;
+    }
+    if p[2] >= p[0] && r[2] < r[0] * 0.5 {
+        return false;
+    }
+    true
+}
+
+fn refresh_huber_weights(
+    samples: &[([f64; 3], f64)],
+    row_weights: &mut [f64],
+    w: [f64; 3],
+    y_scale: f64,
+) {
+    let residuals: Vec<f64> = samples
+        .iter()
+        .map(|(x, y)| (w[0] * x[0] + w[1] * x[1] + w[2] * x[2]) - y)
+        .collect();
+    let mut r_copy = residuals.clone();
+    let med_r = median_f64(&mut r_copy).unwrap_or(0.0);
+    let mut abs_dev: Vec<f64> = residuals.iter().map(|r| (r - med_r).abs()).collect();
+    let mad = median_f64(&mut abs_dev).unwrap_or(0.0);
+    let sigma = (1.4826 * mad).max(1e-6);
+    let delta = (1.345 * sigma).max(0.02 * y_scale);
+    for (rw, &r) in row_weights.iter_mut().zip(residuals.iter()) {
+        let ar = r.abs();
+        *rw = if ar <= delta { 1.0 } else { delta / ar };
+    }
+}
+
+fn compute_robust_r_squared(
+    samples: &[([f64; 3], f64)],
+    row_weights: &[f64],
+    w: [f64; 3],
+) -> Option<(f64, f64, f64)> {
+    let w_sum: f64 = row_weights
+        .iter()
+        .copied()
+        .filter(|rw| rw.is_finite() && *rw > 0.0)
+        .sum();
+    if w_sum <= 0.0 {
+        return None;
+    }
+    let y_mean: f64 = samples
+        .iter()
+        .zip(row_weights.iter())
+        .filter(|(_, rw)| rw.is_finite() && **rw > 0.0)
+        .map(|((_, y), rw)| rw * y)
+        .sum::<f64>()
+        / w_sum;
+
+    let mut ss_tot = 0.0_f64;
+    let mut ss_res = 0.0_f64;
+    let mut sum_w_y = 0.0_f64;
+    let mut sum_w_abs_err = 0.0_f64;
+    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
+        if !rw.is_finite() || rw <= 0.0 {
+            continue;
+        }
+        let y_hat = w[0] * x[0] + w[1] * x[1] + w[2] * x[2];
+        ss_tot += rw * (y - y_mean).powi(2);
+        ss_res += rw * (y - y_hat).powi(2);
+        sum_w_y += rw * y.abs();
+        sum_w_abs_err += rw * (y - y_hat).abs();
+    }
+    let classic_r2 = if ss_tot > 1e-12 {
+        (1.0 - ss_res / ss_tot).clamp(0.0, 1.0)
+    } else if ss_res <= 1e-9 {
+        1.0
+    } else {
+        0.0
+    };
+    let wmape_acc = if sum_w_y > 1e-12 {
+        (1.0 - sum_w_abs_err / sum_w_y).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Some((classic_r2, wmape_acc, classic_r2.max(wmape_acc)))
 }
 
 fn fit_confidence(r_squared: f64, sample_count: u32) -> String {
@@ -355,6 +535,8 @@ pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
 
     let mut ss_tot = 0.0_f64;
     let mut ss_res = 0.0_f64;
+    let mut sum_w_y = 0.0_f64;
+    let mut sum_w_abs_err = 0.0_f64;
     for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
         if !rw.is_finite() || rw <= 0.0 {
             continue;
@@ -362,14 +544,22 @@ pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
         let y_hat = k * x;
         ss_tot += rw * (y - y_mean).powi(2);
         ss_res += rw * (y - y_hat).powi(2);
+        sum_w_y += rw * y.abs();
+        sum_w_abs_err += rw * (y - y_hat).abs();
     }
-    let r_squared = if ss_tot > 1e-12 {
+    let classic_r2 = if ss_tot > 1e-12 {
         (1.0 - ss_res / ss_tot).clamp(0.0, 1.0)
     } else if ss_res <= 1e-9 {
         1.0
     } else {
         0.0
     };
+    let wmape_acc = if sum_w_y > 1e-12 {
+        (1.0 - sum_w_abs_err / sum_w_y).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let r_squared = classic_r2.max(wmape_acc);
 
     let sample_count = samples.len() as u32;
     let confidence = fit_confidence(r_squared, sample_count);
@@ -387,9 +577,20 @@ pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
     })
 }
 
-/// Huber IRLS 直接拟合三项单价（每 1M token 的消耗：未命中 / 缓存命中 / 输出）与加权 R²。
-/// 当三元自由回归 R² < 0.50（高度共线）或无法求解时，自动降级为 `fit_composite_only`。
+/// Huber IRLS 直接拟合三项单价（每 1M token 的消耗：未命中 / 缓存命中 / 输出）与稳健拟合度。
+/// 兼容旧调用（使用默认官方定价比例 `(1.0, 0.1, 4.0)` 作为共线兜底先验）。
 pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
+    fit_three_rates_with_prior(obs, None)
+}
+
+/// 带官方定价比例先验的 Huber IRLS 三项单价拟合（方法 2）：
+/// 1. 自由三元加权岭回归有效且非严重共线时返回 `fit_mode = "three_rate"`；
+/// 2. 共线/负值/倒挂/经典 R² 偏低时，以官方比例先验中心 `r0` 进行收缩岭回归（或回退 `r0`），
+///    返回 `fit_mode = "prior_ratio"`（`three_rate_reliable = true`），并取 `classic_r2.max(wmape_acc)` 修复台阶量化失真。
+pub fn fit_three_rates_with_prior(
+    obs: &[RawCalibObs],
+    prior_ratios: Option<(f64, f64, f64)>,
+) -> Option<ThreeRateFit> {
     let samples: Vec<([f64; 3], f64)> = obs
         .iter()
         .filter(|o| {
@@ -412,108 +613,95 @@ pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
         return None;
     }
 
+    let sample_count = samples.len() as u32;
     let mut y_vals: Vec<f64> = samples.iter().map(|(_, y)| *y).collect();
     let y_scale = median_f64(&mut y_vals).unwrap_or(1.0).max(1e-3);
 
-    let mut row_weights = vec![1.0_f64; samples.len()];
-    let Some(mut w) = solve_weighted_normal_eq_ridge(&samples, &row_weights) else {
-        return fit_composite_only(obs);
-    };
+    // 1) 尝试自由三元 Huber IRLS
+    let mut free_weights = vec![1.0_f64; samples.len()];
+    if let Some(mut w) = solve_weighted_normal_eq_ridge(&samples, &free_weights) {
+        for _ in 0..3 {
+            refresh_huber_weights(&samples, &mut free_weights, w, y_scale);
+            match solve_weighted_normal_eq_ridge(&samples, &free_weights) {
+                Some(w_next) => w = w_next,
+                None => break,
+            }
+        }
+        let (a_mat, _) = build_xtwx_xtwy(&samples, &free_weights);
+        let non_neg = w[0] >= -1e-9 && w[1] >= -1e-9 && w[2] >= -1e-9;
+        let w_clamped = [w[0].max(0.0), w[1].max(0.0), w[2].max(0.0)];
+        let not_inverted = !(w_clamped[0] > 0.0 && w_clamped[1] > w_clamped[0] * 1.05);
+        let active_ok = (a_mat[0][0] <= 1e-12 || w_clamped[0] > 1e-6)
+            && (a_mat[2][2] <= 1e-12 || w_clamped[2] > 1e-6);
+        if non_neg
+            && not_inverted
+            && active_ok
+            && !is_collinear_or_degenerate(&samples, &free_weights)
+        {
+            refresh_huber_weights(&samples, &mut free_weights, w_clamped, y_scale);
+            if let Some((classic_r2, _wmape_acc, robust_r2)) =
+                compute_robust_r_squared(&samples, &free_weights, w_clamped)
+            {
+                if classic_r2 >= 0.50 {
+                    let composite_per_m =
+                        compute_composite_per_m(w_clamped[0], w_clamped[1], w_clamped[2]);
+                    let confidence = fit_confidence(robust_r2, sample_count);
+                    return Some(ThreeRateFit {
+                        in_per_m: w_clamped[0],
+                        cache_per_m: w_clamped[1],
+                        out_per_m: w_clamped[2],
+                        composite_per_m,
+                        r_squared: robust_r2,
+                        sample_count,
+                        confidence,
+                        three_rate_reliable: true,
+                        fit_mode: "three_rate".to_string(),
+                    });
+                }
+            }
+        }
+    }
 
+    // 2) 方法 2：官方比例先验中心岭回归 (X^T W X + λI) Δr = X^T W (y - X r0)
+    let p = sanitize_prior_ratios(prior_ratios);
+    let mut prior_weights = vec![1.0_f64; samples.len()];
+    let mut r0 = match compute_prior_center_r0(&samples, &prior_weights, p) {
+        Some(v) => v,
+        None => return fit_composite_only(obs),
+    };
+    let mut r = r0;
     for _ in 0..3 {
-        let residuals: Vec<f64> = samples
-            .iter()
-            .map(|(x, y)| (w[0] * x[0] + w[1] * x[1] + w[2] * x[2]) - y)
-            .collect();
-        let mut r_copy = residuals.clone();
-        let med_r = median_f64(&mut r_copy).unwrap_or(0.0);
-        let mut abs_dev: Vec<f64> = residuals.iter().map(|r| (r - med_r).abs()).collect();
-        let mad = median_f64(&mut abs_dev).unwrap_or(0.0);
-        let sigma = (1.4826 * mad).max(1e-6);
-        let delta = (1.345 * sigma).max(0.02 * y_scale);
-
-        for (rw, &r) in row_weights.iter_mut().zip(residuals.iter()) {
-            let ar = r.abs();
-            *rw = if ar <= delta { 1.0 } else { delta / ar };
+        if let Some(r0_next) = compute_prior_center_r0(&samples, &prior_weights, p) {
+            r0 = r0_next;
         }
-        match solve_weighted_normal_eq_ridge(&samples, &row_weights) {
-            Some(w_next) => w = w_next,
-            None => break,
-        }
+        r = solve_prior_centered_ridge(&samples, &prior_weights, r0, 0.08)
+            .filter(|cand| is_rate_vec_sane(*cand, p))
+            .unwrap_or(r0);
+        refresh_huber_weights(&samples, &mut prior_weights, r, y_scale);
     }
-
-    let in_per_m = w[0].max(0.0);
-    let cache_per_m = w[1].max(0.0);
-    let out_per_m = w[2].max(0.0);
-    let composite_per_m = compute_composite_per_m(in_per_m, cache_per_m, out_per_m);
-
-    // 按最终收敛系数再刷新一次 Huber 权重，使加权 R² 与终态残差一致
-    let final_residuals: Vec<f64> = samples
-        .iter()
-        .map(|(x, y)| (in_per_m * x[0] + cache_per_m * x[1] + out_per_m * x[2]) - y)
-        .collect();
-    let mut fr_copy = final_residuals.clone();
-    let f_med_r = median_f64(&mut fr_copy).unwrap_or(0.0);
-    let mut f_abs_dev: Vec<f64> = final_residuals.iter().map(|r| (r - f_med_r).abs()).collect();
-    let f_mad = median_f64(&mut f_abs_dev).unwrap_or(0.0);
-    let f_sigma = (1.4826 * f_mad).max(1e-6);
-    let f_delta = (1.345 * f_sigma).max(0.02 * y_scale);
-    for (rw, &r) in row_weights.iter_mut().zip(final_residuals.iter()) {
-        let ar = r.abs();
-        *rw = if ar <= f_delta { 1.0 } else { f_delta / ar };
+    if !is_rate_vec_sane(r, p) {
+        r = r0;
     }
-
-    let w_sum: f64 = row_weights
-        .iter()
-        .copied()
-        .filter(|rw| rw.is_finite() && *rw > 0.0)
-        .sum();
-    if w_sum <= 0.0 {
+    refresh_huber_weights(&samples, &mut prior_weights, r, y_scale);
+    let Some((_classic_r2, _wmape_acc, r_squared)) =
+        compute_robust_r_squared(&samples, &prior_weights, r)
+    else {
         return fit_composite_only(obs);
-    }
-    let y_mean: f64 = samples
-        .iter()
-        .zip(row_weights.iter())
-        .filter(|(_, rw)| rw.is_finite() && **rw > 0.0)
-        .map(|((_, y), rw)| rw * y)
-        .sum::<f64>()
-        / w_sum;
-
-    let mut ss_tot = 0.0_f64;
-    let mut ss_res = 0.0_f64;
-    for ((x, y), &rw) in samples.iter().zip(row_weights.iter()) {
-        if !rw.is_finite() || rw <= 0.0 {
-            continue;
-        }
-        let y_hat = in_per_m * x[0] + cache_per_m * x[1] + out_per_m * x[2];
-        ss_tot += rw * (y - y_mean).powi(2);
-        ss_res += rw * (y - y_hat).powi(2);
-    }
-    let r_squared = if ss_tot > 1e-12 {
-        (1.0 - ss_res / ss_tot).clamp(0.0, 1.0)
-    } else if ss_res <= 1e-9 {
-        1.0
-    } else {
-        0.0
     };
 
-    if r_squared < 0.50 {
-        return fit_composite_only(obs);
-    }
-
-    let sample_count = samples.len() as u32;
+    let composite_per_m = compute_composite_per_m(r[0], r[1], r[2]);
     let confidence = fit_confidence(r_squared, sample_count);
 
     Some(ThreeRateFit {
-        in_per_m,
-        cache_per_m,
-        out_per_m,
+        in_per_m: r[0],
+        cache_per_m: r[1],
+        out_per_m: r[2],
         composite_per_m,
         r_squared,
         sample_count,
         confidence,
         three_rate_reliable: true,
-        fit_mode: "three_rate".to_string(),
+        fit_mode: "prior_ratio".to_string(),
     })
 }
 
@@ -744,13 +932,36 @@ mod tests {
         assert!((comp_fit.composite_per_m - 2.5).abs() < 0.05, "k={}", comp_fit.composite_per_m);
         assert!(comp_fit.r_squared >= 0.80, "r2={}", comp_fit.r_squared);
 
-        // 2) 当三元回归 R² < 0.50（高度噪声/异方差导致三元失真但总消耗趋势仍在）时，fit_three_rates 自动降级
-        // 构造固定 y=1.0 与正交扰动特征使三元 R² = 0.0 -> 必须降级到 composite_only
-        let degraded_obs: Vec<RawCalibObs> = (0..6)
+        // 2) 当三元特征高度共线 / 固定步长量化时，方法 2 先验中心岭回归平滑回退为 prior_ratio（输出正三项且拟合度不为 0）
+        let mut collinear_obs = Vec::new();
+        for i in 1..=12 {
+            let total = (i * 100_000) as f64;
+            let d_in = total * 0.04;
+            let d_cr = total * 0.95;
+            let d_out = total * 0.01;
+            let d_pct = (d_in * 3.0 + d_cr * 0.3 + d_out * 15.0) / 1_000_000.0;
+            collinear_obs.push(RawCalibObs {
+                d_in,
+                d_cr,
+                d_out,
+                d_pct,
+            });
+        }
+        let prior_fit = fit_three_rates_with_prior(&collinear_obs, Some((3.0, 0.3, 15.0)))
+            .expect("method 2 should solve collinear samples");
+        assert!(prior_fit.three_rate_reliable);
+        assert_eq!(prior_fit.fit_mode, "prior_ratio");
+        assert!((prior_fit.in_per_m - 3.0).abs() < 0.1, "in={}", prior_fit.in_per_m);
+        assert!((prior_fit.cache_per_m - 0.3).abs() < 0.02, "cache={}", prior_fit.cache_per_m);
+        assert!((prior_fit.out_per_m - 15.0).abs() < 0.5, "out={}", prior_fit.out_per_m);
+        assert!(prior_fit.r_squared >= 0.95, "r2={}", prior_fit.r_squared);
+
+        // 3) 60 个整数台阶量化样本（经典 R² 被台阶击穿为 0），wmape_acc 兜底使拟合度不再归零
+        let step_obs: Vec<RawCalibObs> = (0..60)
             .map(|i| {
-                let d_in = (40_000 + (i % 3) * 20_000) as f64;
-                let d_cr = (200_000 + ((i * 2) % 4) * 100_000) as f64;
-                let d_out = (5_000 + (i % 2) * 5_000) as f64;
+                let d_in = 80_000.0 + ((i % 3) as f64) * 10_000.0;
+                let d_cr = 1_600_000.0 + ((i % 3) as f64) * 200_000.0;
+                let d_out = 18_000.0 + ((i % 3) as f64) * 2_000.0;
                 RawCalibObs {
                     d_in,
                     d_cr,
@@ -759,13 +970,12 @@ mod tests {
                 }
             })
             .collect();
-        let degraded = fit_three_rates(&degraded_obs).expect("should degrade to composite_only");
-        assert!(!degraded.three_rate_reliable);
-        assert_eq!(degraded.fit_mode, "composite_only");
-        assert_eq!(degraded.in_per_m, 0.0);
-        assert_eq!(degraded.cache_per_m, 0.0);
-        assert_eq!(degraded.out_per_m, 0.0);
-        assert!(degraded.composite_per_m > 0.0);
+        let step_fit = fit_three_rates_with_prior(&step_obs, Some((3.0, 0.3, 15.0)))
+            .expect("integer-step quantized samples should solve");
+        assert!(step_fit.three_rate_reliable);
+        assert_eq!(step_fit.fit_mode, "prior_ratio");
+        assert!(step_fit.in_per_m > 0.0 && step_fit.cache_per_m >= 0.0 && step_fit.out_per_m > 0.0);
+        assert!(step_fit.r_squared >= 0.80, "step r2={}", step_fit.r_squared);
     }
 
     #[test]

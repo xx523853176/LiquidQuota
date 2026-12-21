@@ -1931,7 +1931,6 @@ fn reveal_popup_window(
     };
 
     let win_clone = win.clone();
-    let lbl_owned = label.to_string();
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let _ = app.run_on_main_thread(move || {
         let is_vis = win_clone.is_visible().unwrap_or(false);
@@ -1983,21 +1982,48 @@ fn reveal_popup_window(
         } else if !is_vis {
             show_window_noactivate(&win_clone, true);
         }
-        let _ = win_clone.emit_to(&lbl_owned, "backdrop-dirty", ());
         let _ = done_tx.send(());
     });
     let _ = done_rx.recv();
     Ok(())
 }
 
-fn open_settings_window_inner(app: &AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("settings") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-        return Ok(());
-    }
+fn read_popup_style(app: &AppHandle) -> (String, String, bool) {
+    let st = app.state::<Arc<AppState>>();
+    let (mat, scheme) = st
+        .config
+        .lock()
+        .map(|c| (c.window_material.clone(), c.color_scheme.clone()))
+        .unwrap_or_else(|_| ("liquid_glass".to_string(), "system".to_string()));
+    let topmost = !st.temp_unpinned.load(Ordering::Relaxed);
+    (mat, scheme, topmost)
+}
 
+fn refresh_popup_window_geometry_and_style(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    w: f64,
+    h: f64,
+    centered: bool,
+) {
+    use tauri::{LogicalPosition, Position};
+    let pos_opt = if centered {
+        compute_centered_window_pos(app, w, h)
+    } else {
+        compute_adjacent_window_pos(app, w, h)
+    };
+    if let Some((tx, ty)) = pos_opt {
+        let _ = win.set_position(Position::Logical(LogicalPosition::new(tx, ty)));
+    }
+    let (mat, scheme, topmost) = read_popup_style(app);
+    set_window_topmost(win, topmost);
+    #[cfg(target_os = "windows")]
+    apply_window_material(win, &mat, false, &scheme);
+    #[cfg(not(target_os = "windows"))]
+    let _ = (mat, scheme);
+}
+
+fn build_settings_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let sw = 468.0_f64;
     let sh = 468.0_f64;
     let pos_opt = compute_adjacent_window_pos(app, sw, sh);
@@ -2015,6 +2041,7 @@ fn open_settings_window_inner(app: &AppHandle) -> Result<(), String> {
     .always_on_top(true)
     .skip_taskbar(true)
     .shadow(false)
+    .focused(true)
     .visible(false);
 
     if let Some((tx, ty)) = pos_opt {
@@ -2029,15 +2056,29 @@ fn open_settings_window_inner(app: &AppHandle) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        let st = app.state::<Arc<AppState>>();
-        let (mat, scheme) = st
-            .config
-            .lock()
-            .map(|c| (c.window_material.clone(), c.color_scheme.clone()))
-            .unwrap_or_else(|_| ("liquid_glass".to_string(), "system".to_string()));
+        let (mat, scheme, topmost) = read_popup_style(app);
+        set_window_topmost(&win, topmost);
         apply_window_material(&win, &mat, false, &scheme);
     }
 
+    Ok(win)
+}
+
+fn open_settings_window_inner(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("settings") {
+        let is_vis = win.is_visible().unwrap_or(false);
+        refresh_popup_window_geometry_and_style(app, &win, 468.0, 468.0, false);
+        if !is_vis {
+            let _ = app.emit_to("settings", "window-reopen", ());
+        } else {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+        return Ok(());
+    }
+
+    build_settings_window(app)?;
     Ok(())
 }
 
@@ -2069,14 +2110,7 @@ fn compute_centered_window_pos(app: &AppHandle, sw: f64, sh: f64) -> Option<(f64
     Some((tx, ty))
 }
 
-fn open_insights_window_inner(app: &AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("insights") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
-        return Ok(());
-    }
-
+fn compute_insights_size(app: &AppHandle) -> (f64, f64) {
     let mut iw = 1100.0_f64;
     let mut ih = 740.0_f64;
     if let Some(mon) = app
@@ -2096,6 +2130,11 @@ fn open_insights_window_inner(app: &AppHandle) -> Result<(), String> {
         iw = iw.min(max_w);
         ih = ih.min(max_h);
     }
+    (iw, ih)
+}
+
+fn build_insights_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let (iw, ih) = compute_insights_size(app);
     let pos_opt = compute_centered_window_pos(app, iw, ih);
 
     let mut builder = tauri::WebviewWindowBuilder::new(
@@ -2126,15 +2165,30 @@ fn open_insights_window_inner(app: &AppHandle) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        let st = app.state::<Arc<AppState>>();
-        let (mat, scheme) = st
-            .config
-            .lock()
-            .map(|c| (c.window_material.clone(), c.color_scheme.clone()))
-            .unwrap_or_else(|_| ("liquid_glass".to_string(), "system".to_string()));
+        let (mat, scheme, topmost) = read_popup_style(app);
+        set_window_topmost(&win, topmost);
         apply_window_material(&win, &mat, false, &scheme);
     }
 
+    Ok(win)
+}
+
+fn open_insights_window_inner(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("insights") {
+        let is_vis = win.is_visible().unwrap_or(false);
+        let (iw, ih) = compute_insights_size(app);
+        refresh_popup_window_geometry_and_style(app, &win, iw, ih, true);
+        if !is_vis {
+            let _ = app.emit_to("insights", "window-reopen", ());
+        } else {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+        return Ok(());
+    }
+
+    build_insights_window(app)?;
     Ok(())
 }
 
@@ -2154,7 +2208,6 @@ fn reveal_insights_window(app: AppHandle, height: Option<f64>) -> Result<(), Str
     let _ = app.run_on_main_thread(move || {
         let _ = win_clone.show();
         let _ = win_clone.set_focus();
-        let _ = win_clone.emit_to("insights", "backdrop-dirty", ());
         let _ = done_tx.send(());
     });
     let _ = done_rx.recv();
@@ -2518,7 +2571,7 @@ fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> SourceDetail {
             SourceDetail {
                 source_id: "ag_cg".to_string(),
                 head: "Antigravity · Claude & GPT".to_string(),
-                dot_color: "#D97757".to_string(),
+                dot_color: "#F06A9E".to_string(),
                 sub: String::new(),
                 cards: vec![
                     DetailCard {
@@ -2710,6 +2763,47 @@ fn get_source_detail(
     build_source_detail(&state, &resolved)
 }
 
+fn build_detail_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    let dw = 386.0_f64;
+    let dh = 320.0_f64;
+    let pos_opt = compute_adjacent_window_pos(app, dw, dh);
+
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "detail",
+        tauri::WebviewUrl::App("detail.html".into()),
+    )
+    .title("LiquidQuota · 来源详情")
+    .inner_size(dw, dh)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(true)
+    .visible(false);
+
+    if let Some((tx, ty)) = pos_opt {
+        builder = builder.position(tx, ty);
+    } else {
+        builder = builder.center();
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("创建详情窗口失败: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let (mat, scheme, topmost) = read_popup_style(app);
+        set_window_topmost(&win, topmost);
+        apply_window_material(&win, &mat, false, &scheme);
+    }
+
+    Ok(win)
+}
+
 #[tauri::command]
 async fn toggle_source_detail(
     app: AppHandle,
@@ -2727,7 +2821,8 @@ async fn toggle_source_detail(
             if let Ok(mut g) = state.active_detail_source.lock() {
                 *g = None;
             }
-            let _ = win.close();
+            let _ = win.hide();
+            let _ = app.emit_to("detail", "window-hidden", ());
             return Ok(());
         }
         if let Ok(mut g) = state.active_detail_source.lock() {
@@ -2742,6 +2837,7 @@ async fn toggle_source_detail(
             });
             let _ = done_rx.recv();
         }
+        refresh_popup_window_geometry_and_style(&app, &win, 386.0, 320.0, false);
         let detail = build_source_detail(&state, &source_id);
         let _ = app.emit_to("detail", "detail-switch", &detail);
         return Ok(());
@@ -2750,46 +2846,7 @@ async fn toggle_source_detail(
     if let Ok(mut g) = state.active_detail_source.lock() {
         *g = Some(source_id);
     }
-
-    let dw = 386.0_f64;
-    let dh = 320.0_f64;
-    let pos_opt = compute_adjacent_window_pos(&app, dw, dh);
-
-    let mut builder = tauri::WebviewWindowBuilder::new(
-        &app,
-        "detail",
-        tauri::WebviewUrl::App("detail.html".into()),
-    )
-    .title("LiquidQuota · 来源详情")
-    .inner_size(dw, dh)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .visible(false);
-
-    if let Some((tx, ty)) = pos_opt {
-        builder = builder.position(tx, ty);
-    } else {
-        builder = builder.center();
-    }
-
-    let win = builder
-        .build()
-        .map_err(|e| format!("创建详情窗口失败: {e}"))?;
-
-    #[cfg(target_os = "windows")]
-    {
-        let (mat, scheme) = state
-            .config
-            .lock()
-            .map(|c| (c.window_material.clone(), c.color_scheme.clone()))
-            .unwrap_or_else(|_| ("liquid_glass".to_string(), "system".to_string()));
-        apply_window_material(&win, &mat, false, &scheme);
-    }
-
+    build_detail_window(&app)?;
     Ok(())
 }
 
@@ -2807,14 +2864,31 @@ fn reveal_detail_window(app: AppHandle, height: f64, focus: Option<bool>) -> Res
 }
 
 #[tauri::command]
-fn close_detail_window(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
-    if let Ok(mut g) = state.active_detail_source.lock() {
-        *g = None;
+fn hide_popup_window(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    label: String,
+) -> Result<(), String> {
+    if !matches!(label.as_str(), "settings" | "detail" | "insights") {
+        return Ok(());
     }
-    if let Some(win) = app.get_webview_window("detail") {
-        let _ = win.close();
+    if label == "settings" {
+        close_debug_preview_windows(&app);
+    } else if label == "detail" {
+        if let Ok(mut g) = state.active_detail_source.lock() {
+            *g = None;
+        }
+    }
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.hide();
+        let _ = app.emit_to(&label, "window-hidden", ());
     }
     Ok(())
+}
+
+#[tauri::command]
+fn close_detail_window(app: AppHandle, state: tauri::State<'_, Arc<AppState>>) -> Result<(), String> {
+    hide_popup_window(app, state, "detail".to_string())
 }
 
 #[tauri::command]
@@ -5867,22 +5941,25 @@ fn main() {
                     if !enabled {
                         continue;
                     }
-                    let pricing = state_wb
-                        .telemetry
-                        .lock()
-                        .map(|t| t.get_pricing_info())
-                        .unwrap_or_default();
-                    let res = match state_wb.workbuddy.lock() {
+                    let (sig, maybe_summary) = match state_wb.workbuddy.lock() {
                         Ok(mut wb) => {
                             wb.scan();
-                            let mut summary = wb.summary();
-                            workbuddy_telemetry::apply_pricing(&mut summary, &pricing);
-                            (wb.signature(), summary)
+                            let sig = wb.signature();
+                            if sig != last_sig {
+                                (sig, Some(wb.summary()))
+                            } else {
+                                (sig, None)
+                            }
                         }
                         Err(_) => continue,
                     };
-                    let (sig, summary) = res;
-                    if sig != last_sig {
+                    if let Some(mut summary) = maybe_summary {
+                        let pricing = state_wb
+                            .telemetry
+                            .lock()
+                            .map(|t| t.get_pricing_info())
+                            .unwrap_or_default();
+                        workbuddy_telemetry::apply_pricing(&mut summary, &pricing);
                         last_sig = sig;
                         let _ = app_wb.emit("workbuddy-updated", &summary);
                     }
@@ -6246,16 +6323,26 @@ fn main() {
             if label != "main" && label != "settings" && label != "detail" && label != "insights" {
                 return;
             }
-            if label == "settings"
-                && matches!(
-                    event,
-                    WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
-                )
-            {
+            if matches!(label.as_str(), "settings" | "detail" | "insights") {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    let _ = window.emit_to(&label, "window-hidden", ());
+                    if label == "settings" {
+                        close_debug_preview_windows(window.app_handle());
+                    } else if label == "detail" {
+                        if let Ok(mut g) = state_for_events.active_detail_source.lock() {
+                            *g = None;
+                        }
+                    }
+                    return;
+                }
+            }
+            if label == "settings" && matches!(event, WindowEvent::Destroyed) {
                 close_debug_preview_windows(window.app_handle());
                 return;
             }
-            if label == "detail" && matches!(event, WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }) {
+            if label == "detail" && matches!(event, WindowEvent::Destroyed) {
                 if let Ok(mut g) = state_for_events.active_detail_source.lock() {
                     *g = None;
                 }
@@ -6337,6 +6424,7 @@ fn main() {
             get_source_detail,
             toggle_source_detail,
             reveal_detail_window,
+            hide_popup_window,
             close_detail_window,
             open_bubbles_file,
             trigger_poke_bubble,

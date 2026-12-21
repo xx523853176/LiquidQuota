@@ -22,9 +22,9 @@
     --mono-icon: rgba(255, 255, 255, 0.94);
     --c-gem: #5B9BFF;
     --c-aggem: #9D7BFF;
-    --c-agcg: #D97757;
+    --c-agcg: #F06A9E;
     --c-studio: #34C78A;
-    --c-wb: #9B7BFF;
+    --c-wb: #2ED1B2;
     --c-warn-txt: #FDE68A;
     --c-crit-txt: #FECDD3;
     --c-exh-txt: #FDA4AF;
@@ -40,9 +40,9 @@
     color-scheme: light;
     --c-gem: #2563EB;
     --c-aggem: #7C3AED;
-    --c-agcg: #EA580C;
+    --c-agcg: #DB2777;
     --c-studio: #059669;
-    --c-wb: #7C3AED;
+    --c-wb: #0D9488;
     --text-1: #141821;
     --text-2: rgba(20, 24, 33, 0.84);
     --text-3: rgba(20, 24, 33, 0.72);
@@ -640,7 +640,6 @@
     gap: 5px;
     margin: 2px -6px 0;
     padding: 8px 6px 2px;
-    cursor: pointer;
     flex-shrink: 0;
   }
   .wb-mini::before {
@@ -1177,9 +1176,9 @@
   }
   .notch-pill[data-src-id="gem"] .notch-wk-bar { background: rgba(91, 155, 255, 0.24); }
   .notch-pill[data-src-id="ag_gem"] .notch-wk-bar { background: rgba(157, 123, 255, 0.24); }
-  .notch-pill[data-src-id="ag_cg"] .notch-wk-bar { background: rgba(217, 119, 87, 0.24); }
+  .notch-pill[data-src-id="ag_cg"] .notch-wk-bar { background: rgba(240, 106, 158, 0.24); }
   .notch-pill[data-src-id="studio"] .notch-wk-bar { background: rgba(52, 199, 138, 0.24); }
-  .notch-pill[data-src-id="wb"] .notch-wk-bar { background: rgba(155, 123, 255, 0.24); }
+  .notch-pill[data-src-id="wb"] .notch-wk-bar { background: rgba(46, 209, 178, 0.24); }
   body.native-backdrop.native-light .notch-wk-bar,
   body:not(.native-backdrop).lg-light .notch-wk-bar {
     background: rgba(15, 23, 42, 0.15);
@@ -1189,11 +1188,11 @@
   body.native-backdrop.native-light .notch-pill[data-src-id="ag_gem"] .notch-wk-bar,
   body:not(.native-backdrop).lg-light .notch-pill[data-src-id="ag_gem"] .notch-wk-bar { background: rgba(124, 58, 237, 0.22); }
   body.native-backdrop.native-light .notch-pill[data-src-id="ag_cg"] .notch-wk-bar,
-  body:not(.native-backdrop).lg-light .notch-pill[data-src-id="ag_cg"] .notch-wk-bar { background: rgba(234, 88, 12, 0.22); }
+  body:not(.native-backdrop).lg-light .notch-pill[data-src-id="ag_cg"] .notch-wk-bar { background: rgba(219, 39, 119, 0.22); }
   body.native-backdrop.native-light .notch-pill[data-src-id="studio"] .notch-wk-bar,
   body:not(.native-backdrop).lg-light .notch-pill[data-src-id="studio"] .notch-wk-bar { background: rgba(5, 150, 105, 0.22); }
   body.native-backdrop.native-light .notch-pill[data-src-id="wb"] .notch-wk-bar,
-  body:not(.native-backdrop).lg-light .notch-pill[data-src-id="wb"] .notch-wk-bar { background: rgba(124, 58, 237, 0.22); }
+  body:not(.native-backdrop).lg-light .notch-pill[data-src-id="wb"] .notch-wk-bar { background: rgba(13, 148, 136, 0.22); }
   .notch-wk-fill {
     display: block;
     position: absolute;
@@ -1409,7 +1408,7 @@
     </div>
 
     <div class="sources" id="sourcesBox"></div>
-    <div class="wb-mini" id="wbMini" style="display:none;" title="打开用量洞察查看 WorkBuddy 积分池">
+    <div class="wb-mini" id="wbMini" style="display:none;" title="WorkBuddy 积分池">
       <div class="wb-mini-head">
         <span class="src-name-wrap">
           <span class="wb-mini-dot"></span>
@@ -1464,16 +1463,10 @@
 </div>
 
 <script>setTimeout(() => document.body?.classList.remove("boot-hidden"), 900);</script>
+<script src="common.js"></script>
 <script src="glass.js"></script>
 <script>
-const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
-const getWin = () => window.__TAURI__?.window?.getCurrentWindow();
-const listen = (ev, cb) => window.__TAURI__?.event?.listen(ev, cb);
-const listenWin = (ev, cb) => {
-  const w = getWin();
-  if (w && typeof w.listen === "function") return w.listen(ev, cb);
-  return listen(ev, cb);
-};
+const { invoke, getWin, listen, listenWin, bindScreenshotHotkey, bindThemeSync } = window.LQCommon;
 
 // 5 个官方标准去色单色矢量 Logo（严格对照参考图绘制，随主题自适应纯白/深炭）
 const MONO_LOGOS = {
@@ -1549,7 +1542,6 @@ let screenshotHotkey = "Ctrl+Shift+S";
 let loginPhase = ""; // "", "waiting", "calibrating"
 let copiedTimer = 0;
 let handledUpdateInEvent = false;
-let isTakingShot = false;
 let activePointerOp = null;
 let peakAnimCur = null;
 let peakAnimRaf = 0;
@@ -1567,7 +1559,7 @@ const glass = window.LiquidGlass.create({
   enableSpringEar: true,
   getModeInt: () => getViewModeInt(),
   getViewModeName: () => currentViewMode,
-  shouldStartDrag: (e) => !e.target.closest("button, #notchStar, #dockStar, .src-item, .dock-item, .notch-pill, .src-work-pill, .wb-mini"),
+  shouldStartDrag: (e) => !e.target.closest('button, #notchStar, #dockStar, .src-item, .dock-item:not([data-src-id="wb"]), .notch-pill:not([data-src-id="wb"]), .src-work-pill'),
 });
 
 function cssColor(varName) {
@@ -2211,7 +2203,7 @@ function filterValidWbPackages(packages) {
 function buildWbMiniModel() {
   const b = wbBillingCache;
   const sum = wbSummaryCache;
-  const wbAcc = cssColor("--c-wb") || "#9B7BFF";
+  const wbAcc = cssColor("--c-wb") || "#2ED1B2";
   if (b && b.logged_in) {
     const pkgs = filterValidWbPackages(b.packages);
     const remTotal = Number(b.remaining || 0);
@@ -2291,7 +2283,7 @@ function buildWbMiniModel() {
       hint: `${errHint} · 累计 ${crStr}`,
       valTxt: `${crStr}分`,
       shortValTxt: "—",
-      tip: `WorkBuddy 积分池\n${errHint} · 本机累计 ${crStr} 积分\n点击打开用量洞察`,
+      tip: `WorkBuddy 积分池\n${errHint} · 本机累计 ${crStr} 积分`,
     };
   }
   return {
@@ -2307,7 +2299,7 @@ function buildWbMiniModel() {
     hint: "登录同步余额与到期",
     valTxt: "—",
     shortValTxt: "—",
-    tip: "打开用量洞察查看 WorkBuddy 积分池",
+    tip: "WorkBuddy 积分池 · 登录同步余额与到期",
   };
 }
 
@@ -2351,14 +2343,6 @@ function renderWbMini() {
     }
   }
   renderDockAndNotch();
-}
-
-const wbMiniEl = document.getElementById("wbMini");
-if (wbMiniEl) {
-  bindClickOrDrag(wbMiniEl, () => {
-    invoke("open_insights_window").catch(() => {});
-  }, { stopProp: true });
-  wbMiniEl.addEventListener("dblclick", (e) => e.stopPropagation());
 }
 
 function buildSources() {
@@ -2660,7 +2644,6 @@ function renderDockAndNotch() {
     const wbEl = document.createElement("div");
     wbEl.className = "dock-item";
     wbEl.dataset.srcId = "wb";
-    wbEl.style.cursor = "pointer";
     wbEl.dataset.baseTitle = wbM.tip;
     wbEl.title = wbM.tip;
     wbEl.innerHTML = `
@@ -2676,12 +2659,6 @@ function renderDockAndNotch() {
       </div>
       <span class="dock-pct" style="color:${wbM.txtCol}">${wbM.shortValTxt}</span>
     `;
-    bindClickOrDrag(wbEl, () => {
-      if (window.__TAURI__) {
-        invoke("open_insights_window").catch(() => {});
-      }
-    }, { stopProp: true });
-    wbEl.addEventListener("dblclick", (e) => e.stopPropagation());
     dockList.appendChild(wbEl);
   }
 
@@ -2757,7 +2734,6 @@ function renderDockAndNotch() {
     const wbP = document.createElement("div");
     wbP.className = "notch-pill";
     wbP.dataset.srcId = "wb";
-    wbP.style.cursor = "pointer";
     if (wbM.hasPct) {
       if (isExhausted(wbM.usedPct, wbM.exhausted)) wbP.classList.add("exhausted");
       else if (wbM.usedPct >= 90) wbP.classList.add("crit");
@@ -2776,12 +2752,6 @@ function renderDockAndNotch() {
         <i class="notch-wk-tick" style="left:75%"></i>
       </span>
     `;
-    bindClickOrDrag(wbP, () => {
-      if (window.__TAURI__) {
-        invoke("open_insights_window").catch(() => {});
-      }
-    }, { stopProp: true });
-    wbP.addEventListener("dblclick", (e) => e.stopPropagation());
     pills.appendChild(wbP);
   }
   applyWorkStateToDockAndNotch();
@@ -3191,50 +3161,51 @@ listen("quota-updated", (e) => {
   manualRefreshPending = false;
 });
 
-listen("config-updated", (e) => {
-  const cfg = e.payload;
-  if (cfg) {
-    currentShowWb = Boolean(cfg.show_workbuddy);
-    renderWbMini();
-  }
-  if (cfg?.screenshot_hotkey?.trim()) {
-    screenshotHotkey = cfg.screenshot_hotkey.trim();
-  }
-  if (cfg?.window_material && cfg.window_material !== currentMaterial) {
-    currentMaterial = cfg.window_material;
-    syncBackdropMaterial();
-  }
-  const nextScheme = cfg?.color_scheme || "system";
-  if (nextScheme !== currentColorScheme) {
-    currentColorScheme = nextScheme;
-    glass?.setColorScheme(currentColorScheme);
-  }
-  if (window.__TAURI__) {
-    invoke("get_quota_snapshot")
-      .then((snap) => { if (snap) applySnapshot(snap, false); })
-      .catch(() => {});
-  }
-});
-
-listen("material-changed", (e) => {
-  if (!e.payload) return;
-  const prevMat = currentMaterial;
-  const nextMat = e.payload;
-  if (nextMat === prevMat) return;
-  const crossPipeline = (prevMat === "liquid_glass") !== (nextMat === "liquid_glass");
-  currentMaterial = nextMat;
-  if (crossPipeline && currentViewMode !== "full") {
-    shellEl.classList.add("morphing");
-    syncBackdropMaterial();
-    setTimeout(() => {
-      shellEl.classList.remove("morphing");
-      if (currentViewMode === "notch") {
-        syncNotchWidth();
-      }
-    }, 140);
-  } else {
-    syncBackdropMaterial();
-  }
+bindThemeSync({
+  onConfig: (cfg) => {
+    if (cfg) {
+      currentShowWb = Boolean(cfg.show_workbuddy);
+      renderWbMini();
+    }
+    if (cfg?.screenshot_hotkey?.trim()) {
+      screenshotHotkey = cfg.screenshot_hotkey.trim();
+    }
+    if (cfg?.window_material && cfg.window_material !== currentMaterial) {
+      currentMaterial = cfg.window_material;
+      syncBackdropMaterial();
+    }
+    const nextScheme = cfg?.color_scheme || "system";
+    if (nextScheme !== currentColorScheme) {
+      currentColorScheme = nextScheme;
+      glass?.setColorScheme(currentColorScheme);
+    }
+    if (window.__TAURI__) {
+      invoke("get_quota_snapshot")
+        .then((snap) => { if (snap) applySnapshot(snap, false); })
+        .catch(() => {});
+    }
+  },
+  onMaterial: (nextMat) => {
+    const prevMat = currentMaterial;
+    if (nextMat === prevMat) return;
+    const crossPipeline = (prevMat === "liquid_glass") !== (nextMat === "liquid_glass");
+    currentMaterial = nextMat;
+    if (crossPipeline && currentViewMode !== "full") {
+      shellEl.classList.add("morphing");
+      syncBackdropMaterial();
+      setTimeout(() => {
+        shellEl.classList.remove("morphing");
+        if (currentViewMode === "notch") {
+          syncNotchWidth();
+        }
+      }, 140);
+    } else {
+      syncBackdropMaterial();
+    }
+  },
+  onTheme: () => {
+    updateUI();
+  },
 });
 
 listen("login-status", (e) => {
@@ -3271,10 +3242,6 @@ listen("workbuddy-updated", (e) => {
 listen("wb-telemetry-updated", (e) => {
   wbSummaryCache = e.payload || null;
   renderWbMini();
-});
-
-window.addEventListener("lg-theme-changed", () => {
-  updateUI();
 });
 
 if (window.__TAURI__) {
@@ -3473,38 +3440,18 @@ shellEl.addEventListener("contextmenu", (e) => {
 });
 
 // ================= 截图快捷键全局触发 =================
-function eventMatchesHotkey(e, hotkeyStr) {
-  if (!hotkeyStr) return false;
-  const parts = hotkeyStr.split("+").map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (parts.length === 0) return false;
-  const wantCtrl = parts.includes("ctrl") || parts.includes("control");
-  const wantAlt = parts.includes("alt");
-  const wantShift = parts.includes("shift");
-  const wantMeta = parts.includes("meta");
-  if (e.ctrlKey !== wantCtrl || e.altKey !== wantAlt || e.shiftKey !== wantShift || e.metaKey !== wantMeta) {
-    return false;
-  }
-  const targetKey = parts.find((p) => !["ctrl", "control", "alt", "shift", "meta"].includes(p));
-  if (!targetKey) return false;
-  const evKey = e.key === " " ? "space" : (e.key || "").toLowerCase();
-  if (evKey === targetKey) return true;
-  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `key${targetKey}`) return true;
-  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `digit${targetKey}`) return true;
-  return false;
-}
-
-async function triggerHotkeyScreenshot() {
-  if (!window.__TAURI__ || isTakingShot) return;
-  isTakingShot = true;
-  glass?.setTakingShot(true);
-  const txtEl = document.getElementById("liveTxt");
-  if (copiedTimer) {
-    clearTimeout(copiedTimer);
-    copiedTimer = 0;
-  }
-  try {
-    await invoke("take_screenshot");
-    txtEl.textContent = "COPIED";
+bindScreenshotHotkey({
+  getHotkey: () => screenshotHotkey || "Ctrl+Shift+S",
+  glass,
+  onBeforeCapture: () => {
+    if (copiedTimer) {
+      clearTimeout(copiedTimer);
+      copiedTimer = 0;
+    }
+  },
+  onCaptured: () => {
+    const txtEl = document.getElementById("liveTxt");
+    if (txtEl) txtEl.textContent = "COPIED";
     copiedTimer = setTimeout(() => {
       copiedTimer = 0;
       if (isSyncing) {
@@ -3515,20 +3462,10 @@ async function triggerHotkeyScreenshot() {
         renderStatusPill(lastStatus, lastStatusLabel, lastStatusMsg);
       }
     }, 1500);
-  } catch (err) {
+  },
+  onError: (err) => {
     console.error("take_screenshot failed:", err);
-  } finally {
-    isTakingShot = false;
-    glass?.setTakingShot(false);
-  }
-}
-
-window.addEventListener("keydown", (e) => {
-  if (eventMatchesHotkey(e, screenshotHotkey || "Ctrl+Shift+S")) {
-    e.preventDefault();
-    e.stopPropagation();
-    triggerHotkeyScreenshot();
-  }
+  },
 });
 
 const expandFull = () => {

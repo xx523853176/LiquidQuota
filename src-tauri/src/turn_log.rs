@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 #[allow(dead_code)]
@@ -274,26 +275,45 @@ fn import_legacy_jsonl_if_empty(con: &mut Connection, data_dir: &Path) {
     let _ = tx.commit();
 }
 
-fn open_turns_db(data_dir: &Path) -> Option<Connection> {
+static TURNS_DB_POOL: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<Connection>>>>> = OnceLock::new();
+
+fn turns_db_cache_key(data_dir: &Path) -> PathBuf {
+    let dir = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    dir.join("turns.db")
+}
+
+fn open_turns_db(data_dir: &Path) -> Option<Arc<Mutex<Connection>>> {
     if fs::create_dir_all(data_dir).is_err() {
         return None;
     }
     let db_path = turns_db_path(data_dir);
+    let key = turns_db_cache_key(data_dir);
+    let pool = TURNS_DB_POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = pool.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = map.get(&key) {
+        if db_path.is_file() {
+            return Some(Arc::clone(existing));
+        }
+        map.remove(&key);
+    }
     let mut con = Connection::open(&db_path).ok()?;
     let _ = con.busy_timeout(Duration::from_millis(500));
     let _ = con.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
     con.execute_batch(CREATE_TURNS_SQL).ok()?;
     import_legacy_jsonl_if_empty(&mut con, data_dir);
-    Some(con)
+    let arc = Arc::new(Mutex::new(con));
+    map.insert(key, Arc::clone(&arc));
+    Some(arc)
 }
 
 fn upsert_items_with_ids(data_dir: &Path, items: &[(String, UnifiedTurn)]) {
     if items.is_empty() {
         return;
     }
-    let Some(mut con) = open_turns_db(data_dir) else {
+    let Some(con_arc) = open_turns_db(data_dir) else {
         return;
     };
+    let mut con = con_arc.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(tx) = con.transaction() else {
         return;
     };
@@ -377,9 +397,10 @@ pub fn query_unified_turns(
     if !db_path.is_file() && !has_legacy_dir(data_dir) {
         return Vec::new();
     }
-    let Some(con) = open_turns_db(data_dir) else {
+    let Some(con_arc) = open_turns_db(data_dir) else {
         return Vec::new();
     };
+    let con = con_arc.lock().unwrap_or_else(|e| e.into_inner());
 
     let norm_pool = pool
         .map(str::trim)
@@ -490,9 +511,10 @@ pub fn load_ag_turns(data_dir: &Path, since_ts: Option<f64>) -> Vec<AgTurnRecord
     if !db_path.is_file() && !has_legacy_dir(data_dir) {
         return Vec::new();
     }
-    let Some(con) = open_turns_db(data_dir) else {
+    let Some(con_arc) = open_turns_db(data_dir) else {
         return Vec::new();
     };
+    let con = con_arc.lock().unwrap_or_else(|e| e.into_inner());
     let sql = if since_ts.is_some() {
         "SELECT ts, model_id, pool, session_id, input_tokens, cache_read_tokens, output_tokens
          FROM turns WHERE source = 'antigravity' AND ts >= ?1 ORDER BY ts ASC"
@@ -543,9 +565,10 @@ pub fn load_wb_latest(data_dir: &Path) -> HashMap<String, WbTurnRecord> {
     if !db_path.is_file() && !has_legacy_dir(data_dir) {
         return HashMap::new();
     }
-    let Some(con) = open_turns_db(data_dir) else {
+    let Some(con_arc) = open_turns_db(data_dir) else {
         return HashMap::new();
     };
+    let con = con_arc.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(mut stmt) = con.prepare(
         "SELECT turn_id, ts, session_id, model_id, credits, input_tokens, cache_read_tokens, output_tokens, steps, nominal_multiplier
          FROM turns WHERE source = 'workbuddy'",
@@ -840,5 +863,58 @@ mod tests {
         assert!((load_wb_latest(&dir)["req-mix-1"].cr - 1.65).abs() < 1e-9);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reuses_connection_per_path_and_isolates_different_dirs() {
+        let base = std::env::temp_dir().join(format!("turn_log_pool_test_{}", std::process::id()));
+        let dir_a = base.join("a");
+        let dir_b = base.join("b");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+
+        let now = Local::now().timestamp() as f64;
+        append_ag_turn(
+            &dir_a,
+            &AgTurnRecord {
+                ts: now,
+                m: "model-a".to_string(),
+                p: "ag_gem".to_string(),
+                s: "aaaa".to_string(),
+                i: 10,
+                c: 20,
+                o: 5,
+                d: false,
+            },
+        );
+        append_ag_turn(
+            &dir_b,
+            &AgTurnRecord {
+                ts: now,
+                m: "model-b".to_string(),
+                p: "ag_cg".to_string(),
+                s: "bbbb".to_string(),
+                i: 30,
+                c: 40,
+                o: 15,
+                d: false,
+            },
+        );
+
+        let c_a1 = open_turns_db(&dir_a).unwrap();
+        let c_a2 = open_turns_db(&dir_a).unwrap();
+        let c_b1 = open_turns_db(&dir_b).unwrap();
+        assert!(Arc::ptr_eq(&c_a1, &c_a2));
+        assert!(!Arc::ptr_eq(&c_a1, &c_b1));
+
+        let rows_a = query_unified_turns(&dir_a, None, None);
+        let rows_b = query_unified_turns(&dir_b, None, None);
+        assert_eq!(rows_a.len(), 1);
+        assert_eq!(rows_a[0].model_id, "model-a");
+        assert_eq!(rows_b.len(), 1);
+        assert_eq!(rows_b[0].model_id, "model-b");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

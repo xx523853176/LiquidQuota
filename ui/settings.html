@@ -21,8 +21,9 @@
     --div: rgba(255, 255, 255, 0.09);
     --c-gem: #5B9BFF;
     --c-aggem: #9D7BFF;
-    --c-agcg: #D97757;
+    --c-agcg: #F06A9E;
     --c-studio: #34C78A;
+    --c-wb: #2ED1B2;
   }
   body.native-backdrop {
     --card-bg: rgba(255, 255, 255, 0.045);
@@ -43,6 +44,11 @@
     --text-3: rgba(20, 24, 33, 0.72);
     --tshadow: none;
     --div: rgba(15, 23, 42, 0.12);
+    --c-gem: #2563EB;
+    --c-aggem: #7C3AED;
+    --c-agcg: #DB2777;
+    --c-studio: #059669;
+    --c-wb: #0D9488;
   }
   body:not(.native-backdrop).lg-light {
     --card-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.42));
@@ -1427,7 +1433,7 @@
         <div class="src-grid">
           <label class="src-tile">
             <span class="src-meta">
-              <span class="src-dot" style="background:#9b7bff"></span>
+              <span class="src-dot" style="background:var(--c-wb)"></span>
               <span class="src-name">WorkBuddy</span>
             </span>
             <span class="switch"><input type="checkbox" id="swWorkbuddy"><span class="slider"></span></span>
@@ -1784,11 +1790,10 @@
   </main>
 </div>
 
+<script src="common.js"></script>
 <script src="glass.js"></script>
 <script>
-const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
-const getWin = () => window.__TAURI__?.window?.getCurrentWindow();
-const listen = (ev, cb) => window.__TAURI__?.event?.listen(ev, cb);
+const { invoke, getWin, listen, listenWin, bindScreenshotHotkey, bindThemeSync } = window.LQCommon;
 
 let currentConfig = {
   refresh_seconds: -1,
@@ -1814,7 +1819,11 @@ let lastSnap = null;
 let loginState = ""; // "", "waiting", "calibrating"
 let isSyncing = false;
 let recordingHotkey = false;
-let isTakingShot = false;
+const isPrewarmBoot = new URLSearchParams(location.search).has("prewarm")
+  || new URLSearchParams(location.search).get("hidden") === "1";
+let isWindowHidden = isPrewarmBoot;
+let pollTimer = 0;
+let reopenSeq = 0;
 
 const shellEl = document.getElementById("shell");
 const btnCloseEl = document.getElementById("btnClose");
@@ -1883,9 +1892,24 @@ document.getElementById("settingsTitleText")?.addEventListener("click", (e) => {
   }
 });
 
+function hideSettingsWindow() {
+  if (recordingHotkey) {
+    recordingHotkey = false;
+    btnHotkeyEl.classList.remove("recording");
+    btnHotkeyEl.textContent = currentConfig.screenshot_hotkey || "Ctrl+Shift+S";
+  }
+  if (window.__TAURI__) {
+    invoke("hide_popup_window", { label: "settings" }).catch(() => {
+      getWin()?.hide().catch(() => {});
+    });
+  } else {
+    getWin()?.hide().catch(() => {});
+  }
+}
+
 btnCloseEl.addEventListener("click", (e) => {
   e.stopPropagation();
-  getWin()?.close().catch(() => {});
+  hideSettingsWindow();
 });
 
 function setStatusMsg(msg, kind = "") {
@@ -2282,8 +2306,18 @@ async function pollRefreshSchedStatus() {
   }
 }
 
-setInterval(pollRefreshSchedStatus, 2000);
-pollRefreshSchedStatus();
+function startSchedPoll() {
+  if (pollTimer) return;
+  pollRefreshSchedStatus();
+  pollTimer = setInterval(pollRefreshSchedStatus, 2000);
+}
+
+function stopSchedPoll() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = 0;
+  }
+}
 
 function syncConfigControls(cfg) {
   if (!cfg) return;
@@ -2480,26 +2514,6 @@ function formatKeyEventCombo(e) {
   return [...mods, keyName].join("+");
 }
 
-function eventMatchesHotkey(e, hotkeyStr) {
-  if (!hotkeyStr) return false;
-  const parts = hotkeyStr.split("+").map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (parts.length === 0) return false;
-  const wantCtrl = parts.includes("ctrl") || parts.includes("control");
-  const wantAlt = parts.includes("alt");
-  const wantShift = parts.includes("shift");
-  const wantMeta = parts.includes("meta");
-  if (e.ctrlKey !== wantCtrl || e.altKey !== wantAlt || e.shiftKey !== wantShift || e.metaKey !== wantMeta) {
-    return false;
-  }
-  const targetKey = parts.find((p) => !["ctrl", "control", "alt", "shift", "meta"].includes(p));
-  if (!targetKey) return false;
-  const evKey = e.key === " " ? "space" : (e.key || "").toLowerCase();
-  if (evKey === targetKey) return true;
-  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `key${targetKey}`) return true;
-  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `digit${targetKey}`) return true;
-  return false;
-}
-
 btnHotkeyEl.addEventListener("click", () => {
   recordingHotkey = !recordingHotkey;
   if (recordingHotkey) {
@@ -2511,16 +2525,18 @@ btnHotkeyEl.addEventListener("click", () => {
   }
 });
 
-window.addEventListener("keydown", async (e) => {
+window.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.shiftKey && e.altKey && (e.key.toLowerCase() === "d" || e.code === "KeyD")) {
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
     toggleDebugTab();
     return;
   }
   if (recordingHotkey) {
     e.preventDefault();
     e.stopPropagation();
+    e.stopImmediatePropagation();
     if (e.key === "Escape") {
       recordingHotkey = false;
       btnHotkeyEl.classList.remove("recording");
@@ -2537,35 +2553,44 @@ window.addEventListener("keydown", async (e) => {
     }
     return;
   }
-
-  if (eventMatchesHotkey(e, currentConfig.screenshot_hotkey || "Ctrl+Shift+S") && !isTakingShot && window.__TAURI__) {
+  if (e.key === "Escape") {
     e.preventDefault();
     e.stopPropagation();
-    isTakingShot = true;
-    glass?.setTakingShot(true);
-    try {
-      await invoke("take_screenshot");
-      setStatusMsg("设置窗口画面已复制到剪贴板", "ok");
-    } catch (err) {
-      setStatusMsg(typeof err === "string" ? err : "截图失败", "err");
-    } finally {
-      isTakingShot = false;
-      glass?.setTakingShot(false);
-    }
+    e.stopImmediatePropagation();
+    hideSettingsWindow();
   }
 });
 
+bindScreenshotHotkey({
+  getHotkey: () => currentConfig.screenshot_hotkey || "Ctrl+Shift+S",
+  isRecording: () => recordingHotkey,
+  glass,
+  onCaptured: () => setStatusMsg("设置窗口画面已复制到剪贴板", "ok"),
+  onError: (err) => setStatusMsg(typeof err === "string" ? err : "截图失败", "err"),
+});
+
 // 事件订阅
-if (window.__TAURI__) {
-  listen("config-updated", (e) => {
-    if (e.payload) syncConfigControls(e.payload);
-  });
-  listen("material-changed", (e) => {
-    if (e.payload) {
-      currentConfig.window_material = e.payload;
-      applyMaterialUI(e.payload);
+bindThemeSync({
+  onConfig: (cfg) => {
+    if (cfg) syncConfigControls(cfg);
+  },
+  onMaterial: (mat) => {
+    currentConfig.window_material = mat;
+    applyMaterialUI(mat);
+  },
+  onTheme: (detail) => {
+    if (typeof dbgGlassProfileManual !== "undefined" && dbgGlassProfileManual) return;
+    if (typeof dbgGlassEditMode !== "undefined") {
+      const nextMode = detail?.lgLight ? "light" : "dark";
+      if (nextMode !== dbgGlassEditMode) {
+        dbgGlassEditMode = nextMode;
+        writeGlassSliders(dbgGlassState[dbgGlassEditMode]);
+      }
     }
-  });
+  },
+});
+
+if (window.__TAURI__) {
   listen("debug-mock-cleared", () => {
     updateDbgBanner(false);
   });
@@ -2673,34 +2698,89 @@ if (window.__TAURI__) {
     refreshActionButtons();
   });
 
-  const initCfg = invoke("get_config").then(syncConfigControls).catch(() => {});
-  const initWb = loadWbBilling();
-  const initSnap = invoke("get_quota_snapshot")
-    .then((snap) => {
-      lastSnap = snap || lastSnap;
-      if (snap?.channels) {
-        lastChannels = snap.channels;
-        renderChannels();
-      }
-      if (snap?.status === "syncing") {
-        isSyncing = true;
-        refreshActionButtons();
-        setStatusMsg("正在同步用量数据...", "info");
-      } else {
-        applySnapshotMessage(snap);
-      }
-    })
-    .catch(() => {});
-
-  (async () => {
+  async function reloadSettingsState() {
+    const initCfg = invoke("get_config").then(syncConfigControls).catch(() => {});
+    const initWb = loadWbBilling();
+    const initSnap = invoke("get_quota_snapshot")
+      .then((snap) => {
+        lastSnap = snap || lastSnap;
+        if (snap?.channels) {
+          lastChannels = snap.channels;
+          renderChannels();
+        }
+        if (snap?.status === "syncing") {
+          isSyncing = true;
+          refreshActionButtons();
+          setStatusMsg("正在同步用量数据...", "info");
+        } else {
+          applySnapshotMessage(snap);
+        }
+      })
+      .catch(() => {});
+    const initGlassDbg = invoke("get_debug_glass_tuning")
+      ?.then((t) => {
+        if (t && typeof applyDualGlassState === "function") applyDualGlassState(t);
+      })
+      .catch(() => {});
     await Promise.race([
-      Promise.allSettled([initCfg, initSnap]),
+      Promise.allSettled([initCfg, initSnap, initWb, initGlassDbg].filter(Boolean)),
       new Promise((r) => setTimeout(r, 1200)),
     ]);
+  }
+
+  listenWin("window-hidden", () => {
+    isWindowHidden = true;
+    reopenSeq++;
+    stopSchedPoll();
+    glass?.pause();
+    if (recordingHotkey) {
+      recordingHotkey = false;
+      btnHotkeyEl.classList.remove("recording");
+      btnHotkeyEl.textContent = currentConfig.screenshot_hotkey || "Ctrl+Shift+S";
+    }
+  });
+
+  listenWin("window-reopen", async () => {
+    const seq = ++reopenSeq;
+    isWindowHidden = false;
+    await reloadSettingsState();
+    if (isWindowHidden || seq !== reopenSeq) return;
+    startSchedPoll();
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    if (isWindowHidden || seq !== reopenSeq) return;
     try {
       await glass?.resume();
     } catch (_) {}
+    if (isWindowHidden || seq !== reopenSeq) return;
+    invoke("reveal_popup_window", { label: "settings" }).catch(() => {
+      invoke("reveal_settings_window", { height: 468 }).catch(() => {
+        getWin()?.show().catch(() => {});
+      });
+    });
+  });
+
+  (async () => {
+    await reloadSettingsState();
+    if (isWindowHidden) {
+      stopSchedPoll();
+      glass?.pause();
+      return;
+    }
+    startSchedPoll();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    if (isWindowHidden) {
+      stopSchedPoll();
+      glass?.pause();
+      return;
+    }
+    try {
+      await glass?.resume();
+    } catch (_) {}
+    if (isWindowHidden) {
+      stopSchedPoll();
+      glass?.pause();
+      return;
+    }
     invoke("reveal_settings_window", { height: 468 }).catch(() => {});
   })();
 }
@@ -3199,15 +3279,6 @@ document.querySelectorAll("#dbgGlassProfileSeg [data-glass-profile]").forEach((b
     dbgGlassEditMode = nextMode;
     writeGlassSliders(dbgGlassState[dbgGlassEditMode]);
   });
-});
-
-window.addEventListener("lg-theme-changed", (e) => {
-  if (dbgGlassProfileManual) return;
-  const nextMode = e?.detail?.lgLight ? "light" : "dark";
-  if (nextMode !== dbgGlassEditMode) {
-    dbgGlassEditMode = nextMode;
-    writeGlassSliders(dbgGlassState[dbgGlassEditMode]);
-  }
 });
 
 document.querySelectorAll("#dbgGlassFgSeg [data-glass-fg]").forEach((btn) => {

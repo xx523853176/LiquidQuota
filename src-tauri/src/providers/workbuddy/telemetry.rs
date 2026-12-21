@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex as StdMutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::analytics::{
@@ -24,7 +25,7 @@ use crate::pricing::{lookup_model_rates, PricingCache};
 use crate::turn_log;
 use chrono::{Local, TimeZone};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct ReqMeta {
     model: String,
     thought_level: String,
@@ -40,7 +41,7 @@ struct ReqMeta {
     steps: u32,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct SessionMeta {
     title: String,
     workspace_name: String,
@@ -65,21 +66,21 @@ pub struct WbSessionMetaOut {
     pub status: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct CreditEntry {
     credits: f64,
     updated_ms: i64,
     session_id: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct ModelConfigEntry {
     display_name: String,
     vendor: String,
     nominal_multiplier: Option<f64>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct SessionRow {
     id: String,
     status: String,
@@ -213,8 +214,14 @@ pub struct WorkbuddyTelemetry {
     session_meta: HashMap<String, SessionMeta>,
     interrupted_sessions: HashMap<String, Option<i64>>,
     model_cfg: HashMap<String, ModelConfigEntry>,
+    model_cfg_aliases: HashMap<String, ModelConfigEntry>,
+    config_stamps: HashMap<PathBuf, (u64, u128)>,
+    last_db_stamp: (u64, u128),
+    last_wal_stamp: (u64, u128),
+    has_scanned: bool,
     persisted_wb_sigs: HashMap<String, String>,
     updated_at: f64,
+    cached_summary: StdMutex<Option<WorkbuddySummary>>,
 }
 
 fn normalize_thought_level(raw: &str) -> Option<String> {
@@ -285,8 +292,122 @@ fn parse_credit_multiplier(raw: &str) -> Option<f64> {
     if s.is_empty() {
         return None;
     }
-    let t = s.trim_start_matches(['x', 'X', '*']).trim();
-    t.parse::<f64>().ok().filter(|v| v.is_finite())
+    let t = s
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, 'x' | 'X' | '*' | '×'))
+        .trim();
+    if t.is_empty() {
+        return None;
+    }
+    t.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+fn parse_credit_value(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64().filter(|x| x.is_finite() && *x >= 0.0),
+        Value::String(s) => parse_credit_multiplier(s),
+        _ => None,
+    }
+}
+
+fn file_stamp(path: &Path) -> (u64, u128) {
+    fs::metadata(path)
+        .ok()
+        .map(|md| {
+            let mt = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (md.len(), mt)
+        })
+        .unwrap_or((0, 0))
+}
+
+fn strip_common_model_prefix(lower: &str) -> Option<&str> {
+    for prefix in [
+        "models/",
+        "workbuddy/",
+        "wb/",
+        "tencent/",
+        "hunyuan/",
+        "deepseek/",
+        "anthropic/",
+        "openai/",
+        "google/",
+        "qwen/",
+        "zhipu/",
+        "moonshot/",
+        "minimax/",
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let r = rest.trim();
+            if !r.is_empty() {
+                return Some(r);
+            }
+        }
+    }
+    if let Some((_, rest)) = lower.rsplit_once('/') {
+        let r = rest.trim();
+        if !r.is_empty() {
+            return Some(r);
+        }
+    }
+    None
+}
+
+fn model_key_variants(raw: &str) -> Vec<String> {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(4);
+    let mut push_unique = |s: String| {
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    push_unique(low.clone());
+    if let Some(stripped) = strip_common_model_prefix(&low) {
+        let s = stripped.to_string();
+        let hyphen = s.split_whitespace().collect::<Vec<_>>().join("-");
+        let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        push_unique(s);
+        push_unique(hyphen);
+        push_unique(compact);
+    }
+    let hyphen = low.split_whitespace().collect::<Vec<_>>().join("-");
+    let compact: String = low.chars().filter(|c| !c.is_whitespace()).collect();
+    push_unique(hyphen);
+    push_unique(compact);
+    out
+}
+
+fn collect_product_config_files(dir: &Path, depth: usize, out: &mut Vec<(u128, u64, PathBuf)>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            collect_product_config_files(&p, depth + 1, out);
+        } else if p.is_file() {
+            let is_cfg = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case("wb-product-config.json"))
+                .unwrap_or(false);
+            if is_cfg {
+                let (len, mt) = file_stamp(&p);
+                out.push((mt, len, p));
+            }
+        }
+    }
 }
 
 fn ts_secs_to_ymd(ts: f64) -> String {
@@ -431,8 +552,14 @@ impl WorkbuddyTelemetry {
             session_meta: HashMap::new(),
             interrupted_sessions: HashMap::new(),
             model_cfg: HashMap::new(),
+            model_cfg_aliases: HashMap::new(),
+            config_stamps: HashMap::new(),
+            last_db_stamp: (0, 0),
+            last_wal_stamp: (0, 0),
+            has_scanned: false,
             persisted_wb_sigs,
             updated_at: 0.0,
+            cached_summary: StdMutex::new(None),
         }
     }
 
@@ -451,9 +578,34 @@ impl WorkbuddyTelemetry {
             session_meta: HashMap::new(),
             interrupted_sessions: HashMap::new(),
             model_cfg: HashMap::new(),
+            model_cfg_aliases: HashMap::new(),
+            config_stamps: HashMap::new(),
+            last_db_stamp: (0, 0),
+            last_wal_stamp: (0, 0),
+            has_scanned: false,
             persisted_wb_sigs,
             updated_at: 0.0,
+            cached_summary: StdMutex::new(None),
         }
+    }
+
+    fn lookup_model_cfg(&self, raw_base: &str) -> Option<&ModelConfigEntry> {
+        if let Some(cfg) = self.model_cfg.get(raw_base) {
+            return Some(cfg);
+        }
+        let trimmed = raw_base.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(cfg) = self.model_cfg.get(trimmed) {
+            return Some(cfg);
+        }
+        for key in model_key_variants(trimmed) {
+            if let Some(cfg) = self.model_cfg_aliases.get(&key) {
+                return Some(cfg);
+            }
+        }
+        None
     }
 
     fn resolve_model_dim(
@@ -470,7 +622,7 @@ impl WorkbuddyTelemetry {
             .and_then(normalize_thought_level)
             .or_else(|| session_thought_level.and_then(normalize_thought_level))
             .or(inline_level);
-        let cfg = self.model_cfg.get(base);
+        let cfg = self.lookup_model_cfg(base);
         let base_display = cfg.map(|c| c.display_name.as_str()).unwrap_or(base);
         let nominal_multiplier = cfg.and_then(|c| c.nominal_multiplier);
         let vendor = cfg.map(|c| c.vendor.clone()).unwrap_or_default();
@@ -496,7 +648,7 @@ impl WorkbuddyTelemetry {
             Some((b, l)) => (b, normalize_thought_level(l)),
             None => (model_key, None),
         };
-        let cfg = self.model_cfg.get(base);
+        let cfg = self.lookup_model_cfg(base);
         let base_display = cfg.map(|c| c.display_name.as_str()).unwrap_or(base);
         let display_name = match lvl_opt {
             Some(lvl) => format!("{base_display} ({lvl})"),
@@ -512,11 +664,44 @@ impl WorkbuddyTelemetry {
         let Some(root) = self.root.clone() else {
             return;
         };
-        self.load_product_config(&root);
-        self.scan_jsonl_files(&root);
-        self.load_db(&root);
-        self.persist_wb_records();
-        self.updated_at = unix_now_secs();
+        let first_scan = !self.has_scanned;
+        let mut changed = first_scan;
+        changed |= self.load_product_config(&root);
+        changed |= self.scan_jsonl_files(&root);
+        changed |= self.load_db(&root);
+
+        if !changed {
+            let now_ms = (unix_now_secs() * 1000.0) as i64;
+            let guard = self.cached_summary.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref cached) = *guard {
+                if !cached.active_session_ids.is_empty() || cached.latest_status == "working" {
+                    let expired = self.requests.iter().any(|(rid, req)| {
+                        !req.terminal
+                            && !self.credits.contains_key(rid)
+                            && req.last_ts_ms > 0
+                            && now_ms - req.last_ts_ms >= 25_000
+                            && cached
+                                .active_session_ids
+                                .iter()
+                                .any(|s| s == req.session_id.trim())
+                    });
+                    if expired {
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        if changed {
+            self.persist_wb_records();
+            self.updated_at = unix_now_secs();
+            if let Ok(mut g) = self.cached_summary.lock() {
+                *g = None;
+            }
+        } else if self.updated_at <= 0.0 {
+            self.updated_at = unix_now_secs();
+        }
+        self.has_scanned = true;
     }
 
     /// 把已产生积分消耗的请求批量幂等写入 `turns.db`（同请求内容变化时才更新）。
@@ -597,73 +782,140 @@ impl WorkbuddyTelemetry {
         }
     }
 
-    fn load_product_config(&mut self, root: &Path) {
+    fn load_product_config(&mut self, root: &Path) -> bool {
         let storage = root.join("storage");
-        let Ok(users) = fs::read_dir(&storage) else {
-            return;
-        };
-        let mut best: Option<(u64, PathBuf)> = None;
-        for u in users.flatten() {
-            let scoped = u.path().join("scoped");
-            let Ok(scopes) = fs::read_dir(&scoped) else {
+        if !storage.is_dir() {
+            return false;
+        }
+        let mut files: Vec<(u128, u64, PathBuf)> = Vec::new();
+        collect_product_config_files(&storage, 0, &mut files);
+        if files.is_empty() {
+            return false;
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+
+        let new_stamps: HashMap<PathBuf, (u64, u128)> = files
+            .iter()
+            .map(|(mt, len, p)| (p.clone(), (*len, *mt)))
+            .collect();
+        if self.has_scanned && new_stamps == self.config_stamps && !self.model_cfg.is_empty() {
+            return false;
+        }
+        self.config_stamps = new_stamps;
+
+        let mut next: HashMap<String, ModelConfigEntry> = HashMap::new();
+        let mut primary_aliases: Vec<(String, ModelConfigEntry)> = Vec::new();
+        let mut secondary_aliases: Vec<(String, ModelConfigEntry)> = Vec::new();
+
+        for (_, _, path) in &files {
+            let Ok(text) = fs::read_to_string(path) else {
                 continue;
             };
-            for sc in scopes.flatten() {
-                let p = sc.path().join("wb-product-config.json");
-                if let Ok(md) = fs::metadata(&p) {
-                    let mt = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-                    if best.as_ref().map(|(t, _)| mt > *t).unwrap_or(true) {
-                        best = Some((mt, p));
+            let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let Some(models) = v
+                .get("product-config-snapshot")
+                .and_then(|s| s.get("data"))
+                .and_then(|d| d.get("models"))
+                .and_then(|m| m.as_array())
+                .or_else(|| {
+                    v.get("data")
+                        .and_then(|d| d.get("models"))
+                        .and_then(|m| m.as_array())
+                })
+                .or_else(|| v.get("models").and_then(|m| m.as_array()))
+            else {
+                continue;
+            };
+
+            for m in models {
+                let id_str = m
+                    .get("id")
+                    .and_then(|x| x.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let model_id_str = m
+                    .get("model_id")
+                    .or_else(|| m.get("modelId"))
+                    .and_then(|x| x.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let name_str = m
+                    .get("name")
+                    .or_else(|| m.get("displayName"))
+                    .or_else(|| m.get("display_name"))
+                    .and_then(|x| x.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(primary_id) = id_str.or(model_id_str).or(name_str) else {
+                    continue;
+                };
+                let display_name = name_str.unwrap_or(primary_id).to_string();
+                let vendor = m
+                    .get("vendor")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let nominal_multiplier = m.get("credits").and_then(parse_credit_value);
+                let entry = ModelConfigEntry {
+                    display_name,
+                    vendor,
+                    nominal_multiplier,
+                };
+                next.insert(primary_id.to_string(), entry.clone());
+
+                for k in [id_str, model_id_str].into_iter().flatten() {
+                    primary_aliases.push((k.to_string(), entry.clone()));
+                }
+                if let Some(n) = name_str {
+                    secondary_aliases.push((n.to_string(), entry.clone()));
+                }
+                for field in ["alias", "aliases"] {
+                    if let Some(av) = m.get(field) {
+                        if let Some(s) = av.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                            secondary_aliases.push((s.to_string(), entry.clone()));
+                        } else if let Some(arr) = av.as_array() {
+                            for item in arr {
+                                if let Some(s) =
+                                    item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                                {
+                                    secondary_aliases.push((s.to_string(), entry.clone()));
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        let Some((_, path)) = best else {
-            return;
-        };
-        let Ok(text) = fs::read_to_string(&path) else {
-            return;
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else {
-            return;
-        };
-        let Some(models) = v
-            .get("product-config-snapshot")
-            .and_then(|s| s.get("data"))
-            .and_then(|d| d.get("models"))
-            .and_then(|m| m.as_array())
-        else {
-            return;
-        };
-        let mut next = HashMap::with_capacity(models.len());
-        for m in models {
-            let Some(id) = m.get("id").and_then(|x| x.as_str()) else {
-                continue;
-            };
-            let display_name = m.get("name").and_then(|x| x.as_str()).unwrap_or(id).to_string();
-            let vendor = m.get("vendor").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let nominal_multiplier = m
-                .get("credits")
-                .and_then(|x| x.as_str())
-                .and_then(parse_credit_multiplier);
-            next.insert(
-                id.to_string(),
-                ModelConfigEntry {
-                    display_name,
-                    vendor,
-                    nominal_multiplier,
-                },
-            );
+
+        if next.is_empty() {
+            return false;
         }
-        if !next.is_empty() {
-            self.model_cfg = next;
+        let mut next_aliases: HashMap<String, ModelConfigEntry> = HashMap::new();
+        // 按从旧到新顺序写入主字段，确保新配置文件覆盖旧配置文件同键；别名字段仅补缺不覆盖主键
+        for (raw_key, entry) in primary_aliases {
+            for variant in model_key_variants(&raw_key) {
+                next_aliases.insert(variant, entry.clone());
+            }
         }
+        for (raw_key, entry) in secondary_aliases {
+            for variant in model_key_variants(&raw_key) {
+                next_aliases.entry(variant).or_insert_with(|| entry.clone());
+            }
+        }
+
+        let changed = next != self.model_cfg || next_aliases != self.model_cfg_aliases;
+        self.model_cfg = next;
+        self.model_cfg_aliases = next_aliases;
+        changed
     }
 
-    fn scan_jsonl_files(&mut self, root: &Path) {
+    fn scan_jsonl_files(&mut self, root: &Path) -> bool {
         let projects = root.join("projects");
         let Ok(dirs) = fs::read_dir(&projects) else {
-            return;
+            return false;
         };
         let mut files: Vec<(PathBuf, Option<String>)> = Vec::new();
         for d in dirs.flatten() {
@@ -676,41 +928,55 @@ impl WorkbuddyTelemetry {
                 if let Ok(entries) = fs::read_dir(&p) {
                     for e in entries.flatten() {
                         let fp = e.path();
-                        if fp.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("jsonl")).unwrap_or(false) {
+                        if fp
+                            .extension()
+                            .and_then(|x| x.to_str())
+                            .map(|x| x.eq_ignore_ascii_case("jsonl"))
+                            .unwrap_or(false)
+                        {
                             files.push((fp, dir_name.clone()));
                         }
                     }
                 }
-            } else if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("jsonl")).unwrap_or(false) {
+            } else if p
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("jsonl"))
+                .unwrap_or(false)
+            {
                 files.push((p, None));
             }
         }
+        let mut any_changed = false;
         for (fp, project_dir) in files {
-            self.scan_one_jsonl(&fp, project_dir.as_deref());
+            any_changed |= self.scan_one_jsonl(&fp, project_dir.as_deref());
         }
+        any_changed
     }
 
-    fn scan_one_jsonl(&mut self, path: &Path, project_dir: Option<&str>) {
+    fn scan_one_jsonl(&mut self, path: &Path, project_dir: Option<&str>) -> bool {
         let Ok(md) = fs::metadata(path) else {
-            return;
+            return false;
         };
         let len = md.len();
         let mut off = *self.file_offsets.get(path).unwrap_or(&0);
+        let mut reset_occurred = false;
         if len < off {
             off = 0;
+            reset_occurred = true;
         }
         if len == off {
-            return;
+            return false;
         }
         let Ok(mut f) = File::open(path) else {
-            return;
+            return false;
         };
         if f.seek(SeekFrom::Start(off)).is_err() {
-            return;
+            return false;
         }
         let mut buf = Vec::new();
         if f.read_to_end(&mut buf).is_err() {
-            return;
+            return false;
         }
         let mut consumed = 0usize;
         let mut start = 0usize;
@@ -733,6 +999,7 @@ impl WorkbuddyTelemetry {
             }
         }
         self.file_offsets.insert(path.to_path_buf(), off + consumed as u64);
+        consumed > 0 || reset_occurred
     }
 
     fn process_event_value(&mut self, v: &Value, project_dir: Option<&str>) {
@@ -860,16 +1127,27 @@ impl WorkbuddyTelemetry {
         }
     }
 
-    fn load_db(&mut self, root: &Path) {
+    fn load_db(&mut self, root: &Path) -> bool {
         let db = root.join("workbuddy.db");
         if !db.is_file() {
-            return;
+            return false;
+        }
+        let wal = root.join("workbuddy.db-wal");
+        let db_stamp = file_stamp(&db);
+        let wal_stamp = file_stamp(&wal);
+        if self.has_scanned && db_stamp == self.last_db_stamp && wal_stamp == self.last_wal_stamp {
+            return false;
         }
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let Ok(con) = rusqlite::Connection::open_with_flags(&db, flags) else {
-            return;
+            return false;
         };
         let _ = con.busy_timeout(std::time::Duration::from_millis(200));
+
+        let prev_sessions = self.sessions.clone();
+        let prev_credits = self.credits.clone();
+        let prev_session_meta = self.session_meta.clone();
+        let prev_interrupted = self.interrupted_sessions.clone();
 
         let sess_cols = table_columns(&con, "sessions");
         if !sess_cols.is_empty() {
@@ -1096,9 +1374,29 @@ impl WorkbuddyTelemetry {
                 }
             }
         }
+        self.last_db_stamp = db_stamp;
+        self.last_wal_stamp = wal_stamp;
+        prev_sessions != self.sessions
+            || prev_credits != self.credits
+            || prev_session_meta != self.session_meta
+            || prev_interrupted != self.interrupted_sessions
     }
 
     pub fn summary(&self) -> WorkbuddySummary {
+        {
+            let guard = self.cached_summary.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref cached) = *guard {
+                return cached.clone();
+            }
+        }
+        let built = self.compute_summary();
+        if let Ok(mut guard) = self.cached_summary.lock() {
+            *guard = Some(built.clone());
+        }
+        built
+    }
+
+    fn compute_summary(&self) -> WorkbuddySummary {
         let now_secs = unix_now_secs();
         let today_ymd = Local::now().format("%Y-%m-%d").to_string();
         // (credits, requests, prompt_tokens, cache_hit_tokens, completion_tokens, steps)
@@ -1277,8 +1575,7 @@ impl WorkbuddyTelemetry {
             .filter_map(|model| {
                 let fit = model_fits.get(model)?;
                 let nom = self
-                    .model_cfg
-                    .get(base_model_id(model))
+                    .lookup_model_cfg(base_model_id(model))
                     .and_then(|c| c.nominal_multiplier);
                 Some((
                     model.clone(),
@@ -1722,8 +2019,7 @@ impl WorkbuddyTelemetry {
         }
     }
 
-    pub fn signature(&self) -> String {
-        let s = self.summary();
+    fn signature_of(s: &WorkbuddySummary) -> String {
         format!(
             "{}:{}:{}:{}:{}:{:?}:{:?}",
             s.total_requests,
@@ -1732,8 +2028,22 @@ impl WorkbuddyTelemetry {
             s.working_sessions,
             s.latest_status,
             s.active_session_ids,
-            s.models.iter().map(|m| (m.model.clone(), m.requests, m.credits)).collect::<Vec<_>>()
+            s.models
+                .iter()
+                .map(|m| (m.model.clone(), m.requests, m.credits))
+                .collect::<Vec<_>>()
         )
+    }
+
+    pub fn signature(&self) -> String {
+        {
+            let guard = self.cached_summary.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref cached) = *guard {
+                return Self::signature_of(cached);
+            }
+        }
+        let s = self.summary();
+        Self::signature_of(&s)
     }
 
     #[allow(dead_code)]
@@ -1855,8 +2165,18 @@ mod tests {
         assert_eq!(parse_credit_multiplier("x0.11"), Some(0.11));
         assert_eq!(parse_credit_multiplier(" X1.00 "), Some(1.0));
         assert_eq!(parse_credit_multiplier("x0.00"), Some(0.0));
+        assert_eq!(parse_credit_multiplier("0x"), Some(0.0));
+        assert_eq!(parse_credit_multiplier("1.5x"), Some(1.5));
+        assert_eq!(parse_credit_multiplier("x2"), Some(2.0));
+        assert_eq!(parse_credit_multiplier("0"), Some(0.0));
+        assert_eq!(parse_credit_multiplier("*0.25"), Some(0.25));
+        assert_eq!(parse_credit_multiplier("2.5*"), Some(2.5));
         assert_eq!(parse_credit_multiplier(""), None);
         assert_eq!(parse_credit_multiplier("abc"), None);
+        assert_eq!(parse_credit_value(&serde_json::json!(0)), Some(0.0));
+        assert_eq!(parse_credit_value(&serde_json::json!(1.5)), Some(1.5));
+        assert_eq!(parse_credit_value(&serde_json::json!("0x")), Some(0.0));
+        assert_eq!(parse_credit_value(&serde_json::json!("1.5x")), Some(1.5));
     }
 
     #[test]
@@ -2462,10 +2782,11 @@ mod tests {
         assert_eq!(m_high.nominal_multiplier, Some(1.0));
         assert_eq!(m_high.requests, 6);
         assert!(m_high.api_equiv_usd > 0.0);
-        assert_eq!(m_high.fit_mode, "composite_only");
-        assert!(m_high.in_per_m.is_none());
-        assert!(m_high.cache_per_m.is_none());
-        assert!(m_high.out_per_m.is_none());
+        assert_eq!(m_high.fit_mode, "prior_ratio");
+        assert!(m_high.in_per_m.unwrap_or(0.0) > 0.0);
+        assert!(m_high.cache_per_m.unwrap_or(-1.0) >= 0.0);
+        assert!(m_high.out_per_m.unwrap_or(0.0) > 0.0);
+        assert!(m_high.r_squared.unwrap_or(0.0) > 0.5);
         assert!(m_high.composite_per_m.is_some());
 
         let m_none = s.models.iter().find(|m| m.model == "claude-sonnet-4").unwrap();
@@ -2601,6 +2922,112 @@ mod tests {
         assert!(s.session_meta_map["s-unbilled-intr"].interrupted);
         assert!(s.session_meta_map["s-status-intr"].interrupted);
         assert!(!s.session_meta_map["s-working"].interrupted);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merges_multiple_product_configs_resolves_aliases_zero_credits_and_caches_summary() {
+        let root = std::env::temp_dir().join(format!("wb_tel_cfg_cache_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        // 旧配置（non-scoped 路径）：包含 hy4 与 hy4-flash-free (credits=0)
+        write_file(
+            &root.join("storage").join("u1").join("wb-product-config.json"),
+            r#"{"product-config-snapshot":{"data":{"models":[
+                {"id":"hy4","name":"HY 4","vendor":"tencent","credits":0.5},
+                {"id":"hy4-flash-free","name":"HY4 Flash Free","vendor":"tencent","credits":0,"aliases":["hy4-free","tencent/hy4-flash-free"]}
+            ]}}}"#,
+        );
+        // 稍微拉开 mtime，确保新 scoped 文件排在后面合并
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // 新配置（scoped 路径）：只包含 deepseek-v4.1-flash（1.5x）和更新后的 hy4（"2x"）
+        write_file(
+            &root.join("storage").join("u1").join("scoped").join("c1").join("wb-product-config.json"),
+            r#"{"product-config-snapshot":{"data":{"models":[
+                {"id":"hy4","name":"HY 4 Pro","vendor":"tencent","credits":"2x"},
+                {"id":"deepseek-v4.1-flash","modelId":"ds-flash","name":"DeepSeek V4.1 Flash","vendor":"ds","credits":"1.5x"}
+            ]}}}"#,
+        );
+
+        let jsonl = format!(
+            "{}\n{}\n{}\n",
+            format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r1","model":"HY4","rawUsage":{{"prompt_tokens":100,"prompt_cache_hit_tokens":50,"completion_tokens":20}}}}}}"#,
+                now_ms - 30_000
+            ),
+            format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r2","model":"models/hy4-free","rawUsage":{{"prompt_tokens":100,"prompt_cache_hit_tokens":50,"completion_tokens":20}}}}}}"#,
+                now_ms - 20_000
+            ),
+            format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r3","model":"DS-FLASH","rawUsage":{{"prompt_tokens":100,"prompt_cache_hit_tokens":50,"completion_tokens":20}}}}}}"#,
+                now_ms - 10_000
+            ),
+        );
+        write_file(&root.join("projects").join("ws").join("cfg.jsonl"), &jsonl);
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('s1','completed',?1,?1,0,'HY4')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s1',?1,?2)",
+                rusqlite::params![now_ms, r#"{"r1":2.0,"r2":0.0,"r3":1.5}"#],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s1 = tel.summary();
+        // 缓存已填充
+        assert!(tel.cached_summary.lock().unwrap().is_some());
+
+        let m_hy4 = s1.models.iter().find(|m| m.model == "HY4").unwrap();
+        assert_eq!(m_hy4.display_name, "HY 4 Pro");
+        assert_eq!(m_hy4.nominal_multiplier, Some(2.0));
+
+        let m_free = s1.models.iter().find(|m| m.model == "models/hy4-free").unwrap();
+        assert_eq!(m_free.display_name, "HY4 Flash Free");
+        assert_eq!(m_free.nominal_multiplier, Some(0.0));
+
+        let m_ds = s1.models.iter().find(|m| m.model == "DS-FLASH").unwrap();
+        assert_eq!(m_ds.display_name, "DeepSeek V4.1 Flash");
+        assert_eq!(m_ds.nominal_multiplier, Some(1.5));
+
+        // 零变化再次 scan()，不失效缓存，且 signature() 直接复用缓存
+        tel.scan();
+        assert!(tel.cached_summary.lock().unwrap().is_some());
+        let sig1 = tel.signature();
+        let s2 = tel.summary();
+        assert_eq!(s1.total_requests, s2.total_requests);
+        assert_eq!(s1.updated_at, s2.updated_at);
+        assert_eq!(sig1, WorkbuddyTelemetry::signature_of(&s2));
+
+        // 新增数据后 scan() 失效缓存并反映新请求
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute(
+                "UPDATE session_usage SET credit_json = ?1 WHERE session_id = 's1'",
+                [r#"{"r1":2.0,"r2":0.0,"r3":1.5,"r4":3.0}"#],
+            )
+            .unwrap();
+        }
+        tel.scan();
+        assert!(tel.cached_summary.lock().unwrap().is_none());
+        let s3 = tel.summary();
+        assert_eq!(s3.total_requests, 4);
+        assert_ne!(tel.signature(), sig1);
 
         let _ = fs::remove_dir_all(&root);
     }

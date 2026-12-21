@@ -458,16 +458,10 @@
   </div>
 </div>
 
+<script src="common.js"></script>
 <script src="glass.js"></script>
 <script>
-const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
-const getWin = () => window.__TAURI__?.window?.getCurrentWindow();
-const listen = (ev, cb) => window.__TAURI__?.event?.listen(ev, cb);
-const listenWin = (ev, cb) => {
-  const w = getWin();
-  if (w && typeof w.listen === "function") return w.listen(ev, cb);
-  return listen(ev, cb);
-};
+const { invoke, getWin, listen, listenWin, bindScreenshotHotkey, bindThemeSync } = window.LQCommon;
 
 const LOCK_SVG = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`;
 
@@ -483,10 +477,13 @@ const glass = window.LiquidGlass.create({
   shouldStartDrag: (e) => !e.target.closest("button"),
 });
 
+const isPrewarmBoot = new URLSearchParams(location.search).has("prewarm")
+  || new URLSearchParams(location.search).get("hidden") === "1";
+let isWindowHidden = isPrewarmBoot;
 let revealed = false;
+let reopenSeq = 0;
 let screenshotHotkey = "Ctrl+Shift+S";
 let currentMaterial = "liquid_glass";
-let isTakingShot = false;
 
 function applyWindowMaterial(mat) {
   currentMaterial = mat || "liquid_glass";
@@ -629,6 +626,7 @@ function renderDetail(d) {
 
 async function measureAndReveal(focus = true) {
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  if (isWindowHidden) return;
   const h = Math.ceil(appBodyEl.scrollHeight + 14);
   if (!revealed) {
     revealed = true;
@@ -636,83 +634,109 @@ async function measureAndReveal(focus = true) {
       await glass?.resume();
     } catch (_) {}
   }
+  if (isWindowHidden) return;
   invoke("reveal_detail_window", { height: h, focus }).catch(() => {});
+}
+
+function closeDetailWindow() {
+  invoke("close_detail_window").catch(() => {
+    getWin()?.hide().catch(() => {
+      getWin()?.close().catch(() => {});
+    });
+  });
 }
 
 document.getElementById("btnClose").addEventListener("click", (e) => {
   e.stopPropagation();
-  invoke("close_detail_window").catch(() => {
-    getWin()?.close().catch(() => {});
-  });
+  closeDetailWindow();
 });
 
-function eventMatchesHotkey(e, hotkeyStr) {
-  if (!hotkeyStr) return false;
-  const parts = hotkeyStr.split("+").map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (parts.length === 0) return false;
-  const wantCtrl = parts.includes("ctrl") || parts.includes("control");
-  const wantAlt = parts.includes("alt");
-  const wantShift = parts.includes("shift");
-  const wantMeta = parts.includes("meta");
-  if (e.ctrlKey !== wantCtrl || e.altKey !== wantAlt || e.shiftKey !== wantShift || e.metaKey !== wantMeta) {
-    return false;
-  }
-  const targetKey = parts.find((p) => !["ctrl", "control", "alt", "shift", "meta"].includes(p));
-  if (!targetKey) return false;
-  const evKey = e.key === " " ? "space" : (e.key || "").toLowerCase();
-  if (evKey === targetKey) return true;
-  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `key${targetKey}`) return true;
-  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `digit${targetKey}`) return true;
-  return false;
-}
-
-window.addEventListener("keydown", async (e) => {
+window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    invoke("close_detail_window").catch(() => {});
-    return;
-  }
-  if (eventMatchesHotkey(e, screenshotHotkey || "Ctrl+Shift+S") && !isTakingShot && window.__TAURI__) {
     e.preventDefault();
     e.stopPropagation();
-    isTakingShot = true;
-    glass?.setTakingShot(true);
-    try {
-      await invoke("take_screenshot");
-    } catch (_) {
-    } finally {
-      isTakingShot = false;
-      glass?.setTakingShot(false);
-    }
+    closeDetailWindow();
   }
+});
+
+bindScreenshotHotkey({
+  getHotkey: () => screenshotHotkey || "Ctrl+Shift+S",
+  glass,
+});
+
+bindThemeSync({
+  onConfig: (cfg) => {
+    if (cfg?.screenshot_hotkey?.trim()) {
+      screenshotHotkey = cfg.screenshot_hotkey.trim();
+    }
+    if (cfg?.window_material) {
+      applyWindowMaterial(cfg.window_material);
+    }
+    if (cfg) {
+      glass?.setColorScheme(cfg.color_scheme || "system");
+    }
+  },
+  onMaterial: (mat) => {
+    applyWindowMaterial(mat);
+  },
 });
 
 if (window.__TAURI__) {
-  listenWin("detail-switch", (e) => {
+  listenWin("window-hidden", () => {
+    isWindowHidden = true;
+    revealed = false;
+    reopenSeq++;
+    glass?.pause();
+  });
+  listenWin("detail-switch", async (e) => {
+    const seq = ++reopenSeq;
+    isWindowHidden = false;
+    revealed = false;
     if (e.payload) {
-      revealed = false;
       renderDetail(e.payload);
-      measureAndReveal(true);
+    } else {
+      try {
+        const det = await invoke("get_source_detail");
+        if (isWindowHidden || seq !== reopenSeq) return;
+        if (det) renderDetail(det);
+      } catch (_) {}
+    }
+    if (!isWindowHidden && seq === reopenSeq) {
+      await measureAndReveal(true);
+    }
+  });
+  listenWin("window-reopen", async (e) => {
+    const seq = ++reopenSeq;
+    isWindowHidden = false;
+    revealed = false;
+    const [cfgRes, detRes] = await Promise.allSettled([
+      invoke("get_config"),
+      e?.payload ? Promise.resolve(e.payload) : invoke("get_source_detail"),
+    ]);
+    if (isWindowHidden || seq !== reopenSeq) return;
+    if (cfgRes.status === "fulfilled" && cfgRes.value) {
+      if (cfgRes.value.screenshot_hotkey?.trim()) {
+        screenshotHotkey = cfgRes.value.screenshot_hotkey.trim();
+      }
+      if (cfgRes.value.window_material) {
+        applyWindowMaterial(cfgRes.value.window_material);
+      }
+      glass?.setColorScheme(cfgRes.value.color_scheme || "system");
+    }
+    if (detRes.status === "fulfilled" && detRes.value) {
+      renderDetail(detRes.value);
+    }
+    if (!isWindowHidden && seq === reopenSeq) {
+      await measureAndReveal(true);
     }
   });
   listenWin("detail-update", (e) => {
     if (e.payload) {
       renderDetail(e.payload);
-      measureAndReveal(false);
+      if (!isWindowHidden) {
+        measureAndReveal(false);
+      }
     }
-  });
-  listen("config-updated", (e) => {
-    if (e.payload?.screenshot_hotkey?.trim()) {
-      screenshotHotkey = e.payload.screenshot_hotkey.trim();
-    }
-    if (e.payload?.window_material) {
-      applyWindowMaterial(e.payload.window_material);
-    }
-    if (e.payload) {
-      glass?.setColorScheme(e.payload.color_scheme || "system");
-    }
-  });
-  listen("material-changed", (e) => {
-    if (e.payload) applyWindowMaterial(e.payload);
   });
 
   (async () => {
@@ -732,7 +756,11 @@ if (window.__TAURI__) {
     if (detRes.status === "fulfilled" && detRes.value) {
       renderDetail(detRes.value);
     }
-    await measureAndReveal(true);
+    if (!isWindowHidden && detRes.status === "fulfilled" && detRes.value) {
+      await measureAndReveal(true);
+    } else {
+      glass?.pause();
+    }
   })();
 }
 </script>

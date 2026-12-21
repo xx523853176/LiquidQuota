@@ -29,7 +29,8 @@
     --c-cr: #34D399;
     --c-out: #A78BFA;
     --c-gem: #9D7BFF;
-    --c-cg: #D97757;
+    --c-cg: #F06A9E;
+    --c-wb: #2ED1B2;
     --c-blue: #5B9BFF;
     --c-ok-txt: #6EE7B7;
     --c-warn-txt: #FBBF24;
@@ -94,7 +95,8 @@
     --track: rgba(15, 23, 42, 0.10);
     --grid-line: rgba(15, 23, 42, 0.09);
     --c-gem: #7C3AED;
-    --c-cg: #EA580C;
+    --c-cg: #DB2777;
+    --c-wb: #0D9488;
     --c-blue: #2563EB;
     --c-ok-txt: #047857;
     --c-warn-txt: #B45309;
@@ -446,9 +448,9 @@
     color: #93C5FD;
   }
   .src-badge.wb {
-    background: rgba(155, 123, 255, 0.16);
-    border: 1px solid rgba(155, 123, 255, 0.38);
-    color: #C4B5FD;
+    background: rgba(46, 209, 178, 0.16);
+    border: 1px solid rgba(46, 209, 178, 0.38);
+    color: #5EEAD4;
   }
   body.native-backdrop.native-light .src-badge.ag,
   body:not(.native-backdrop).lg-light .src-badge.ag {
@@ -458,9 +460,9 @@
   }
   body.native-backdrop.native-light .src-badge.wb,
   body:not(.native-backdrop).lg-light .src-badge.wb {
-    background: rgba(124, 58, 237, 0.10);
-    border-color: rgba(124, 58, 237, 0.28);
-    color: #6D28D9;
+    background: rgba(13, 148, 136, 0.10);
+    border-color: rgba(13, 148, 136, 0.28);
+    color: #0F766E;
   }
 
   .tool-btn {
@@ -641,7 +643,8 @@
     z-index: 25;
     pointer-events: none;
     min-width: 170px;
-    max-width: min(380px, calc(100% - 16px));
+    max-width: min(460px, calc(100% - 16px));
+    overflow: hidden;
     padding: 6px 9px;
     border-radius: 9px;
     background: var(--pop-bg);
@@ -680,17 +683,65 @@
   .tt-row b { font-family: var(--mono-font); color: var(--text-1); }
   .tt-row-3 {
     display: grid;
-    grid-template-columns: minmax(92px, auto) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
     gap: 10px;
     line-height: 16px;
     color: var(--text-3);
     white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
     font-variant-numeric: tabular-nums;
   }
-  .tt-row-3 .tt-name { color: var(--text-2); white-space: nowrap; }
+  .tt-row-3 .tt-name { color: var(--text-2); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tt-row-3 .tt-val { font-family: var(--mono-font); font-weight: 600; color: var(--text-1); text-align: right; white-space: nowrap; }
   .tt-row-3 .tt-meta { font-family: var(--mono-font); font-size: 9.2px; color: var(--text-3); text-align: right; white-space: nowrap; }
+  .tt-wb-item {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 2px 0;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .tt-wb-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    line-height: 15px;
+  }
+  .tt-wb-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-2);
+  }
+  .tt-wb-val {
+    font-family: var(--mono-font);
+    font-weight: 700;
+    color: var(--text-1);
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+  .tt-wb-sub {
+    padding-left: 11px;
+    font-family: var(--mono-font);
+    font-size: 9.2px;
+    line-height: 14px;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
 
   /* 4. 底部 Tab 区 */
   .bottom-sec {
@@ -1750,6 +1801,27 @@
   .fit-badge.med { background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.34); color: var(--c-warn-txt); }
   .fit-badge.low { background: var(--pill-bg); border: 1px solid var(--pill-bd); color: var(--text-3); }
   .fit-badge.none { background: transparent; border: 1px dashed var(--pill-bd); color: var(--text-muted); font-weight: 500; }
+  .fit-cell-stack {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    max-width: 100%;
+  }
+  .fit-prior-tag {
+    font-family: var(--pill-font);
+    font-size: 8.4px;
+    line-height: 12px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--pill-bg);
+    border: 1px solid var(--pill-bd);
+    color: var(--text-3);
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .mult-dev { font-size: 9.2px; font-family: var(--mono-font); }
   .mult-dev.warn { color: var(--c-warn-txt); font-weight: 600; }
   .mult-dev.ok { color: var(--text-3); }
@@ -1940,7 +2012,7 @@
           <button type="button" class="seg-btn active" data-pool="all">全部</button>
           <button type="button" class="seg-btn" data-pool="ag_gem"><span class="pool-dot" style="background:var(--c-gem)"></span>AGY·Gemini 池</button>
           <button type="button" class="seg-btn" data-pool="ag_cg"><span class="pool-dot" style="background:var(--c-cg)"></span>AGY·C&G 池</button>
-          <button type="button" class="seg-btn" id="poolTabWb" data-pool="wb" style="display:none;"><span class="pool-dot" style="background:#9b7bff"></span>WorkBuddy</button>
+          <button type="button" class="seg-btn" id="poolTabWb" data-pool="wb" style="display:none;"><span class="pool-dot" style="background:var(--c-wb)"></span>WorkBuddy</button>
         </div>
       </div>
 
@@ -2067,11 +2139,26 @@
   <div class="toast-msg" id="toastMsg"></div>
 </div>
 
+<script src="common.js"></script>
 <script src="glass.js"></script>
 <script>
-const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
-const getWin = () => window.__TAURI__?.window?.getCurrentWindow();
-const listen = (ev, cb) => window.__TAURI__?.event?.listen(ev, cb);
+const {
+  invoke,
+  getWin,
+  listen,
+  listenWin,
+  bindScreenshotHotkey,
+  bindThemeSync,
+  isLightTheme,
+  getModelColor,
+} = window.LQCommon;
+
+const isPrewarmBoot = new URLSearchParams(location.search).has("prewarm")
+  || new URLSearchParams(location.search).get("hidden") === "1";
+let isWindowHidden = isPrewarmBoot;
+let reopenSeq = 0;
+let refreshPollTimer = 0;
+let liveSecsTimer = 0;
 
 const shellEl = document.getElementById("shell");
 const glass = window.LiquidGlass.create({
@@ -2086,7 +2173,6 @@ const glass = window.LiquidGlass.create({
 
 let screenshotHotkey = "Ctrl+Shift+S";
 let currentMaterial = "liquid_glass";
-let isTakingShot = false;
 
 let activePool = "all";
 let activeWin = "5h";
@@ -2104,6 +2190,7 @@ let hideLowModels = false;
 let capSpanDays = 30;
 let capVisible = {};
 let wbRateVisible = {};
+let wbShowNominalRef = true;
 let capAllViewMode = "ag";
 let estFocusPool = "ag_gem";
 let wbBatchesDrawerOpen = false;
@@ -2595,7 +2682,7 @@ function renderRatioAndLineChart(d) {
     : activePool === "ag_cg"
       ? "var(--c-cg)"
       : activePool === "wb"
-        ? "#9b7bff"
+        ? "var(--c-wb)"
         : "var(--c-blue)";
   const isNativeLight = document.body.classList.contains("native-light") || document.body.classList.contains("lg-light");
   const gradTopOp = isNativeLight ? "0.16" : "0.34";
@@ -2765,7 +2852,7 @@ function renderFlowTab(d) {
     );
   }
   if (hasWbPool) {
-    poolDefs.push({ id: "wb", name: "WorkBuddy 积分池", col: "#9b7bff" });
+    poolDefs.push({ id: "wb", name: "WorkBuddy 积分池", col: "var(--c-wb)" });
   }
 
   const poolHtml = poolDefs.map((p) => {
@@ -2808,7 +2895,7 @@ function renderFlowTab(d) {
         const pTot = Number(pkg.total || 0);
         const pUsed = pkg.used != null ? Number(pkg.used) : Math.max(0, pTot - Number(pkg.remaining || 0));
         const usedPct = pTot > 0 ? Math.max(0, Math.min(100, (pUsed / pTot) * 100)) : 0;
-        const barCol = usedPct >= 90 ? "var(--c-bar-crit)" : (usedPct >= 80 ? "var(--c-bar-warn)" : "#9b7bff");
+        const barCol = usedPct >= 90 ? "var(--c-bar-crit)" : (usedPct >= 80 ? "var(--c-bar-warn)" : "var(--c-wb)");
         const expShort = pkg.expire_at ? `${wbBillingMd(pkg.expire_at)} 到期` : "长期";
         const slotLbl = `${expShort} · ${pkg.name || "积分包"}`;
         const slotVal = `已用 ${fmtWbShort(pUsed)} / ${fmtWbShort(pTot)}`;
@@ -2838,7 +2925,7 @@ function renderFlowTab(d) {
         slotsHtml = `
           <div class="pc-q-row" title="余额 ${fmtWbCredits(rem)} / 总额 ${fmtWbCredits(tot)}${expStr ? ` · ${expStr}` : ""}">
             <span class="pc-q-lbl">余额</span>
-            <div class="pc-bar"><div class="pc-bar-fill" style="width:${remPct}%;background:#9b7bff"></div></div>
+            <div class="pc-bar"><div class="pc-bar-fill" style="width:${remPct}%;background:var(--c-wb)"></div></div>
             <span class="pc-q-pct">${fmtWbCredits(rem)}</span>
           </div>
           <div class="pc-q-row" title="缓存命中率 = 缓存命中 / (未命中 + 缓存命中)">
@@ -2851,7 +2938,7 @@ function renderFlowTab(d) {
         slotsHtml = `
           <div class="pc-q-row" title="本机累计消耗积分（登录后显示云端批次）">
             <span class="pc-q-lbl">本机</span>
-            <div class="pc-bar"><div class="pc-bar-fill" style="width:${Math.min(100, wbHitPct)}%;background:#9b7bff"></div></div>
+            <div class="pc-bar"><div class="pc-bar-fill" style="width:${Math.min(100, wbHitPct)}%;background:var(--c-wb)"></div></div>
             <span class="pc-q-pct">${fmtWbCredits(wbCredits)}分</span>
           </div>
           <div class="pc-q-row" title="缓存命中率 = 缓存命中 / (未命中 + 缓存命中)">
@@ -2867,7 +2954,7 @@ function renderFlowTab(d) {
       return `
         <div class="pool-card ${isAct ? "active" : ""} ${isSpot ? "spotlight" : ""} ${isDim ? "dimmed" : ""}" id="poolCard_wb" data-pool-card="wb">
           <div class="pc-top">
-            <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pool-dot" style="background:#9b7bff"></span>${p.name}</span>
+            <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pool-dot" style="background:var(--c-wb)"></span>${p.name}</span>
             <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);">${billOk ? `余 ${fmtWbShort(rem)} 分` : `${fmtWbCredits(wbCredits)} 分`}</span>
           </div>
           <div class="pc-quota-rows"${allPkgsTip ? ` title="${esc(allPkgsTip)}"` : ""}>${slotsHtml}</div>
@@ -3311,7 +3398,7 @@ function wireModeForState(wState, fallbackActive) {
 
 function wireColorForPool(pid) {
   if (pid === "ag_cg") return "var(--c-cg)";
-  if (pid === "wb") return "#9b7bff";
+  if (pid === "wb") return "var(--c-wb)";
   return "var(--c-gem)";
 }
 
@@ -3750,7 +3837,7 @@ function renderModelsTab(d) {
     ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">暂无匹配的模型记录</td></tr>`
     : models.map((m) => {
         const isWb = m.source === "wb" || m.pool === "wb";
-        const dotCol = isWb ? "#9b7bff" : (m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)");
+        const dotCol = isWb ? "var(--c-wb)" : (m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)");
         const hitPctStr = `${Number(m.cache_hit_pct || 0).toFixed(1)}%`;
         const inTok = Number(m.input_tokens || 0);
         const crTok = Number(m.cache_read_tokens || 0);
@@ -3861,17 +3948,21 @@ const CAP_POOL_META = {
   ag_gem: { name: "AGY·Gemini 池", short: "AGY·Gem", color: "var(--c-gem)" },
   ag_cg: { name: "AGY·C&G 池", short: "AGY·C&G", color: "var(--c-cg)" },
 };
-// 套餐曲线颜色池：同一额度池保持同色系，仅在出现历史多套餐时按序微调
-const PLAN_LINE_COLORS = ["#e5a34b", "#4cc9a7", "#8b6bff", "#ef7b8a", "#4f9df7", "#a3d977", "#f2b45e", "#64c7e8"];
 const MODEL_5H_STYLES = [
   { dashArray: "1 6", strokeWidth: 1.85, lineCap: "round" },
-  { dashArray: "5 5", strokeWidth: 1.6, lineCap: "butt" },
-  { dashArray: "9 4 1 4 1 4", strokeWidth: 1.6, lineCap: "round" },
+  { dashArray: "5 4", strokeWidth: 1.6, lineCap: "butt" },
+  { dashArray: "9 4 1 4", strokeWidth: 1.6, lineCap: "round" },
+  { dashArray: "3 3", strokeWidth: 1.65, lineCap: "butt" },
+  { dashArray: "8 3 2 3 2 3", strokeWidth: 1.6, lineCap: "round" },
+  { dashArray: "12 4", strokeWidth: 1.6, lineCap: "butt" },
 ];
 const MODEL_7D_STYLES = [
   { dashArray: "10 5 2 5", strokeWidth: 1.65, lineCap: "round" },
-  { dashArray: "1 9", strokeWidth: 1.9, lineCap: "round" },
+  { dashArray: "1 8", strokeWidth: 1.9, lineCap: "round" },
   { dashArray: "14 4 4 4", strokeWidth: 1.6, lineCap: "butt" },
+  { dashArray: "6 3 1 3", strokeWidth: 1.65, lineCap: "round" },
+  { dashArray: "4 6", strokeWidth: 1.6, lineCap: "butt" },
+  { dashArray: "12 3 2 3 2 3", strokeWidth: 1.6, lineCap: "round" },
 ];
 
 function getCapPoolMeta(pid) {
@@ -3926,6 +4017,11 @@ function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "") {
   const r2 = Math.max(0, Math.min(1, Number(rSquared)));
   const pct = Math.round(r2 * 100);
   const cls = fitConfidence === "high" ? "high" : (fitConfidence === "medium" ? "med" : "low");
+  if (fitMode === "prior_ratio") {
+    const tip = `R²（官方比例估算）= ${r2.toFixed(2)} · 基于 ${samples} 次样本拟合`;
+    const priorTip = "缓存命中率高度接近或样本呈台阶分布，已采用官方定价比例先验中心岭回归估算三项单价";
+    return `<div class="fit-cell-stack"><span class="fit-badge ${cls}" title="${esc(tip)}">${pct}% (${samples})</span><span class="fit-prior-tag" title="${esc(priorTip)}">官方比例估算</span></div>`;
+  }
   const r2Prefix = fitMode === "composite_only" ? "综合实测拟合度 R²" : "R²";
   return `<span class="fit-badge ${cls}" title="${r2Prefix} = ${r2.toFixed(2)} · 基于 ${samples} 次样本拟合">${pct}% (${samples})</span>`;
 }
@@ -4033,6 +4129,32 @@ function renderEstimateTab(d) {
 
   const wbSummary = latestWbSummary || {};
   const baseRate = Number(wbSummary.empirical_base_credits_per_m || 0);
+  const wbModels = showWb
+    ? ((Array.isArray(wbSummary.models) && wbSummary.models.length > 0)
+        ? wbSummary.models
+        : (Array.isArray(d?.models) ? d.models.filter((m) => m.pool === "wb" || m.source === "wb") : []))
+    : [];
+  const wbQualCount = wbModels.filter(
+    (wm) => wm.nominal_multiplier != null && Number(wm.nominal_multiplier) > 0
+      && Number(wm.fit_samples || 0) >= 6
+      && wm.r_squared != null && Number(wm.r_squared) >= 0.60,
+  ).length;
+  const wbPerCreditValHtml = (() => {
+    if (baseRate > 0) {
+      const mtokPerCredit = 1 / baseRate;
+      const mtokStr = mtokPerCredit >= 100
+        ? mtokPerCredit.toFixed(2)
+        : (mtokPerCredit >= 0.001 ? mtokPerCredit.toFixed(4) : Number(mtokPerCredit.toPrecision(4)).toString());
+      return {
+        val: `≈ ${mtokStr} MToken`,
+        sub: `约 ${(mtokPerCredit * 1000).toFixed(1)}K Token / 积分 · 1M ≈ ${baseRate.toFixed(1)} 积分`,
+      };
+    }
+    return {
+      val: "校准中",
+      sub: `达标模型 ${wbQualCount}/3`,
+    };
+  })();
   const bill = latestWbBilling;
   const wbBillOk = Boolean(bill && bill.logged_in);
   const wbSortedPkgs = wbBillOk ? sortWbPackagesByExpire(bill.packages) : [];
@@ -4067,17 +4189,16 @@ function renderEstimateTab(d) {
     ? `
       <div class="cap-mini ${wbCardAct ? "est-active" : ""}" ${activePool === "all" ? `data-est-pool="wb"` : ""}${wbBatchesTip ? ` title="${esc(wbBatchesTip)}"` : ""}>
         <div class="cap-mini-head">
-          <span class="cap-mini-name"><span class="pool-dot" style="background:#9b7bff"></span>WorkBuddy 积分池</span>
+          <span class="cap-mini-name"><span class="pool-dot" style="background:var(--c-wb)"></span>WorkBuddy 积分池</span>
           <span style="display:inline-flex;align-items:center;gap:6px;">
-            <span class="est-sec-sub">1.0x 基准: ${baseRate > 0 ? `${baseRate.toFixed(2)} 积分/1M` : "采集中"}</span>
             ${wbSortedPkgs.length > 0 ? `<button type="button" class="wb-batch-drawer-btn" id="btnToggleWbDrawer">${wbSortedPkgs.length} 批次 ${wbBatchesDrawerOpen ? "▴" : "▾"}</button>` : ""}
           </span>
         </div>
         <div class="cap-mini-dual">
           ${wbBillingSlotHtml()}
           <div class="cap-slot">
-            <div class="cap-slot-top"><span class="cap-slot-lbl">本机累计消耗</span><span class="cap-slot-val">${fmtWbCredits(wbSummary.total_credits)} 积分</span></div>
-            <div class="cap-slot-sub">今日 ${fmtWbCredits(wbSummary.today_credits)} · 共 ${Number(wbSummary.total_requests || 0)} 轮</div>
+            <div class="cap-slot-top"><span class="cap-slot-lbl">预计 1 积分可用量（x1.0）</span><span class="cap-slot-val">${wbPerCreditValHtml.val}</span></div>
+            <div class="cap-slot-sub">${wbPerCreditValHtml.sub}</div>
           </div>
         </div>
         ${wbDrawerHtml}
@@ -4089,7 +4210,7 @@ function renderEstimateTab(d) {
     ? `<div class="seg-group" id="estPoolSwitch">
         ${availPools.map((pid) => {
           if (pid === "wb") {
-            return `<button type="button" class="seg-btn ${resolvedEstPool === "wb" ? "active" : ""}" data-est-switch="wb"><span class="pool-dot" style="background:#9b7bff"></span>WorkBuddy</button>`;
+            return `<button type="button" class="seg-btn ${resolvedEstPool === "wb" ? "active" : ""}" data-est-switch="wb"><span class="pool-dot" style="background:var(--c-wb)"></span>WorkBuddy</button>`;
           }
           const meta = getCapPoolMeta(pid);
           const lbl = pid === "ag_gem" ? "AGY·Gemini" : (pid === "ag_cg" ? "AGY·C&G" : meta.short);
@@ -4111,10 +4232,13 @@ function renderEstimateTab(d) {
           : agModels.map((m) => {
               const dotCol = m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)";
               const isCollinear = m.fit_mode === "composite_only";
+              const isPriorRatio = m.fit_mode === "prior_ratio";
               const fitObsCnt = Number(m.fit_samples || m.raw_sample_count || m.sample_count || 0);
               const rateEmptyTip = isCollinear
                 ? `已采集 ${fitObsCnt} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
-                : (m.in_per_m == null ? `当前已采集 ${fitObsCnt}/6 次有效样本（满 6 次后自动反推三项单价与拟合度）` : "");
+                : (isPriorRatio
+                    ? "官方比例估算：缓存命中率高度接近或样本呈台阶分布，已按官方定价比例先验中心岭回归测算三项单价"
+                    : (m.in_per_m == null ? `当前已采集 ${fitObsCnt}/6 次有效样本（满 6 次后自动反推三项单价与拟合度）` : ""));
               const tdTipAttr = rateEmptyTip ? ` title="${esc(rateEmptyTip)}"` : "";
               let multHtml;
               if (m.est_multiplier === null || m.est_multiplier === undefined) {
@@ -4184,34 +4308,28 @@ function renderEstimateTab(d) {
       })()
     : "";
 
-  const wbModels = showWbTable
-    ? ((Array.isArray(wbSummary.models) && wbSummary.models.length > 0)
-        ? wbSummary.models
-        : (Array.isArray(d?.models) ? d.models.filter((m) => m.pool === "wb" || m.source === "wb") : []))
-    : [];
-
   const wbTableHtml = showWbTable
     ? (() => {
-        const wbQualCount = wbModels.filter(
-          (wm) => wm.nominal_multiplier != null && Number(wm.nominal_multiplier) > 0
-            && Number(wm.fit_samples || 0) >= 6
-            && wm.r_squared != null && Number(wm.r_squared) >= 0.60,
-        ).length;
         const rows = wbModels.length === 0
           ? `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:18px;">暂无 WorkBuddy 模型预估数据</td></tr>`
           : wbModels.map((m) => {
               const isCollinear = m.fit_mode === "composite_only";
+              const isPriorRatio = m.fit_mode === "prior_ratio";
               const fitObsCnt = Number(m.fit_samples || m.requests || 0);
               const rateEmptyTip = isCollinear
                 ? `已采集 ${fitObsCnt} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
-                : (m.in_per_m == null ? `当前已采集 ${fitObsCnt}/6 次有效样本（满 6 次后自动反推三项单价与拟合度）` : "");
+                : (isPriorRatio
+                    ? "官方比例估算：缓存命中率高度接近或样本呈台阶分布，已按官方定价比例先验中心岭回归测算三项单价"
+                    : (m.in_per_m == null ? `当前已采集 ${fitObsCnt}/6 次有效样本（满 6 次后自动反推三项单价与拟合度）` : ""));
               const tdTipAttr = rateEmptyTip ? ` title="${esc(rateEmptyTip)}"` : "";
               const nom = m.nominal_multiplier;
               const est = m.est_multiplier;
               let multHtml = `<span style="color:var(--text-muted);">—</span>`;
               if (est !== null && est !== undefined && Number.isFinite(Number(est))) {
                 const estStr = `x${Number(est).toFixed(2)}`;
-                if (nom !== null && nom !== undefined && Number(nom) > 0) {
+                if (nom !== null && nom !== undefined && Number(nom) === 0) {
+                  multHtml = `<span>${estStr} <span class="mult-dev ok">(标称 x0)</span></span>`;
+                } else if (nom !== null && nom !== undefined && Number(nom) > 0) {
                   const nomStr = `x${Number(nom).toFixed(2)}`;
                   const dev = m.multiplier_dev_pct !== null && m.multiplier_dev_pct !== undefined
                     ? Number(m.multiplier_dev_pct)
@@ -4228,16 +4346,36 @@ function renderEstimateTab(d) {
                   multHtml = `<span>${estStr} <span class="mult-dev ok">(池内相对)</span></span>`;
                 }
               } else {
-                const wbMultTip = `当前已达标 ${wbQualCount}/3 个模型（需 ≥3 个 R²≥60% 且样本≥6 的带标称模型后自动测算实测倍率）`;
-                if (nom !== null && nom !== undefined && Number(nom) > 0) {
-                  multHtml = `<span class="mult-pill ${Number(nom) === 1 ? "base" : "gt"}">标称 x${Number(nom).toFixed(2)}</span> <span class="mult-dev ok" title="${esc(wbMultTip)}">达标模型 ${wbQualCount}/3</span>`;
+                const hasNom = nom !== null && nom !== undefined && Number.isFinite(Number(nom)) && Number(nom) >= 0;
+                const nomPill = hasNom
+                  ? (Number(nom) === 0
+                      ? `<span class="mult-pill base">标称 x0</span>`
+                      : `<span class="mult-pill ${Number(nom) === 1 ? "base" : "gt"}">标称 x${Number(nom).toFixed(2)}</span>`)
+                  : "";
+                let reasonTxt;
+                let reasonTip;
+                if (wbQualCount < 3) {
+                  reasonTxt = `达标模型 ${wbQualCount}/3`;
+                  reasonTip = `当前已达标 ${wbQualCount}/3 个模型（需 ≥3 个 R²≥60% 且样本≥6 的带标称模型后自动测算实测倍率）`;
+                } else if (fitObsCnt < 6) {
+                  reasonTxt = `样本不足 ${fitObsCnt}/6`;
+                  reasonTip = `池内已达标，当前模型已采集 ${fitObsCnt}/6 次样本（满 6 次后自动测算实测倍率）`;
+                } else if (m.r_squared === null || m.r_squared === undefined || !Number.isFinite(Number(m.r_squared)) || Number(m.r_squared) < 0.60) {
+                  reasonTxt = "拟合度偏低";
+                  reasonTip = "池内已达标，当前模型拟合度偏低（需 R² ≥ 60%），暂不输出实测倍率";
+                } else if (!hasNom || Number(nom) === 0) {
+                  reasonTxt = Number(nom) === 0 ? "免费标称" : "无标称倍率";
+                  reasonTip = Number(nom) === 0 ? "官方标称为免费（x0）" : "当前模型缺少官方标称倍率";
                 } else {
-                  multHtml = `<span class="mult-dev ok" title="${esc(wbMultTip)}">达标模型 ${wbQualCount}/3</span>`;
+                  reasonTxt = "待校准";
+                  reasonTip = "当前模型正在等待综合费率校准";
                 }
+                const reasonHtml = `<span class="mult-dev ok" title="${esc(reasonTip)}">${reasonTxt}</span>`;
+                multHtml = nomPill ? `${nomPill} ${reasonHtml}` : reasonHtml;
               }
               return `
                 <tr>
-                  <td title="${esc(m.model || m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:#9b7bff"></span>${esc(m.display_name || m.model || m.model_id)}</td>
+                  <td title="${esc(m.model || m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:var(--c-wb)"></span>${esc(m.display_name || m.model || m.model_id)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.in_per_m, "", rateEmptyTip)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.cache_per_m, "", rateEmptyTip)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.out_per_m, "", rateEmptyTip)}</td>
@@ -4381,13 +4519,223 @@ function renderEstimateTab(d) {
   restoreTabScroll("estimate");
 }
 
-/* ==================== Tab 4: 历史对比（AGY 美元容量折线 + WB 每日每模型费率折线） ==================== */
+/* ==================== Tab 4: 通用多系列折线图引擎 + AGY 容量 / WB 倍率走势 ==================== */
+function renderMultiSeriesHistoryChart(opts) {
+  const {
+    svgEl,
+    wrapEl,
+    tooltipEl,
+    dates,
+    series,
+    minMaxFloor = 1,
+    extraScaleValues = [],
+    formatYTick,
+    tooltipHeaderRight = "",
+    renderTooltipRow,
+  } = opts;
+  if (!svgEl || !wrapEl || !tooltipEl || !Array.isArray(dates) || dates.length === 0) return;
+
+  const W = Math.max(240, Math.round(wrapEl.clientWidth || 840));
+  const H = Math.max(64, Math.round(wrapEl.clientHeight || 120));
+  svgEl.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const padL = 44;
+  const padR = 16;
+  const padT = 10;
+  const padB = 18;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const allVals = [];
+  series.forEach((sd) => {
+    if (!sd.visible) return;
+    if (sd.refLineValue != null && Number.isFinite(Number(sd.refLineValue)) && Number(sd.refLineValue) > 0) {
+      allVals.push(Number(sd.refLineValue));
+    }
+    if (sd.hasHist && sd.points instanceof Map) {
+      sd.points.forEach((entry) => {
+        const v = Number(entry?.value);
+        if (Number.isFinite(v) && v > 0) allVals.push(v);
+      });
+    }
+  });
+  (Array.isArray(extraScaleValues) ? extraScaleValues : []).forEach((v) => {
+    if (Number.isFinite(Number(v)) && Number(v) > 0) allVals.push(Number(v));
+  });
+  const maxVal = Math.max(minMaxFloor, ...allVals) * 1.18;
+
+  let svgHtml = "";
+  for (const f of [0, 0.25, 0.5, 0.75, 1.0]) {
+    const y = padT + plotH * (1 - f);
+    const isSub = f === 0.25 || f === 0.75;
+    svgHtml += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--grid-line)" stroke-width="1" ${f > 0 ? `stroke-dasharray="${isSub ? "2 4" : "3 3"}"` : ""} ${isSub ? 'opacity="0.58"' : ""}/>`;
+    if (!isSub) {
+      const lbl = formatYTick(maxVal * f, f === 0);
+      svgHtml += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="chart-grid-txt">${esc(lbl)}</text>`;
+    }
+  }
+
+  const targetTicksD = Math.max(5, Math.min(10, Math.floor(plotW / 74)));
+  const stepD = Math.max(1, Math.ceil(Math.max(1, dates.length - 1) / Math.max(1, targetTicksD - 1)));
+  dates.forEach((dt, i) => {
+    const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
+    const showTick = i === 0 || i === dates.length - 1 || (i % stepD === 0 && (dates.length - 1 - i) >= Math.ceil(stepD * 0.45));
+    if (showTick && dates.length > 1 && i > 0 && i < dates.length - 1) {
+      svgHtml += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="var(--grid-line)" stroke-width="1" stroke-dasharray="2 3" opacity="0.68"/>`;
+    }
+  });
+
+  // 可选同色水平虚线参考线（如官方标称倍率）
+  series.forEach((sd) => {
+    if (!sd.visible) return;
+    const rv = Number(sd.refLineValue);
+    if (!Number.isFinite(rv) || rv <= 0) return;
+    const ry = padT + plotH - (rv / maxVal) * plotH;
+    svgHtml += `<line x1="${padL}" y1="${ry.toFixed(1)}" x2="${W - padR}" y2="${ry.toFixed(1)}" stroke="${sd.color}" stroke-width="1.25" stroke-dasharray="${sd.refDashArray || "6 4"}" opacity="0.62"/>`;
+  });
+
+  series.forEach((sd, sIdx) => {
+    if (!sd.visible || !sd.hasHist || !(sd.points instanceof Map)) return;
+    const validPts = [];
+    const contiguousRuns = [];
+    const missingSegments = [];
+    let curRun = [];
+    let prevValid = null;
+
+    dates.forEach((dt, i) => {
+      const entry = sd.points.get(dt);
+      const v = entry ? Number(entry.value) : NaN;
+      const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
+      if (Number.isFinite(v) && v >= 0 && entry && entry.value !== undefined && entry.value !== null) {
+        const y = padT + plotH - (v / maxVal) * plotH;
+        const pt = { x, y, i, v, dt, entry };
+        validPts.push(pt);
+        if (prevValid && prevValid.i === i - 1) {
+          curRun.push(pt);
+        } else {
+          if (curRun.length > 0) contiguousRuns.push(curRun);
+          curRun = [pt];
+          if (prevValid && prevValid.i < i - 1) missingSegments.push([prevValid, pt]);
+        }
+        prevValid = pt;
+      }
+    });
+    if (curRun.length > 0) contiguousRuns.push(curRun);
+    if (validPts.length === 0) return;
+
+    if (dates.length === 1 && validPts.length === 1) {
+      const pt = validPts[0];
+      svgHtml += `<line x1="${padL}" y1="${pt.y.toFixed(1)}" x2="${W - padR}" y2="${pt.y.toFixed(1)}" stroke="${sd.color}" stroke-width="1.3" stroke-dasharray="${sd.dashArray || "4 4"}" stroke-linecap="${sd.lineCap || "round"}" opacity="0.52"/>`;
+      svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="6" fill="${sd.color}" opacity="0.22"/>`;
+      svgHtml += sd.dashed
+        ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="1.6"/>`
+        : `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.5" fill="${sd.color}" stroke="#FFFFFF" stroke-width="1.1"/>`;
+      const lblTxt = typeof sd.singlePointText === "function" ? sd.singlePointText(pt) : `${sd.label}: ${pt.v.toFixed(2)}`;
+      const yOff = Number.isFinite(sd.labelOff) ? sd.labelOff : (sIdx % 2 === 0 ? -6 : 10);
+      svgHtml += `<text x="${(pt.x + 8).toFixed(1)}" y="${(pt.y + yOff).toFixed(1)}" class="chart-x-txt" style="fill:${sd.color};font-weight:600;">${esc(lblTxt)}</text>`;
+      return;
+    }
+
+    for (const run of contiguousRuns) {
+      if (run.length >= 2) {
+        const sw = sd.strokeWidth || (sd.dashed ? 1.8 : 2.0);
+        const cap = sd.lineCap || "round";
+        const dashAttr = sd.dashArray ? `stroke-dasharray="${sd.dashArray}" opacity="${sd.isModel ? "0.90" : "0.86"}"` : "";
+        svgHtml += `<path d="${buildMonotoneCubicPath(run)}" fill="none" stroke="${sd.color}" stroke-width="${sw}" ${dashAttr} stroke-linecap="${cap}"/>`;
+      }
+    }
+    for (const [a, b] of missingSegments) {
+      svgHtml += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${sd.color}" stroke-width="1.3" stroke-dasharray="2 3" opacity="0.55"/>`;
+    }
+    for (const pt of validPts) {
+      svgHtml += sd.dashed
+        ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="1.4"/>`
+        : `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="${sd.color}" />`;
+    }
+  });
+
+  const dateXs = dates.map((dt, i) => {
+    const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
+    const showTick = i === 0 || i === dates.length - 1 || (i % stepD === 0 && (dates.length - 1 - i) >= Math.ceil(stepD * 0.45));
+    if (showTick) {
+      const anchor = dates.length === 1 ? "middle" : (i === 0 ? "start" : (i === dates.length - 1 ? "end" : "middle"));
+      svgHtml += `<text x="${x.toFixed(1)}" y="${H - 3}" text-anchor="${anchor}" class="chart-x-txt">${esc(dt.slice(5))}</text>`;
+    }
+    return { dt, x };
+  });
+
+  const yBase = padT + plotH;
+  svgHtml += `<line id="capHoverCross" x1="0" y1="${padT}" x2="0" y2="${yBase}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="2 2" opacity="0.65" style="display:none;"/>`;
+  series.forEach((sd, idx) => {
+    svgHtml += `<circle id="capDot_${idx}" cx="0" cy="0" r="3.6" fill="${sd.dashed ? "var(--pop-bg)" : sd.color}" stroke="${sd.dashed ? sd.color : "#FFFFFF"}" stroke-width="1.4" style="display:none;"/>`;
+  });
+  svgHtml += `<rect id="capHitOverlay" x="${padL}" y="${padT}" width="${plotW}" height="${plotH + padB}" fill="transparent" style="cursor:crosshair;"/>`;
+  svgEl.innerHTML = svgHtml;
+
+  const capHit = document.getElementById("capHitOverlay");
+  const capCross = document.getElementById("capHoverCross");
+  capHit?.addEventListener("mousemove", (e) => {
+    const svgRect = svgEl.getBoundingClientRect();
+    const relX = ((e.clientX - svgRect.left) / Math.max(1, svgRect.width)) * W;
+    let best = dateXs[0];
+    let bestDist = Infinity;
+    for (const item of dateXs) {
+      const dist = Math.abs(item.x - relX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = item;
+      }
+    }
+    if (!best) return;
+    capCross.setAttribute("x1", best.x.toFixed(1));
+    capCross.setAttribute("x2", best.x.toFixed(1));
+    capCross.style.display = "";
+
+    let ttRows = "";
+    series.forEach((sd, idx) => {
+      const dotEl = document.getElementById(`capDot_${idx}`);
+      if (!sd.visible) {
+        if (dotEl) dotEl.style.display = "none";
+        return;
+      }
+      const entry = sd.hasHist && sd.points instanceof Map ? sd.points.get(best.dt) : undefined;
+      const pv = entry && entry.value !== undefined && entry.value !== null ? Number(entry.value) : undefined;
+      if (pv !== undefined && Number.isFinite(pv)) {
+        if (dotEl) {
+          dotEl.setAttribute("cx", best.x.toFixed(1));
+          dotEl.setAttribute("cy", (padT + plotH - (pv / maxVal) * plotH).toFixed(1));
+          dotEl.style.display = "";
+        }
+      } else if (dotEl) {
+        dotEl.style.display = "none";
+      }
+      ttRows += renderTooltipRow(sd, entry, pv);
+    });
+
+    tooltipEl.innerHTML = `<div class="tt-head"><span>${esc(best.dt)}</span><span>${esc(tooltipHeaderRight)}</span></div>${ttRows || `<div class="tt-row"><span>当日无样本</span><b>—</b></div>`}`;
+    const wrapRect = wrapEl.getBoundingClientRect();
+    const px = (best.x / W) * svgRect.width;
+    const py = e.clientY - svgRect.top;
+    positionTooltipAvoidCursor(tooltipEl, px, py, wrapRect.width || W, wrapRect.height || H);
+    tooltipEl.classList.add("show");
+  });
+
+  capHit?.addEventListener("mouseleave", () => {
+    capCross.style.display = "none";
+    series.forEach((_, idx) => {
+      const dotEl = document.getElementById(`capDot_${idx}`);
+      if (dotEl) dotEl.style.display = "none";
+    });
+    tooltipEl.classList.remove("show");
+  });
+}
+
 function renderHistoryTab(d) {
   stopFlowFiberAnim();
   saveMountedScrollPositions();
   const showAg = activePool !== "wb";
   const showWb = activePool === "wb" || (activePool === "all" && wbTabEnabled);
   const showWbChart = activePool === "wb" || (activePool === "all" && showWb && capAllViewMode === "wb");
+  const isLight = isLightTheme();
 
   const cutoffDateStr = (() => {
     if (capSpanDays <= 0) return "";
@@ -4399,7 +4747,7 @@ function renderHistoryTab(d) {
     ? `
       <div class="seg-group" id="capAllModeTabs">
         <button type="button" class="seg-btn ${capAllViewMode === "ag" ? "active" : ""}" data-capmode="ag">AGY 美元容量</button>
-        <button type="button" class="seg-btn ${capAllViewMode === "wb" ? "active" : ""}" data-capmode="wb">WB 费率走势</button>
+        <button type="button" class="seg-btn ${capAllViewMode === "wb" ? "active" : ""}" data-capmode="wb">WB 倍率走势</button>
       </div>
     `
     : "";
@@ -4415,43 +4763,74 @@ function renderHistoryTab(d) {
 
   if (showWbChart) {
     const wbSummary = latestWbSummary || {};
+    const baseRate = Number(wbSummary.empirical_base_credits_per_m || 0);
+    const wbModelsMeta = Array.isArray(wbSummary.models) ? wbSummary.models : [];
+    const wbMetaMap = new Map();
+    wbModelsMeta.forEach((wm) => {
+      if (wm?.model) wbMetaMap.set(wm.model, wm);
+      if (wm?.model_id) wbMetaMap.set(wm.model_id, wm);
+    });
+    const wbQualCount = wbModelsMeta.filter(
+      (wm) => wm.nominal_multiplier != null && Number(wm.nominal_multiplier) > 0
+        && Number(wm.fit_samples || 0) >= 6
+        && wm.r_squared != null && Number(wm.r_squared) >= 0.60,
+    ).length;
+
     const rawRates = Array.isArray(wbSummary.daily_model_rates) ? wbSummary.daily_model_rates : [];
     const filteredRates = rawRates.filter((pt) => !cutoffDateStr || String(pt.date_ymd || "") >= cutoffDateStr);
 
     const modelGroupMap = new Map();
-    filteredRates.forEach((pt) => {
-      const mid = pt.model || "unknown";
-      const val = Number(pt.composite_per_m || 0);
-      if (!Number.isFinite(val) || val <= 0) return;
-      if (!modelGroupMap.has(mid)) {
-        modelGroupMap.set(mid, {
-          key: mid,
-          label: pt.display_name || mid,
-          totalSamples: 0,
-          points: new Map(),
+    if (baseRate > 0) {
+      filteredRates.forEach((pt) => {
+        const mid = pt.model || "unknown";
+        const compPerM = Number(pt.composite_per_m || 0);
+        if (!Number.isFinite(compPerM) || compPerM <= 0) return;
+        const meta = wbMetaMap.get(mid) || {};
+        const rawNom = pt.nominal_multiplier ?? meta.nominal_multiplier ?? null;
+        if (!modelGroupMap.has(mid)) {
+          modelGroupMap.set(mid, {
+            key: mid,
+            label: pt.display_name || meta.display_name || mid,
+            nominalMult: rawNom !== null && rawNom !== undefined && Number.isFinite(Number(rawNom)) ? Number(rawNom) : null,
+            totalSamples: 0,
+            points: new Map(),
+          });
+        }
+        const g = modelGroupMap.get(mid);
+        if (g.nominalMult === null && rawNom !== null && rawNom !== undefined && Number.isFinite(Number(rawNom))) {
+          g.nominalMult = Number(rawNom);
+        }
+        g.totalSamples += Number(pt.sample_count || 0);
+        g.points.set(pt.date_ymd, {
+          date_ymd: pt.date_ymd,
+          value: compPerM / baseRate,
+          composite_per_m: compPerM,
+          r_squared: Number(pt.r_squared || 0),
+          sample_count: Number(pt.sample_count || 0),
         });
-      }
-      const g = modelGroupMap.get(mid);
-      g.totalSamples += Number(pt.sample_count || 0);
-      g.points.set(pt.date_ymd, {
-        date_ymd: pt.date_ymd,
-        composite_per_m: val,
-        r_squared: Number(pt.r_squared || 0),
-        sample_count: Number(pt.sample_count || 0),
       });
-    });
-
-    const wbSeriesDefs = [...modelGroupMap.values()]
-      .sort((a, b) => b.totalSamples - a.totalSamples)
-      .map((g, idx) => ({
-        ...g,
-        color: WB_MODEL_COLORS[idx % WB_MODEL_COLORS.length],
-      }));
+    }
 
     const isWbVis = (k) => wbRateVisible[k] !== false;
+    const wbSeriesDefs = [...modelGroupMap.values()]
+      .sort((a, b) => b.totalSamples - a.totalSamples)
+      .map((g, idx) => {
+        const color = getModelColor(idx, isLight);
+        const hasPaidNom = g.nominalMult !== null && g.nominalMult > 0;
+        return {
+          ...g,
+          color,
+          visible: isWbVis(g.key),
+          hasHist: g.points.size > 0,
+          refLineValue: wbShowNominalRef && hasPaidNom ? g.nominalMult : null,
+          refDashArray: "6 4",
+          singlePointText: (pt) => `${g.label}: ${pt.v.toFixed(2)}x`,
+        };
+      });
+
     const allDatesSet = new Set();
     wbSeriesDefs.forEach((sd) => {
-      if (isWbVis(sd.key)) {
+      if (sd.visible) {
         sd.points.forEach((_, dt) => allDatesSet.add(dt));
       }
     });
@@ -4459,24 +4838,27 @@ function renderHistoryTab(d) {
 
     const legendHtml = wbSeriesDefs.length > 0
       ? wbSeriesDefs.map((sd) => `
-          <button type="button" class="cap-leg-pill ${isWbVis(sd.key) ? "on" : ""}" data-wbmseries="${esc(sd.key)}">
-            <span style="color:${sd.color};font-size:10px;line-height:1;">${isWbVis(sd.key) ? "☑" : "☐"}</span>
+          <button type="button" class="cap-leg-pill ${sd.visible ? "on" : ""}" data-wbmseries="${esc(sd.key)}">
+            <span style="color:${sd.color};font-size:10px;line-height:1;">${sd.visible ? "☑" : "☐"}</span>
             <span>${esc(sd.label)}</span>
           </button>
         `).join("")
-      : `<span style="font-size:9.6px;color:var(--text-3);">暂无每日模型费率数据</span>`;
+      : `<span style="font-size:9.6px;color:var(--text-3);">${baseRate <= 0 ? `1.0x 基准校准中 (${wbQualCount}/3)` : "暂无每日模型倍率数据"}</span>`;
 
-    const emptyHint = wbSeriesDefs.length === 0
-      ? "暂无每日模型费率样本 · 产生带积分与 Token 记录后自动绘制防暗改折线"
-      : "当前未勾选模型折线 · 点击上方模型图例即可显示";
+    const emptyHint = baseRate <= 0
+      ? `1.0x 基准校准中（达标模型 ${wbQualCount}/3）· 需 ≥3 个 R²≥60% 且样本≥6 的带标称模型后自动绘制倍率走势`
+      : (wbSeriesDefs.length === 0
+          ? "暂无每日模型倍率样本 · 产生带积分与 Token 记录后自动绘制防暗改折线"
+          : "当前未勾选模型折线 · 点击上方模型图例即可显示");
 
     document.getElementById("bottomBody").innerHTML = `
       <div class="cap-wrap">
         <div class="cap-chart-card">
           <div class="cap-chart-hdr">
             <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;flex-wrap:wrap;">
-              <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">每 1M Token 预计积分趋势（防暗改监控）</span>
+              <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">模型实测倍率走势（x · 防暗改监控）</span>
               ${chartSwitchHtml}
+              <button type="button" class="seg-btn ${wbShowNominalRef ? "active" : ""}" id="btnWbNominalToggle" style="height:18px;padding:0 8px;font-size:9.4px;border:1px solid var(--pill-bd);background:${wbShowNominalRef ? "var(--pill-act-bg)" : "var(--pill-bg)"};" title="在折线图上叠加各模型官方标称倍率同色水平虚线">显示官方标称线</button>
               <div class="cap-leg-bar" id="capLegBar">${legendHtml}</div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -4484,7 +4866,7 @@ function renderHistoryTab(d) {
               ${spanTabsHtml}
             </div>
           </div>
-          ${dates.length === 0 ? `
+          ${(baseRate <= 0 || dates.length === 0) ? `
             <div class="cap-empty-soft">${emptyHint}</div>
           ` : `
             <div class="cap-chart-svg-wrap" id="capWrap">
@@ -4495,7 +4877,7 @@ function renderHistoryTab(d) {
         </div>
         <div class="formula-strip">
           <span>${COMPOSITE_FORMULA_TEXT}</span>
-          <span class="h-badge ok">本机已记录 ${Number(wbSummary.total_requests || 0)} 轮请求</span>
+          <span class="h-badge ok">${baseRate > 0 ? `x1.0 ≈ ${baseRate.toFixed(1)} 积分/M` : `基准校准 ${wbQualCount}/3`} · 共 ${Number(wbSummary.total_requests || 0)} 轮</span>
         </div>
       </div>
     `;
@@ -4504,6 +4886,10 @@ function renderHistoryTab(d) {
       const btn = e.target.closest("[data-capmode]");
       if (!btn) return;
       capAllViewMode = btn.dataset.capmode || "ag";
+      renderHistoryTab(d);
+    });
+    document.getElementById("btnWbNominalToggle")?.addEventListener("click", () => {
+      wbShowNominalRef = !wbShowNominalRef;
       renderHistoryTab(d);
     });
     document.getElementById("capLegBar")?.addEventListener("click", (e) => {
@@ -4520,164 +4906,45 @@ function renderHistoryTab(d) {
       renderHistoryTab(d);
     });
 
-    if (dates.length === 0) {
+    if (baseRate <= 0 || dates.length === 0) {
       restoreTabScroll("history");
       return;
     }
 
-    const capSvg = document.getElementById("capSvg");
-    const capWrap = document.getElementById("capWrap");
-    const capTooltip = document.getElementById("capTooltip");
-    const W = Math.max(240, Math.round(capWrap.clientWidth || 840));
-    const H = Math.max(64, Math.round(capWrap.clientHeight || 120));
-    capSvg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    const padL = 44, padR = 16, padT = 10, padB = 18;
-    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const fmtNomLabel = (nom) => {
+      if (nom === null || nom === undefined || !Number.isFinite(Number(nom))) return "";
+      const n = Number(nom);
+      if (n === 0) return "x0";
+      const d1 = Math.abs(n * 10 - Math.round(n * 10)) < 0.01 ? 1 : 2;
+      return `${n.toFixed(d1)}x`;
+    };
 
-    const allVals = [];
-    wbSeriesDefs.forEach((sd) => {
-      if (isWbVis(sd.key)) {
-        sd.points.forEach((pt) => allVals.push(pt.composite_per_m));
-      }
-    });
-    const maxRate = Math.max(0.1, ...allVals) * 1.18;
-
-    let svgHtml = "";
-    for (const f of [0, 0.25, 0.5, 0.75, 1.0]) {
-      const y = padT + plotH * (1 - f);
-      const isSub = f === 0.25 || f === 0.75;
-      svgHtml += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--grid-line)" stroke-width="1" ${f > 0 ? `stroke-dasharray="${isSub ? "2 4" : "3 3"}"` : ""} ${isSub ? 'opacity="0.58"' : ""}/>`;
-      if (!isSub) {
-        svgHtml += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="chart-grid-txt">${f === 0 ? "0" : fmtWbAxis(maxRate * f)}</text>`;
-      }
-    }
-    const targetTicksD = Math.max(5, Math.min(10, Math.floor(plotW / 74)));
-    const stepD = Math.max(1, Math.ceil(Math.max(1, dates.length - 1) / Math.max(1, targetTicksD - 1)));
-    dates.forEach((dt, i) => {
-      const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
-      const showTick = i === 0 || i === dates.length - 1 || (i % stepD === 0 && (dates.length - 1 - i) >= Math.ceil(stepD * 0.45));
-      if (showTick && dates.length > 1 && i > 0 && i < dates.length - 1) {
-        svgHtml += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="var(--grid-line)" stroke-width="1" stroke-dasharray="2 3" opacity="0.68"/>`;
-      }
-    });
-
-    wbSeriesDefs.forEach((sd, sIdx) => {
-      if (!isWbVis(sd.key)) return;
-      const validPts = [];
-      const contiguousRuns = [];
-      const missingSegments = [];
-      let curRun = [];
-      let prevValid = null;
-      dates.forEach((dt, i) => {
-        const ptRaw = sd.points.get(dt);
-        const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
-        if (ptRaw) {
-          const y = padT + plotH - (ptRaw.composite_per_m / maxRate) * plotH;
-          const pt = { x, y, i, v: ptRaw.composite_per_m, dt };
-          validPts.push(pt);
-          if (prevValid && prevValid.i === i - 1) {
-            curRun.push(pt);
-          } else {
-            if (curRun.length > 0) contiguousRuns.push(curRun);
-            curRun = [pt];
-            if (prevValid && prevValid.i < i - 1) missingSegments.push([prevValid, pt]);
+    renderMultiSeriesHistoryChart({
+      svgEl: document.getElementById("capSvg"),
+      wrapEl: document.getElementById("capWrap"),
+      tooltipEl: document.getElementById("capTooltip"),
+      dates,
+      series: wbSeriesDefs,
+      minMaxFloor: 1.0,
+      formatYTick: (v, isZero) => (isZero ? "0x" : `${v >= 10 ? v.toFixed(1) : v.toFixed(2)}x`),
+      tooltipHeaderRight: "实测倍率 (x)",
+      renderTooltipRow: (sd, entry, pv) => {
+        if (!entry || pv === undefined) return "";
+        const nom = sd.nominalMult;
+        const subParts = [];
+        if (nom !== null && nom !== undefined && Number.isFinite(Number(nom))) {
+          const nomNum = Number(nom);
+          if (nomNum === 0) {
+            subParts.push("标称 x0");
+          } else if (nomNum > 0) {
+            const dev = ((pv - nomNum) / nomNum) * 100;
+            const devStr = `${dev >= 0 ? "+" : ""}${dev.toFixed(1)}%`;
+            subParts.push(`标称 ${nomNum.toFixed(2)}x (${devStr})`);
           }
-          prevValid = pt;
         }
-      });
-      if (curRun.length > 0) contiguousRuns.push(curRun);
-      if (validPts.length === 0) return;
-      if (dates.length === 1 && validPts.length === 1) {
-        const pt = validPts[0];
-        svgHtml += `<line x1="${padL}" y1="${pt.y.toFixed(1)}" x2="${W - padR}" y2="${pt.y.toFixed(1)}" stroke="${sd.color}" stroke-width="1.3" stroke-dasharray="4 4" opacity="0.52"/>`;
-        svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.5" fill="${sd.color}" stroke="#FFFFFF" stroke-width="1.1"/>`;
-        svgHtml += `<text x="${(pt.x + 8).toFixed(1)}" y="${(pt.y + (sIdx % 2 === 0 ? -5 : 10)).toFixed(1)}" class="chart-x-txt" style="fill:${sd.color};font-weight:600;">${esc(sd.label)}: ${pt.v.toFixed(2)}</text>`;
-        return;
-      }
-      for (const run of contiguousRuns) {
-        if (run.length >= 2) {
-          svgHtml += `<path d="${buildMonotoneCubicPath(run)}" fill="none" stroke="${sd.color}" stroke-width="1.9" stroke-linecap="round"/>`;
-        }
-      }
-      for (const [a, b] of missingSegments) {
-        svgHtml += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${sd.color}" stroke-width="1.3" stroke-dasharray="2 3" opacity="0.55"/>`;
-      }
-      for (const pt of validPts) {
-        svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="${sd.color}"/>`;
-      }
-    });
-
-    const dateXs = dates.map((dt, i) => {
-      const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
-      const showTick = i === 0 || i === dates.length - 1 || (i % stepD === 0 && (dates.length - 1 - i) >= Math.ceil(stepD * 0.45));
-      if (showTick) {
-        const anchor = dates.length === 1 ? "middle" : (i === 0 ? "start" : (i === dates.length - 1 ? "end" : "middle"));
-        svgHtml += `<text x="${x.toFixed(1)}" y="${H - 3}" text-anchor="${anchor}" class="chart-x-txt">${esc(dt.slice(5))}</text>`;
-      }
-      return { dt, x };
-    });
-
-    const yBase = padT + plotH;
-    svgHtml += `<line id="capHoverCross" x1="0" y1="${padT}" x2="0" y2="${yBase}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="2 2" opacity="0.65" style="display:none;"/>`;
-    wbSeriesDefs.forEach((sd, sIdx) => {
-      svgHtml += `<circle id="wbRateDot_${sIdx}" cx="0" cy="0" r="3.6" fill="${sd.color}" stroke="#FFFFFF" stroke-width="1.4" style="display:none;"/>`;
-    });
-    svgHtml += `<rect id="capHitOverlay" x="${padL}" y="${padT}" width="${plotW}" height="${plotH + padB}" fill="transparent" style="cursor:crosshair;"/>`;
-    capSvg.innerHTML = svgHtml;
-
-    const capHit = document.getElementById("capHitOverlay");
-    const capCross = document.getElementById("capHoverCross");
-    capHit?.addEventListener("mousemove", (e) => {
-      const svgRect = capSvg.getBoundingClientRect();
-      const relX = ((e.clientX - svgRect.left) / Math.max(1, svgRect.width)) * W;
-      let best = dateXs[0];
-      let bestDist = Infinity;
-      for (const item of dateXs) {
-        const dist = Math.abs(item.x - relX);
-        if (dist < bestDist) {
-          bestDist = dist;
-          best = item;
-        }
-      }
-      if (!best) return;
-      capCross.setAttribute("x1", best.x.toFixed(1));
-      capCross.setAttribute("x2", best.x.toFixed(1));
-      capCross.style.display = "";
-
-      let ttRows = "";
-      wbSeriesDefs.forEach((sd, sIdx) => {
-        const dotEl = document.getElementById(`wbRateDot_${sIdx}`);
-        if (!isWbVis(sd.key)) {
-          if (dotEl) dotEl.style.display = "none";
-          return;
-        }
-        const pt = sd.points.get(best.dt);
-        if (pt) {
-          if (dotEl) {
-            dotEl.setAttribute("cx", best.x.toFixed(1));
-            dotEl.setAttribute("cy", (padT + plotH - (pt.composite_per_m / maxRate) * plotH).toFixed(1));
-            dotEl.style.display = "";
-          }
-          const r2Txt = pt.r_squared > 0 ? `R²=${pt.r_squared.toFixed(2)}` : "均值估算";
-          ttRows += `<div class="tt-row"><span><span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${sd.color};margin-right:4px;"></span>${esc(sd.label)}</span><b>${pt.composite_per_m.toFixed(2)} 积分/1M · ${pt.sample_count}样本 · ${r2Txt}</b></div>`;
-        } else {
-          if (dotEl) dotEl.style.display = "none";
-        }
-      });
-      capTooltip.innerHTML = `<div class="tt-head"><span>${esc(best.dt)}</span><span>每 1M 预计积分</span></div>${ttRows || `<div class="tt-row"><span>当日无样本</span><b>—</b></div>`}`;
-      const wrapRect = capWrap.getBoundingClientRect();
-      const px = (best.x / W) * svgRect.width;
-      const py = e.clientY - svgRect.top;
-      positionTooltipAvoidCursor(capTooltip, px, py, wrapRect.width || W, wrapRect.height || H);
-      capTooltip.classList.add("show");
-    });
-    capHit?.addEventListener("mouseleave", () => {
-      capCross.style.display = "none";
-      wbSeriesDefs.forEach((_, sIdx) => {
-        const dotEl = document.getElementById(`wbRateDot_${sIdx}`);
-        if (dotEl) dotEl.style.display = "none";
-      });
-      capTooltip.classList.remove("show");
+        subParts.push(`当日 ${Number(entry.sample_count || 0)} 次样本`);
+        return `<div class="tt-wb-item"><div class="tt-wb-top"><span class="tt-wb-name"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${sd.color};flex-shrink:0;"></span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;">${esc(sd.label)}</span></span><span class="tt-wb-val">${pv.toFixed(2)}x</span></div><div class="tt-wb-sub">${esc(subParts.join(" · "))}</div></div>`;
+      },
     });
     restoreTabScroll("history");
     return;
@@ -4699,10 +4966,6 @@ function renderHistoryTab(d) {
   const baseDefs = [];
   const plansByPool = new Map();
   const planColorByPool = new Map();
-  const POOL_FAMILY_PALETTE = {
-    ag_gem: ["var(--c-gem)", "#B79CFF", "#7C3AED"],
-    ag_cg: ["var(--c-cg)", "#F59E0B", "#EA580C"],
-  };
   discoveredPools.forEach((pid, poolIdx) => {
     const meta = getCapPoolMeta(pid);
     const c5 = caps5h[pid] || {};
@@ -4732,13 +4995,10 @@ function renderHistoryTab(d) {
     const plans = Array.from(planSeen.keys());
     plansByPool.set(pid, plans);
     const colorMap = new Map();
-    const fam = POOL_FAMILY_PALETTE[pid];
     plans.forEach((pl, idx) => {
       colorMap.set(
         pl,
-        fam
-          ? fam[idx % fam.length]
-          : (idx === 0 ? meta.color : PLAN_LINE_COLORS[(poolIdx * 2 + idx - 1) % PLAN_LINE_COLORS.length]),
+        idx === 0 ? meta.color : getModelColor(poolIdx * 4 + idx + 2, isLight),
       );
     });
     planColorByPool.set(pid, colorMap);
@@ -4764,7 +5024,7 @@ function renderHistoryTab(d) {
     });
   });
 
-  // 叠加可选不同模型独立参考虚线（默认不勾选，与所属池同色系、不同线型；5h 与 7d 成对生成）
+  // 叠加可选不同模型独立参考虚线（默认不勾选，各模型使用 LQCommon.getModelColor 独立色 + 多线型区分）
   const agModels = (Array.isArray(d?.models) ? d.models : []).filter(
     (m) => m.pool !== "wb" && m.source !== "wb" && discoveredPools.includes(m.pool)
       && (
@@ -4772,15 +5032,12 @@ function renderHistoryTab(d) {
         || Number(m.cap_7d_tokens || 0) > 0 || Number(m.cap_7d_usd || 0) > 0
       ),
   );
-  const poolModelCounter = new Map();
-  agModels.forEach((m) => {
+  agModels.forEach((m, mIdx) => {
     const c5 = caps5h[m.pool] || {};
     const c7 = capsWk[m.pool] || {};
-    const pIdx = poolModelCounter.get(m.pool) || 0;
-    poolModelCounter.set(m.pool, pIdx + 1);
-    const meta = getCapPoolMeta(m.pool);
-    const st5 = MODEL_5H_STYLES[pIdx % MODEL_5H_STYLES.length];
-    const st7 = MODEL_7D_STYLES[pIdx % MODEL_7D_STYLES.length];
+    const modelColor = getModelColor(mIdx, isLight);
+    const st5 = MODEL_5H_STYLES[mIdx % MODEL_5H_STYLES.length];
+    const st7 = MODEL_7D_STYLES[mIdx % MODEL_7D_STYLES.length];
     const baseLabel = shortModelRefLabel(m.display_name || m.model_id);
     const pairKey = `${m.pool}:${m.model_id}`;
     const has5h = Number(m.cap_5h_tokens || 0) > 0 || Number(m.cap_5h_usd || 0) > 0 || Array.isArray(m.daily_series);
@@ -4793,7 +5050,7 @@ function renderHistoryTab(d) {
         period: "5h",
         label: `${baseLabel} 5h`,
         symbol: "┄",
-        color: meta.color,
+        color: modelColor,
         dashed: true,
         dashArray: st5.dashArray,
         strokeWidth: st5.strokeWidth,
@@ -4813,7 +5070,7 @@ function renderHistoryTab(d) {
         period: "7d",
         label: `${baseLabel} 7d`,
         symbol: "┈",
-        color: meta.color,
+        color: modelColor,
         dashed: true,
         dashArray: st7.dashArray,
         strokeWidth: st7.strokeWidth,
@@ -4879,6 +5136,7 @@ function renderHistoryTab(d) {
             tok,
             usd,
             samples: Number(p.samples || mod.fit_samples || mod.sample_count || 0),
+            window_samples: Number(p.window_samples || 0),
             plan: resolveCapPointPlan(p, capObj) || normPlan(capObj.plan),
           });
         });
@@ -4913,6 +5171,7 @@ function renderHistoryTab(d) {
             tok,
             usd,
             samples: Number(p.samples || 0),
+            window_samples: Number(p.window_samples || 0),
             plan: sd.plan || resolveCapPointPlan(p, capObj),
           });
         }
@@ -5071,171 +5330,44 @@ function renderHistoryTab(d) {
     return;
   }
 
-  const capSvg = document.getElementById("capSvg");
-  const capWrap = document.getElementById("capWrap");
-  const capTooltip = document.getElementById("capTooltip");
-  const W = Math.max(240, Math.round(capWrap.clientWidth || 840));
-  const H = Math.max(64, Math.round(capWrap.clientHeight || 120));
-  capSvg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  const padL = 44, padR = 16, padT = 10, padB = 18;
-  const plotW = W - padL - padR, plotH = H - padT - padB;
-
-  const allVals = [];
-  seriesDefs.forEach((sd) => {
+  const agChartSeries = seriesDefs.map((sd) => {
     const info = seriesMaps.get(sd.key);
-    if (isSeriesVisible(sd) && info?.hasHist) {
-      info.map.forEach((entry) => {
+    const ptsMap = new Map();
+    if (info?.hasHist) {
+      info.map.forEach((entry, dt) => {
         const pv = getPlotVal(entry);
-        if (pv !== undefined && pv > 0) allVals.push(pv);
+        if (pv !== undefined && pv > 0) {
+          ptsMap.set(dt, { ...entry, value: pv });
+        }
       });
     }
-  });
-  const maxCap = Math.max(useUsdAxis ? 1 : 1, ...allVals) * 1.18;
-
-  let svgHtml = "";
-  for (const f of [0, 0.25, 0.5, 0.75, 1.0]) {
-    const y = padT + plotH * (1 - f);
-    const isSub = f === 0.25 || f === 0.75;
-    svgHtml += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--grid-line)" stroke-width="1" ${f > 0 ? `stroke-dasharray="${isSub ? "2 4" : "3 3"}"` : ""} ${isSub ? 'opacity="0.58"' : ""}/>`;
-    if (!isSub) {
-      svgHtml += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="chart-grid-txt">${f === 0 ? (useUsdAxis ? "$0" : "0") : fmtAxisVal(maxCap * f)}</text>`;
-    }
-  }
-  const targetTicksD = Math.max(5, Math.min(10, Math.floor(plotW / 74)));
-  const stepD = Math.max(1, Math.ceil(Math.max(1, dates.length - 1) / Math.max(1, targetTicksD - 1)));
-  dates.forEach((dt, i) => {
-    const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
-    const showTick = i === 0 || i === dates.length - 1 || (i % stepD === 0 && (dates.length - 1 - i) >= Math.ceil(stepD * 0.45));
-    if (showTick && dates.length > 1 && i > 0 && i < dates.length - 1) {
-      svgHtml += `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="var(--grid-line)" stroke-width="1" stroke-dasharray="2 3" opacity="0.68"/>`;
-    }
+    return {
+      ...sd,
+      visible: isSeriesVisible(sd),
+      hasHist: Boolean(info?.hasHist),
+      points: ptsMap,
+      singlePointText: (pt) => {
+        const lblTxt = useUsdAxis ? `$${pt.v.toFixed(2)}` : `≈ ${fmtTok(pt.v)}`;
+        const pPrefix = sd.isModel ? "" : (sd.period === "7d" ? "7d " : "5h ");
+        return `${pPrefix}${lblTxt}`;
+      },
+    };
   });
 
-  const drawSeries = (sd, valMap) => {
-    const validPts = [];
-    const contiguousRuns = [];
-    const missingSegments = [];
-    let curRun = [];
-    let prevValid = null;
-
-    dates.forEach((dt, i) => {
-      const entry = valMap.get(dt);
-      const v = getPlotVal(entry);
-      const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
-      if (v !== undefined && v !== null) {
-        const y = padT + plotH - (v / maxCap) * plotH;
-        const pt = { x, y, i, v, dt, entry };
-        validPts.push(pt);
-        if (prevValid && prevValid.i === i - 1) {
-          curRun.push(pt);
-        } else {
-          if (curRun.length > 0) contiguousRuns.push(curRun);
-          curRun = [pt];
-          if (prevValid && prevValid.i < i - 1) missingSegments.push([prevValid, pt]);
-        }
-        prevValid = pt;
+  renderMultiSeriesHistoryChart({
+    svgEl: document.getElementById("capSvg"),
+    wrapEl: document.getElementById("capWrap"),
+    tooltipEl: document.getElementById("capTooltip"),
+    dates,
+    series: agChartSeries,
+    minMaxFloor: 1,
+    formatYTick: (v, isZero) => (isZero ? (useUsdAxis ? "$0" : "0") : fmtAxisVal(v)),
+    tooltipHeaderRight: useUsdAxis ? "美元容量" : "等效容量",
+    renderTooltipRow: (sd, entry, pv) => {
+      if (!sd.hasHist) {
+        return `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">采集中 (${sd.capObj.total_samples || 0})</span></div>`;
       }
-    });
-    if (curRun.length > 0) contiguousRuns.push(curRun);
-    if (validPts.length === 0) return;
-
-    if (dates.length === 1 && validPts.length === 1) {
-      const pt = validPts[0];
-      svgHtml += `<line x1="${padL}" y1="${pt.y.toFixed(1)}" x2="${W - padR}" y2="${pt.y.toFixed(1)}" stroke="${sd.color}" stroke-width="1.3" stroke-dasharray="${sd.dashArray || "4 4"}" stroke-linecap="${sd.lineCap || "round"}" opacity="0.52"/>`;
-      svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="6" fill="${sd.color}" opacity="0.22"/>`;
-      svgHtml += sd.dashed
-        ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="1.6"/>`
-        : `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.5" fill="${sd.color}" stroke="#FFFFFF" stroke-width="1.1"/>`;
-      const lblTxt = useUsdAxis ? `$${pt.v.toFixed(2)}` : `≈ ${fmtTok(pt.v)}`;
-      const pPrefix = sd.isModel ? "" : (sd.period === "7d" ? "7d " : "5h ");
-      svgHtml += `<text x="${(pt.x + 8).toFixed(1)}" y="${(pt.y + sd.labelOff).toFixed(1)}" class="chart-x-txt" style="fill:${sd.color};font-weight:600;">${pPrefix}${lblTxt}</text>`;
-      return;
-    }
-
-    for (const run of contiguousRuns) {
-      if (run.length >= 2) {
-        const sw = sd.strokeWidth || (sd.isModel ? 1.6 : (sd.dashed ? 1.8 : 2.0));
-        const cap = sd.lineCap || "round";
-        const dashAttr = sd.dashArray ? `stroke-dasharray="${sd.dashArray}" opacity="${sd.isModel ? "0.90" : "0.86"}"` : "";
-        svgHtml += `<path d="${buildMonotoneCubicPath(run)}" fill="none" stroke="${sd.color}" stroke-width="${sw}" ${dashAttr} stroke-linecap="${cap}"/>`;
-      }
-    }
-    for (const [a, b] of missingSegments) {
-      svgHtml += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${sd.color}" stroke-width="1.3" stroke-dasharray="2 3" opacity="0.55"/>`;
-    }
-    for (const pt of validPts) {
-      svgHtml += sd.dashed
-        ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="1.4"/>`
-        : `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="${sd.color}" />`;
-    }
-  };
-
-  seriesDefs.forEach((sd) => {
-    const info = seriesMaps.get(sd.key);
-    if (isSeriesVisible(sd) && info?.hasHist) {
-      drawSeries(sd, info.map);
-    }
-  });
-
-  const dateXs = dates.map((dt, i) => {
-    const x = dates.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (dates.length - 1);
-    const showTick = i === 0 || i === dates.length - 1 || (i % stepD === 0 && (dates.length - 1 - i) >= Math.ceil(stepD * 0.45));
-    if (showTick) {
-      const anchor = dates.length === 1 ? "middle" : (i === 0 ? "start" : (i === dates.length - 1 ? "end" : "middle"));
-      svgHtml += `<text x="${x.toFixed(1)}" y="${H - 3}" text-anchor="${anchor}" class="chart-x-txt">${dt.slice(5)}</text>`;
-    }
-    return { dt, x };
-  });
-
-  const yBase = padT + plotH;
-  svgHtml += `<line id="capHoverCross" x1="0" y1="${padT}" x2="0" y2="${yBase}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="2 2" opacity="0.65" style="display:none;"/>`;
-  seriesDefs.forEach((sd, idx) => {
-    svgHtml += `<circle id="capDot_${idx}" cx="0" cy="0" r="3.6" fill="${sd.dashed ? "var(--pop-bg)" : sd.color}" stroke="${sd.dashed ? sd.color : "#FFFFFF"}" stroke-width="1.4" style="display:none;"/>`;
-  });
-  svgHtml += `<rect id="capHitOverlay" x="${padL}" y="${padT}" width="${plotW}" height="${plotH + padB}" fill="transparent" style="cursor:crosshair;"/>`;
-  capSvg.innerHTML = svgHtml;
-
-  const capHit = document.getElementById("capHitOverlay");
-  const capCross = document.getElementById("capHoverCross");
-
-  capHit?.addEventListener("mousemove", (e) => {
-    const svgRect = capSvg.getBoundingClientRect();
-    const relX = ((e.clientX - svgRect.left) / Math.max(1, svgRect.width)) * W;
-    let best = dateXs[0];
-    let bestDist = Infinity;
-    for (const item of dateXs) {
-      const dist = Math.abs(item.x - relX);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = item;
-      }
-    }
-    if (!best) return;
-    capCross.setAttribute("x1", best.x.toFixed(1));
-    capCross.setAttribute("x2", best.x.toFixed(1));
-    capCross.style.display = "";
-
-    let ttRows = "";
-    seriesDefs.forEach((sd, idx) => {
-      const dotEl = document.getElementById(`capDot_${idx}`);
-      const info = seriesMaps.get(sd.key);
-      if (!isSeriesVisible(sd)) {
-        if (dotEl) dotEl.style.display = "none";
-        return;
-      }
-      if (!info?.hasHist) {
-        if (dotEl) dotEl.style.display = "none";
-        ttRows += `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">采集中 (${sd.capObj.total_samples || 0})</span></div>`;
-        return;
-      }
-      const entry = info.map.get(best.dt);
-      const pv = getPlotVal(entry);
-      if (pv !== undefined) {
-        if (dotEl) {
-          dotEl.setAttribute("cx", best.x.toFixed(1));
-          dotEl.setAttribute("cy", (padT + plotH - (pv / maxCap) * plotH).toFixed(1));
-          dotEl.style.display = "";
-        }
+      if (pv !== undefined && entry) {
         const valParts = [];
         if (entry.usd > 0) valParts.push(`$${entry.usd.toFixed(2)}`);
         if (sd.isModel) {
@@ -5243,35 +5375,23 @@ function renderHistoryTab(d) {
         } else if (entry.usd <= 0 && entry.tok > 0) {
           valParts.push(`≈${fmtTok(entry.tok)}`);
         }
-        const metaStr = entry.samples > 0 ? `${entry.samples} 样本` : "—";
-        ttRows += `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val">${valParts.join(" · ") || "—"}</span><span class="tt-meta">${metaStr}</span></div>`;
-      } else {
-        if (dotEl) dotEl.style.display = "none";
-        ttRows += `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">无样本</span></div>`;
+        const samples = Number(entry.samples || 0);
+        const winSamples = Number(entry.window_samples || 0);
+        let metaStr = "—";
+        if (winSamples > 0 && winSamples !== samples) {
+          metaStr = `7日窗口 ${winSamples} 次（当日 +${samples}）`;
+        } else if (samples > 0) {
+          metaStr = `当日 ${samples} 次样本`;
+        }
+        return `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val">${valParts.join(" · ") || "—"}</span><span class="tt-meta">${metaStr}</span></div>`;
       }
-    });
-
-    capTooltip.innerHTML = `<div class="tt-head"><span>${esc(best.dt)}</span><span>${useUsdAxis ? "美元容量" : "等效容量"}</span></div>${ttRows}`;
-    const wrapRect = capWrap.getBoundingClientRect();
-    const px = (best.x / W) * svgRect.width;
-    const py = e.clientY - svgRect.top;
-    positionTooltipAvoidCursor(capTooltip, px, py, wrapRect.width || W, wrapRect.height || H);
-    capTooltip.classList.add("show");
-  });
-
-  capHit?.addEventListener("mouseleave", () => {
-    capCross.style.display = "none";
-    seriesDefs.forEach((_, idx) => {
-      const dotEl = document.getElementById(`capDot_${idx}`);
-      if (dotEl) dotEl.style.display = "none";
-    });
-    capTooltip.classList.remove("show");
+      return `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">无样本</span></div>`;
+    },
   });
   restoreTabScroll("history");
 }
 
 /* ==================== WorkBuddy 积分池视图 ==================== */
-const WB_MODEL_COLORS = ["#7c9cff", "#8b6bff", "#4cc9a7", "#f2b45e", "#ef7b8a", "#64c7e8", "#a3d977"];
 const WB_OTHER_COLOR = "#8a93a6";
 
 function fmtWbCredits(v) {
@@ -5946,7 +6066,7 @@ function renderActiveTab(d) {
     renderEstimateTab(d);
   } else {
     hint.textContent = activePool === "wb"
-      ? "每日每模型每 1M Token 预计积分折线 · 防隐性涨价监控"
+      ? "每日每模型实测倍率折线与官方标称对比 · 防隐性涨价监控"
       : "实测美元容量与模型等效容量按天走势";
     if (privBtn) privBtn.style.display = "none";
     renderHistoryTab(d);
@@ -6194,96 +6314,128 @@ document.querySelectorAll("[data-ext-url]").forEach((btn) => {
   });
 });
 
-document.getElementById("btnClose").addEventListener("click", (e) => {
-  e.stopPropagation();
-  getWin()?.close().catch(() => {});
-});
-
-function eventMatchesHotkey(e, hotkeyStr) {
-  if (!hotkeyStr) return false;
-  const parts = hotkeyStr.split("+").map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (parts.length === 0) return false;
-  const wantCtrl = parts.includes("ctrl") || parts.includes("control");
-  const wantAlt = parts.includes("alt");
-  const wantShift = parts.includes("shift");
-  const wantMeta = parts.includes("meta");
-  if (e.ctrlKey !== wantCtrl || e.altKey !== wantAlt || e.shiftKey !== wantShift || e.metaKey !== wantMeta) {
-    return false;
+function hideInsightsWindow() {
+  rateModal?.classList.remove("open");
+  exportPop?.classList.remove("open");
+  if (window.__TAURI__) {
+    invoke("hide_popup_window", { label: "insights" }).catch(() => {
+      getWin()?.hide().catch(() => {});
+    });
+  } else {
+    getWin()?.hide().catch(() => {});
   }
-  const targetKey = parts.find((p) => !["ctrl", "control", "alt", "shift", "meta"].includes(p));
-  if (!targetKey) return false;
-  const evKey = e.key === " " ? "space" : (e.key || "").toLowerCase();
-  if (evKey === targetKey) return true;
-  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `key${targetKey}`) return true;
-  if (targetKey.length === 1 && e.code && e.code.toLowerCase() === `digit${targetKey}`) return true;
-  return false;
 }
 
-window.addEventListener("keydown", async (e) => {
+document.getElementById("btnClose").addEventListener("click", (e) => {
+  e.stopPropagation();
+  hideInsightsWindow();
+});
+
+window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (rateModal.classList.contains("open")) {
       rateModal.classList.remove("open");
       return;
     }
-    getWin()?.close().catch(() => {});
-    return;
-  }
-  if (eventMatchesHotkey(e, screenshotHotkey || "Ctrl+Shift+S") && !isTakingShot && window.__TAURI__) {
+    if (exportPop.classList.contains("open")) {
+      exportPop.classList.remove("open");
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
-    isTakingShot = true;
-    glass?.setTakingShot(true);
-    try {
-      await invoke("take_screenshot");
-      showToast("洞察窗口画面已复制到剪贴板");
-    } catch (_) {
-    } finally {
-      isTakingShot = false;
-      glass?.setTakingShot(false);
-    }
+    hideInsightsWindow();
   }
 });
 
-if (window.__TAURI__) {
-  const rerenderChartsForTheme = () => {
-    if (!latestUnified) return;
-    renderRatioAndLineChart(latestUnified);
-    renderActiveTab(latestUnified);
-  };
-  listen("config-updated", (e) => {
-    if (e.payload?.screenshot_hotkey?.trim()) {
-      screenshotHotkey = e.payload.screenshot_hotkey.trim();
+bindScreenshotHotkey({
+  getHotkey: () => screenshotHotkey || "Ctrl+Shift+S",
+  glass,
+  onCaptured: () => showToast("洞察窗口画面已复制到剪贴板"),
+});
+
+function startInsightsTimers() {
+  if (!refreshPollTimer) {
+    refreshPollTimer = setInterval(() => {
+      if (!isWindowHidden && document.visibilityState === "visible") {
+        refreshInsights();
+      }
+    }, 10_000);
+  }
+  if (!liveSecsTimer) {
+    liveSecsTimer = setInterval(() => {
+      if (isWindowHidden || document.visibilityState !== "visible" || activeTab !== "flow") return;
+      document.querySelectorAll("#bottomBody [data-live-secs]").forEach((el) => {
+        const cur = Number(el.dataset.liveSecs || 0);
+        const next = Number.isFinite(cur) ? cur + 1 : 1;
+        el.dataset.liveSecs = String(next);
+        const prefix = el.dataset.livePrefix || "";
+        const label = el.dataset.liveLabel || "";
+        el.textContent = `${prefix}${label} ${next}s`;
+      });
+    }, 1000);
+  }
+}
+
+function stopInsightsTimers() {
+  if (refreshPollTimer) {
+    clearInterval(refreshPollTimer);
+    refreshPollTimer = 0;
+  }
+  if (liveSecsTimer) {
+    clearInterval(liveSecsTimer);
+    liveSecsTimer = 0;
+  }
+  if (refreshDebounceTimer) {
+    clearTimeout(refreshDebounceTimer);
+    refreshDebounceTimer = 0;
+  }
+  stopFlowFiberAnim();
+}
+
+const rerenderChartsForTheme = () => {
+  if (!latestUnified || isWindowHidden) return;
+  renderRatioAndLineChart(latestUnified);
+  renderActiveTab(latestUnified);
+};
+
+bindThemeSync({
+  onConfig: (cfg) => {
+    if (cfg?.screenshot_hotkey?.trim()) {
+      screenshotHotkey = cfg.screenshot_hotkey.trim();
     }
-    if (e.payload?.window_material) {
-      applyWindowMaterial(e.payload.window_material);
+    if (cfg?.window_material) {
+      applyWindowMaterial(cfg.window_material);
     }
-    if (e.payload) {
-      glass?.setColorScheme(e.payload.color_scheme || "system");
-      if (typeof e.payload.show_workbuddy === "boolean") {
-        syncWbTabVisibility(e.payload.show_workbuddy);
+    if (cfg) {
+      glass?.setColorScheme(cfg.color_scheme || "system");
+      if (typeof cfg.show_workbuddy === "boolean") {
+        syncWbTabVisibility(cfg.show_workbuddy);
       }
     }
     requestAnimationFrame(rerenderChartsForTheme);
-  });
-  listen("material-changed", (e) => {
-    if (e.payload) applyWindowMaterial(e.payload);
+  },
+  onMaterial: (mat) => {
+    applyWindowMaterial(mat);
     requestAnimationFrame(rerenderChartsForTheme);
-  });
-  window.addEventListener("lg-theme-changed", () => {
+  },
+  onTheme: () => {
     requestAnimationFrame(rerenderChartsForTheme);
-  });
+  },
+});
+
+if (window.__TAURI__) {
   listen("quota-updated", (e) => {
     if (e.payload) {
       latestSnap = e.payload;
     }
-    scheduleRefreshInsights(300);
+    if (!isWindowHidden) scheduleRefreshInsights(300);
   });
   listen("work-status-updated", (e) => {
     if (e.payload) latestWorkSummary = e.payload;
-    scheduleRefreshInsights(400);
+    if (!isWindowHidden) scheduleRefreshInsights(400);
   });
   listen("telemetry-updated", () => {
-    scheduleRefreshInsights(250);
+    if (!isWindowHidden) scheduleRefreshInsights(250);
   });
   listen("pricing-updated", (e) => {
     if (e.payload) renderPricingModal(e.payload);
@@ -6291,51 +6443,26 @@ if (window.__TAURI__) {
   listen("workbuddy-updated", (e) => {
     if (!e.payload) return;
     latestWbSummary = e.payload;
-    if (activePool === "wb" || (activePool === "all" && wbTabEnabled)) {
+    if (!isWindowHidden && (activePool === "wb" || (activePool === "all" && wbTabEnabled))) {
       applyUnifiedRender();
     }
   });
   listen("wb-billing-updated", (e) => {
     if (!e.payload) return;
     latestWbBilling = e.payload;
-    if (activePool === "wb" || (activePool === "all" && wbTabEnabled)) {
+    if (!isWindowHidden && (activePool === "wb" || (activePool === "all" && wbTabEnabled))) {
       applyUnifiedRender();
     }
   });
 
-  setInterval(() => {
-    if (document.visibilityState === "visible") {
-      refreshInsights();
-    }
-  }, 10_000);
-
-  setInterval(() => {
-    if (document.visibilityState !== "visible" || activeTab !== "flow") return;
-    document.querySelectorAll("#bottomBody [data-live-secs]").forEach((el) => {
-      const cur = Number(el.dataset.liveSecs || 0);
-      const next = Number.isFinite(cur) ? cur + 1 : 1;
-      el.dataset.liveSecs = String(next);
-      const prefix = el.dataset.livePrefix || "";
-      const label = el.dataset.liveLabel || "";
-      el.textContent = `${prefix}${label} ${next}s`;
-    });
-  }, 1000);
-
-  let resizeRaf = 0;
-  window.addEventListener("resize", () => {
-    if (resizeRaf) cancelAnimationFrame(resizeRaf);
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = 0;
-      rerenderChartsForTheme();
-    });
-  });
-
-  (async () => {
-    const [cfgRes, snapRes, priceRes, insRes, workRes, wbRes, wbBillRes] = await Promise.allSettled([
+  async function loadInsightsBootData() {
+    const reqPool = activePool;
+    const [cfgRes, snapRes, insRes, workRes, wbRes, wbBillRes] = await Promise.allSettled([
       invoke("get_config"),
       invoke("get_quota_snapshot"),
-      invoke("get_pricing_info"),
-      invoke("get_insights_data", { pool: activePool, window: activeWin, granularity: activeGran }),
+      reqPool === "wb"
+        ? Promise.resolve(null)
+        : invoke("get_insights_data", { pool: reqPool, window: activeWin, granularity: activeGran }),
       invoke("get_live_work_summary"),
       invoke("get_workbuddy_summary"),
       invoke("get_wb_billing"),
@@ -6362,19 +6489,73 @@ if (window.__TAURI__) {
     if (snapRes.status === "fulfilled" && snapRes.value) {
       latestSnap = snapRes.value;
     }
-    if (priceRes.status === "fulfilled" && priceRes.value) {
-      renderPricingModal(priceRes.value);
-    }
     if (insRes.status === "fulfilled" && insRes.value) {
       latestInsights = insRes.value;
     }
     if (latestInsights || latestWbSummary) {
       applyUnifiedRender();
     }
+  }
+
+  listenWin("window-hidden", () => {
+    isWindowHidden = true;
+    reopenSeq++;
+    stopInsightsTimers();
+    glass?.pause();
+  });
+
+  listenWin("window-reopen", async () => {
+    const seq = ++reopenSeq;
+    isWindowHidden = false;
+    await loadInsightsBootData();
+    if (isWindowHidden || seq !== reopenSeq) return;
+    startInsightsTimers();
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    if (isWindowHidden || seq !== reopenSeq) return;
     try {
       await glass?.resume();
     } catch (_) {}
+    if (isWindowHidden || seq !== reopenSeq) return;
+    invoke("reveal_insights_window", { height: 640 }).catch(() => {
+      invoke("reveal_popup_window", { label: "insights" }).catch(() => {
+        getWin()?.show().catch(() => {});
+      });
+    });
+    requestAnimationFrame(rerenderChartsForTheme);
+  });
+
+  let resizeRaf = 0;
+  window.addEventListener("resize", () => {
+    if (isWindowHidden) return;
+    if (resizeRaf) cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      rerenderChartsForTheme();
+    });
+  });
+
+  (async () => {
+    await loadInsightsBootData();
+    if (isWindowHidden) {
+      stopInsightsTimers();
+      glass?.pause();
+      return;
+    }
+    startInsightsTimers();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    if (isWindowHidden) {
+      stopInsightsTimers();
+      glass?.pause();
+      return;
+    }
+    try {
+      await glass?.resume();
+    } catch (_) {}
+    if (isWindowHidden) {
+      stopInsightsTimers();
+      glass?.pause();
+      return;
+    }
     await invoke("reveal_insights_window", { height: 640 }).catch(() => {});
     requestAnimationFrame(rerenderChartsForTheme);
   })();

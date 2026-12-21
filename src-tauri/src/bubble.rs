@@ -351,7 +351,8 @@ impl BubbleEngine {
         match id {
             "gem" => "#5B9BFF",
             "ag_gem" => "#9D7BFF",
-            "ag_cg" => "#D97757",
+            "ag_cg" => "#F06A9E",
+            "wb" => "#2ED1B2",
             "studio" => "#34C78A",
             _ => "#5B9BFF",
         }
@@ -1038,7 +1039,7 @@ impl BubbleEngine {
                     },
                     ToastItem {
                         label: "Antigravity · Claude & GPT".to_string(),
-                        accent: "#D97757".to_string(),
+                        accent: "#F06A9E".to_string(),
                         pct: "46.8%".to_string(),
                         delta: "+2.1%".to_string(),
                     },
