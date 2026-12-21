@@ -1,0 +1,1202 @@
+use super::session_flow::work_state_priority;
+use super::*;
+use crate::analytics::{
+    compute_composite_per_m, fit_three_rates_with_prior, solve_three_weights,
+};
+use crate::config::atomic_write_json;
+use crate::pricing::{
+    estimate_event_usd_with_pricing, lookup_model_rates, model_rates_with_pricing,
+};
+use crate::turn_log;
+use std::collections::BTreeMap;
+use std::fs;
+impl super::LocalTelemetry {
+    pub fn build_payload(&self, pool_filter: &str, window_key: &str) -> TelemetryPayload {
+        let norm_win = match window_key.trim() {
+            "today" => "today",
+            "7d" | "week" | "weekly" => "7d",
+            _ => "5h",
+        };
+        let now = now_unix_secs();
+        let cutoff = match norm_win {
+            "today" => today_start_unix_secs(),
+            "7d" => now - 7.0 * 86_400.0,
+            _ => now - FIVE_HOURS_SECS,
+        };
+        let norm_pool = normalize_pool_key(pool_filter);
+
+        let filtered: Vec<&TokenEvent> = self
+            .events
+            .iter()
+            .filter(|ev| ev.ts >= cutoff && (norm_pool == "all" || ev.pool == norm_pool))
+            .collect();
+
+        if filtered.is_empty() {
+            let est_cap = if norm_pool == "all" {
+                None
+            } else {
+                self.build_pool_caps_map(false)
+                    .get(norm_pool)
+                    .and_then(|c| c.est_capacity_tokens)
+            };
+            return TelemetryPayload {
+                pool: norm_pool.to_string(),
+                window: norm_win.to_string(),
+                has_data: false,
+                est_pool_capacity_tokens: est_cap,
+                ..Default::default()
+            };
+        }
+
+        let mut total_input: u64 = 0;
+        let mut total_cache: u64 = 0;
+        let mut total_output: u64 = 0;
+        let mut total_drops: u32 = 0;
+        let mut total_usd: f64 = 0.0;
+        let mut latest_ev: Option<&TokenEvent> = None;
+
+        struct ModelAgg {
+            pool: String,
+            turns: u32,
+            input: u64,
+            cache: u64,
+            output: u64,
+            usd: f64,
+        }
+        let mut by_model: HashMap<String, ModelAgg> = HashMap::new();
+        let mut ts_by_pool: HashMap<&str, Vec<f64>> = HashMap::new();
+
+        for ev in &filtered {
+            total_input = total_input.saturating_add(ev.input_tokens);
+            total_cache = total_cache.saturating_add(ev.cache_read_tokens);
+            total_output = total_output.saturating_add(ev.output_tokens);
+            if ev.is_cache_drop {
+                total_drops = total_drops.saturating_add(1);
+            }
+            let ev_usd = estimate_event_usd_with_pricing(
+                &self.pricing,
+                &ev.model,
+                ev.input_tokens,
+                ev.cache_read_tokens,
+                ev.output_tokens,
+            );
+            total_usd += ev_usd;
+
+            if latest_ev.map(|cur| ev.ts >= cur.ts).unwrap_or(true) {
+                latest_ev = Some(ev);
+            }
+
+            let agg = by_model.entry(ev.model.clone()).or_insert_with(|| ModelAgg {
+                pool: ev.pool.clone(),
+                turns: 0,
+                input: 0,
+                cache: 0,
+                output: 0,
+                usd: 0.0,
+            });
+            agg.turns = agg.turns.saturating_add(1);
+            agg.input = agg.input.saturating_add(ev.input_tokens);
+            agg.cache = agg.cache.saturating_add(ev.cache_read_tokens);
+            agg.output = agg.output.saturating_add(ev.output_tokens);
+            agg.usd += ev_usd;
+
+            ts_by_pool.entry(ev.pool.as_str()).or_default().push(ev.ts);
+        }
+
+        let mut active_secs_f = 0.0_f64;
+        for ts_list in ts_by_pool.values_mut() {
+            ts_list.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            for win in ts_list.windows(2) {
+                let dt = win[1] - win[0];
+                if dt > 0.0 && dt <= ACTIVE_GAP_SECS {
+                    active_secs_f += dt;
+                }
+            }
+        }
+
+        let base_gem = self.pool_base_tpp("ag_gem");
+        let base_cg = self.pool_base_tpp("ag_cg");
+
+        let mut models: Vec<ModelTelemetryRow> = by_model
+            .into_iter()
+            .map(|(model_id, agg)| {
+                let denom = agg.input.saturating_add(agg.cache);
+                let hit_pct = if denom > 0 {
+                    (agg.cache as f64 / denom as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let calib_entry = self.calib.models.get(&model_id);
+                let (tokens_per_pct, sample_count) = match calib_entry {
+                    Some(c) if is_calib_ready(c.samples, c.sum_pct) && c.sum_weighted > 0.0 => {
+                        (Some(c.sum_weighted / c.sum_pct), c.samples)
+                    }
+                    Some(c) => (None, c.samples),
+                    None => (None, 0),
+                };
+                let pool_base = if agg.pool == "ag_cg" {
+                    base_cg
+                } else {
+                    base_gem
+                };
+                let est_multiplier = match (pool_base, tokens_per_pct) {
+                    (Some(base), Some(tpp)) if base > 0.0 && tpp > 0.0 => {
+                        Some((base / tpp).max(1.0))
+                    }
+                    _ => None,
+                };
+                ModelTelemetryRow {
+                    display_name: format_model_display_name(&model_id),
+                    model_id,
+                    pool: agg.pool,
+                    turns: agg.turns,
+                    input_tokens: agg.input,
+                    cache_read_tokens: agg.cache,
+                    output_tokens: agg.output,
+                    cache_hit_pct: hit_pct,
+                    equiv_usd: agg.usd,
+                    tokens_per_pct,
+                    est_multiplier,
+                    sample_count,
+                }
+            })
+            .collect();
+
+        models.sort_by(|a, b| {
+            let ta = a
+                .input_tokens
+                .saturating_add(a.cache_read_tokens)
+                .saturating_add(a.output_tokens);
+            let tb = b
+                .input_tokens
+                .saturating_add(b.cache_read_tokens)
+                .saturating_add(b.output_tokens);
+            tb.cmp(&ta).then_with(|| a.model_id.cmp(&b.model_id))
+        });
+
+        let total_tokens = total_input
+            .saturating_add(total_cache)
+            .saturating_add(total_output);
+        let hit_denom = total_input.saturating_add(total_cache);
+        let cache_hit_pct = if hit_denom > 0 {
+            (total_cache as f64 / hit_denom as f64) * 100.0
+        } else {
+            0.0
+        };
+        let latest_context_tokens = latest_ev
+            .map(|ev| ev.input_tokens.saturating_add(ev.cache_read_tokens))
+            .unwrap_or(0);
+        let est_pool_capacity_tokens = if norm_pool == "all" {
+            None
+        } else {
+            self.build_pool_caps_map(false)
+                .get(norm_pool)
+                .and_then(|c| c.est_capacity_tokens)
+        };
+
+        TelemetryPayload {
+            pool: norm_pool.to_string(),
+            window: norm_win.to_string(),
+            has_data: true,
+            input_tokens: total_input,
+            cache_read_tokens: total_cache,
+            output_tokens: total_output,
+            total_tokens,
+            cache_hit_pct,
+            cache_drop_count: total_drops,
+            turns: filtered.len() as u32,
+            active_secs: active_secs_f.round() as u64,
+            latest_context_tokens,
+            equiv_usd: total_usd,
+            est_pool_capacity_tokens,
+            models,
+        }
+    }
+
+    pub fn build_pool_badges(&self) -> HashMap<String, PoolBadge> {
+        self.build_pool_badges_for_window("5h")
+    }
+
+    pub fn build_pool_badges_for_window(&self, window_key: &str) -> HashMap<String, PoolBadge> {
+        self.build_pool_badges_for_window_with_override(window_key, None)
+    }
+
+    pub(super) fn build_pool_badges_for_window_with_override(
+        &self,
+        window_key: &str,
+        pool_override: Option<(&str, Option<f64>)>,
+    ) -> HashMap<String, PoolBadge> {
+        let now = now_unix_secs();
+        let norm_win = normalize_window_key(window_key);
+        let cutoff_5m = now - 300.0;
+        let flows = self.build_session_flows("all", Some(now - FIVE_HOURS_SECS));
+
+        let event_cutoff = match norm_win {
+            "cycle_5h" | "5h" => Some(now - FIVE_HOURS_SECS),
+            "today" => Some(today_start_unix_secs()),
+            "cycle_7d" | "week" => Some(now - 7.0 * 86_400.0),
+            "month" => Some(now - 30.0 * 86_400.0),
+            _ => None,
+        };
+        let ymd_cutoff = match norm_win {
+            "cycle_5h" | "5h" | "today" => Some(Local::now().format("%Y-%m-%d").to_string()),
+            "cycle_7d" | "week" => Some(week_start_ymd()),
+            "month" => Some(month_start_ymd()),
+            "year" => Some(year_start_ymd()),
+            _ => None,
+        };
+
+        struct PoolWinAgg {
+            input: u64,
+            cache: u64,
+            output: u64,
+            turns: u32,
+            drops: u32,
+            usd: f64,
+        }
+        let mut agg_by_pool: HashMap<&str, PoolWinAgg> = HashMap::from([
+            (
+                "ag_gem",
+                PoolWinAgg {
+                    input: 0,
+                    cache: 0,
+                    output: 0,
+                    turns: 0,
+                    drops: 0,
+                    usd: 0.0,
+                },
+            ),
+            (
+                "ag_cg",
+                PoolWinAgg {
+                    input: 0,
+                    cache: 0,
+                    output: 0,
+                    turns: 0,
+                    drops: 0,
+                    usd: 0.0,
+                },
+            ),
+        ]);
+
+        if matches!(norm_win, "cycle_5h" | "5h" | "today" | "cycle_7d" | "week") {
+            let default_cut = event_cutoff.unwrap_or(0.0);
+            for ev in &self.events {
+                let cut = match pool_override {
+                    Some((target_pool, Some(ov_cut))) if ev.pool == target_pool => ov_cut,
+                    _ => default_cut,
+                };
+                if ev.ts < cut {
+                    continue;
+                }
+                if let Some(a) = agg_by_pool.get_mut(ev.pool.as_str()) {
+                    a.input = a.input.saturating_add(ev.input_tokens);
+                    a.cache = a.cache.saturating_add(ev.cache_read_tokens);
+                    a.output = a.output.saturating_add(ev.output_tokens);
+                    a.turns = a.turns.saturating_add(1);
+                    if ev.is_cache_drop {
+                        a.drops = a.drops.saturating_add(1);
+                    }
+                    a.usd += estimate_event_usd_with_pricing(
+                        &self.pricing,
+                        &ev.model,
+                        ev.input_tokens,
+                        ev.cache_read_tokens,
+                        ev.output_tokens,
+                    );
+                }
+            }
+        } else {
+            for rec in &self.history.daily_records {
+                if let Some(ref c_ymd) = ymd_cutoff {
+                    if rec.date_ymd < *c_ymd {
+                        continue;
+                    }
+                }
+                if let Some(a) = agg_by_pool.get_mut(rec.pool.as_str()) {
+                    a.input = a.input.saturating_add(rec.input_tokens);
+                    a.cache = a.cache.saturating_add(rec.cache_read_tokens);
+                    a.output = a.output.saturating_add(rec.output_tokens);
+                    a.turns = a.turns.saturating_add(rec.turns);
+                    a.drops = a.drops.saturating_add(rec.cache_drop_count);
+                    a.usd += rec.equiv_usd;
+                }
+            }
+        }
+
+        let mut burn_5m_by_pool: HashMap<&str, u64> = HashMap::new();
+        for ev in &self.events {
+            if ev.ts >= cutoff_5m {
+                let tot = ev
+                    .input_tokens
+                    .saturating_add(ev.cache_read_tokens)
+                    .saturating_add(ev.output_tokens);
+                *burn_5m_by_pool.entry(ev.pool.as_str()).or_insert(0) += tot;
+            }
+        }
+
+        let mut map = HashMap::with_capacity(2);
+        for pool in ["ag_gem", "ag_cg"] {
+            let mut running_count = 0u32;
+            let mut attention_count = 0u32;
+
+            for flow in &flows {
+                let mut best_state: Option<&str> = None;
+                let mut matched_instance = false;
+                for inst in &flow.instances {
+                    if inst.pool == pool {
+                        matched_instance = true;
+                        let replace = best_state
+                            .map(|cur| {
+                                work_state_priority(&inst.work_state) > work_state_priority(cur)
+                            })
+                            .unwrap_or(true);
+                        if replace {
+                            best_state = Some(inst.work_state.as_str());
+                        }
+                    }
+                }
+                if !matched_instance && flow.pool == pool {
+                    best_state = Some(flow.work_state.as_str());
+                }
+                if let Some(st) = best_state {
+                    match st {
+                        "running" => running_count = running_count.saturating_add(1),
+                        "waiting_input" | "waiting_approval" | "possibly_stalled" | "stalled" => {
+                            attention_count = attention_count.saturating_add(1);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let burn_rate_tpm = if running_count > 0 {
+                burn_5m_by_pool.get(pool).copied().unwrap_or(0) as f64 / 5.0
+            } else {
+                0.0
+            };
+
+            let a = &agg_by_pool[pool];
+            let total_tokens = a.input.saturating_add(a.cache).saturating_add(a.output);
+            let hit_den = a.input.saturating_add(a.cache);
+            let cache_hit_pct = if hit_den > 0 {
+                (a.cache as f64 / hit_den as f64) * 100.0
+            } else {
+                0.0
+            };
+
+            map.insert(
+                pool.to_string(),
+                PoolBadge {
+                    pool: pool.to_string(),
+                    has_data: a.turns > 0,
+                    total_tokens,
+                    cache_hit_pct,
+                    equiv_usd: a.usd,
+                    cache_drop_count: a.drops,
+                    turns: a.turns,
+                    running_count,
+                    attention_count,
+                    burn_rate_tpm,
+                },
+            );
+        }
+        map
+    }
+
+    #[cfg(test)]
+    pub fn build_insights(
+        &self,
+        pool_filter: &str,
+        window_key: &str,
+        granularity_key: &str,
+    ) -> InsightsPayload {
+        self.build_insights_payload(pool_filter, window_key, granularity_key, &HashMap::new())
+    }
+
+    pub fn build_insights_payload(
+        &self,
+        pool_filter: &str,
+        window_key: &str,
+        granularity_key: &str,
+        pool_resets: &HashMap<&str, (Option<f64>, Option<f64>)>,
+    ) -> InsightsPayload {
+        let norm_pool = normalize_pool_key(pool_filter);
+        let norm_win = normalize_window_key(window_key);
+        let now = now_unix_secs();
+
+        let use_fine_events = matches!(norm_win, "cycle_5h" | "5h" | "today" | "cycle_7d" | "week")
+            || matches!(granularity_key.trim(), "minute" | "hour");
+        let resolved_granularity = match granularity_key.trim() {
+            "minute" => "minute",
+            "hour" => "hour",
+            "day" => "day",
+            "month" => "month",
+            _ => match norm_win {
+                "cycle_5h" | "5h" => "minute",
+                "today" => "hour",
+                "cycle_7d" | "week" | "month" => "day",
+                _ => "month",
+            },
+        };
+
+        let (event_cutoff, cycle_aligned) = match norm_win {
+            "cycle_5h" => {
+                if norm_pool != "all" {
+                    if let Some(rst) = pool_resets.get(norm_pool).and_then(|r| r.0) {
+                        if rst > now {
+                            (Some((rst - FIVE_HOURS_SECS).min(now)), true)
+                        } else {
+                            (Some(now - FIVE_HOURS_SECS), false)
+                        }
+                    } else {
+                        (Some(now - FIVE_HOURS_SECS), false)
+                    }
+                } else {
+                    (Some(now - FIVE_HOURS_SECS), false)
+                }
+            }
+            "5h" => (Some(now - FIVE_HOURS_SECS), false),
+            "today" => (Some(today_start_unix_secs()), false),
+            "cycle_7d" => {
+                if norm_pool != "all" {
+                    if let Some(rst) = pool_resets.get(norm_pool).and_then(|r| r.1) {
+                        if rst > now {
+                            (Some((rst - 7.0 * 86_400.0).min(now)), true)
+                        } else {
+                            (Some(now - 7.0 * 86_400.0), false)
+                        }
+                    } else {
+                        (Some(now - 7.0 * 86_400.0), false)
+                    }
+                } else {
+                    (Some(now - 7.0 * 86_400.0), false)
+                }
+            }
+            "week" => (Some(now - 7.0 * 86_400.0), false),
+            "month" => (Some(now - 30.0 * 86_400.0), false),
+            _ => (None, false),
+        };
+
+        let ymd_cutoff = match norm_win {
+            "cycle_5h" | "5h" | "today" => Some(Local::now().format("%Y-%m-%d").to_string()),
+            "cycle_7d" | "week" => Some(week_start_ymd()),
+            "month" => Some(month_start_ymd()),
+            "year" => Some(year_start_ymd()),
+            _ => None,
+        };
+
+        struct ModelAgg {
+            pool: String,
+            turns: u32,
+            input: u64,
+            cache: u64,
+            output: u64,
+            usd: f64,
+        }
+        let mut by_model: HashMap<String, ModelAgg> = HashMap::new();
+        let mut total_in = 0u64;
+        let mut total_cr = 0u64;
+        let mut total_out = 0u64;
+        let mut total_turns = 0u32;
+        let mut total_drops = 0u32;
+        let mut total_usd = 0.0_f64;
+        let mut active_secs = 0u64;
+
+        let sessions = self.build_session_flows(
+            norm_pool,
+            match norm_win {
+                "cycle_5h" | "5h" | "today" | "cycle_7d" | "week" => event_cutoff,
+                _ => None,
+            },
+        );
+        let task_count = sessions.len() as u32;
+
+        if matches!(norm_win, "cycle_5h" | "5h" | "today" | "cycle_7d" | "week") {
+            let cut = event_cutoff.unwrap_or(0.0);
+            let mut ts_by_pool: HashMap<&str, Vec<f64>> = HashMap::new();
+            for ev in &self.events {
+                if ev.ts < cut || (norm_pool != "all" && ev.pool != norm_pool) {
+                    continue;
+                }
+                total_in = total_in.saturating_add(ev.input_tokens);
+                total_cr = total_cr.saturating_add(ev.cache_read_tokens);
+                total_out = total_out.saturating_add(ev.output_tokens);
+                total_turns = total_turns.saturating_add(1);
+                if ev.is_cache_drop {
+                    total_drops = total_drops.saturating_add(1);
+                }
+                let usd = estimate_event_usd_with_pricing(
+                    &self.pricing,
+                    &ev.model,
+                    ev.input_tokens,
+                    ev.cache_read_tokens,
+                    ev.output_tokens,
+                );
+                total_usd += usd;
+                let agg = by_model.entry(ev.model.clone()).or_insert_with(|| ModelAgg {
+                    pool: ev.pool.clone(),
+                    turns: 0,
+                    input: 0,
+                    cache: 0,
+                    output: 0,
+                    usd: 0.0,
+                });
+                agg.turns = agg.turns.saturating_add(1);
+                agg.input = agg.input.saturating_add(ev.input_tokens);
+                agg.cache = agg.cache.saturating_add(ev.cache_read_tokens);
+                agg.output = agg.output.saturating_add(ev.output_tokens);
+                agg.usd += usd;
+                ts_by_pool.entry(ev.pool.as_str()).or_default().push(ev.ts);
+            }
+            let mut active_f = 0.0_f64;
+            for list in ts_by_pool.values_mut() {
+                list.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                for w in list.windows(2) {
+                    let dt = w[1] - w[0];
+                    if dt > 0.0 && dt <= ACTIVE_GAP_SECS {
+                        active_f += dt;
+                    }
+                }
+            }
+            active_secs = active_f.round() as u64;
+        } else {
+            for rec in &self.history.daily_records {
+                if norm_pool != "all" && rec.pool != norm_pool {
+                    continue;
+                }
+                if let Some(ref c_ymd) = ymd_cutoff {
+                    if rec.date_ymd < *c_ymd {
+                        continue;
+                    }
+                }
+                total_in = total_in.saturating_add(rec.input_tokens);
+                total_cr = total_cr.saturating_add(rec.cache_read_tokens);
+                total_out = total_out.saturating_add(rec.output_tokens);
+                total_turns = total_turns.saturating_add(rec.turns);
+                active_secs = active_secs.saturating_add(rec.active_secs);
+                total_drops = total_drops.saturating_add(rec.cache_drop_count);
+                total_usd += rec.equiv_usd;
+                let agg = by_model.entry(rec.model.clone()).or_insert_with(|| ModelAgg {
+                    pool: rec.pool.clone(),
+                    turns: 0,
+                    input: 0,
+                    cache: 0,
+                    output: 0,
+                    usd: 0.0,
+                });
+                agg.turns = agg.turns.saturating_add(rec.turns);
+                agg.input = agg.input.saturating_add(rec.input_tokens);
+                agg.cache = agg.cache.saturating_add(rec.cache_read_tokens);
+                agg.output = agg.output.saturating_add(rec.output_tokens);
+                agg.usd += rec.equiv_usd;
+            }
+        }
+
+        let series = self.build_trend_series(
+            norm_pool,
+            norm_win,
+            resolved_granularity,
+            use_fine_events,
+            event_cutoff,
+            ymd_cutoff.as_deref(),
+        );
+
+        let base_gem_info = self.pool_base_info("ag_gem");
+        let base_cg_info = self.pool_base_info("ag_cg");
+        let (pool_caps, pool_caps_weekly) = self.build_pool_caps_pair();
+
+        let mut models: Vec<InsightModelRow> = by_model
+            .into_iter()
+            .map(|(model_id, agg)| {
+                let den = agg.input.saturating_add(agg.cache);
+                let hit_pct = if den > 0 {
+                    (agg.cache as f64 / den as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let calib_entry = self.calib.models.get(&model_id);
+                let (tokens_per_pct, sample_count, weight_sample_count, solved_w, three_fit) =
+                    match calib_entry {
+                        Some(c) => {
+                            let tpp = if is_calib_ready(c.samples, c.sum_pct) && c.sum_weighted > 0.0 {
+                                Some(c.sum_weighted / c.sum_pct)
+                            } else {
+                                None
+                            };
+                            let sw = solve_three_weights(&c.raw_obs);
+                            let prior = lookup_model_rates(&self.pricing, &model_id);
+                            let tf = fit_three_rates_with_prior(&c.raw_obs, prior);
+                            (tpp, c.samples, c.raw_obs.len() as u32, sw, tf)
+                        }
+                        None => (None, 0, 0, None, None),
+                    };
+
+                let base_info = if agg.pool == "ag_cg" {
+                    &base_cg_info
+                } else {
+                    &base_gem_info
+                };
+                let (est_multiplier, is_baseline) = match (base_info, tokens_per_pct) {
+                    (Some((base_tpp, base_mid)), Some(tpp)) if *base_tpp > 0.0 && tpp > 0.0 => {
+                        let is_base = *base_mid == model_id;
+                        let mult = if is_base {
+                            1.0
+                        } else {
+                            (*base_tpp / tpp).max(1.0)
+                        };
+                        (Some(mult), is_base)
+                    }
+                    _ => (None, false),
+                };
+
+                let (in_weight, cache_weight, out_weight) = match solved_w {
+                    Some((iw, cw, ow)) => (Some(iw), Some(cw), Some(ow)),
+                    None => (None, None, None),
+                };
+                let (
+                    in_per_m,
+                    cache_per_m,
+                    out_per_m,
+                    composite_per_m,
+                    r_squared,
+                    fit_confidence,
+                    fit_samples,
+                    fit_mode,
+                ) = match three_fit {
+                    Some(tf) => {
+                        let (ipm, cpm, opm) = if tf.three_rate_reliable {
+                            (Some(tf.in_per_m), Some(tf.cache_per_m), Some(tf.out_per_m))
+                        } else {
+                            (None, None, None)
+                        };
+                        (
+                            ipm,
+                            cpm,
+                            opm,
+                            Some(tf.composite_per_m),
+                            Some(tf.r_squared),
+                            tf.confidence,
+                            tf.sample_count,
+                            tf.fit_mode,
+                        )
+                    }
+                    None => (None, None, None, None, None, String::new(), 0, String::new()),
+                };
+
+                let (in_rate, cache_read_rate, out_rate) =
+                    model_rates_with_pricing(&self.pricing, &model_id);
+                let blended_usd_per_m =
+                    compute_composite_per_m(in_rate, cache_read_rate, out_rate);
+
+                let has_composite = composite_per_m.filter(|&c| c > 0.0).is_some();
+                let cap_5h_tokens = composite_per_m
+                    .filter(|&c| c > 0.0)
+                    .map(|c| (100.0 / c) * 1_000_000.0)
+                    .or_else(|| tokens_per_pct.filter(|&v| v > 0.0).map(|t| t * 100.0));
+                let cap_5h_usd = cap_5h_tokens.and_then(|cap_tok| {
+                    if has_composite {
+                        if blended_usd_per_m > 0.0 {
+                            Some((cap_tok / 1_000_000.0) * blended_usd_per_m)
+                        } else {
+                            calib_entry
+                                .filter(|c| c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0)
+                                .map(|c| (c.sum_usd / c.sum_pct_usd) * 100.0)
+                        }
+                    } else if let Some(c) =
+                        calib_entry.filter(|c| c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0)
+                    {
+                        Some((c.sum_usd / c.sum_pct_usd) * 100.0)
+                    } else if blended_usd_per_m > 0.0 {
+                        Some((cap_tok / 1_000_000.0) * blended_usd_per_m)
+                    } else {
+                        None
+                    }
+                });
+
+                let ratio_k = pool_caps_weekly
+                    .get(&agg.pool)
+                    .and_then(|pw| pw.ratio_5h_7d_k)
+                    .or_else(|| {
+                        let c5 = pool_caps.get(&agg.pool)?.est_capacity_tokens?;
+                        let c7 = pool_caps_weekly.get(&agg.pool)?.est_capacity_tokens?;
+                        if c5 > 0.0 && c7 > 0.0 {
+                            Some(c7 / c5)
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        let u5 = pool_caps.get(&agg.pool)?.est_capacity_usd?;
+                        let u7 = pool_caps_weekly.get(&agg.pool)?.est_capacity_usd?;
+                        if u5 > 0.0 && u7 > 0.0 {
+                            Some(u7 / u5)
+                        } else {
+                            None
+                        }
+                    });
+                let weekly_calib = self.calib.weekly_models.get(&model_id);
+                let prior_wk = lookup_model_rates(&self.pricing, &model_id);
+                let weekly_fit = weekly_calib
+                    .filter(|wc| is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.samples >= 6)
+                    .and_then(|wc| fit_three_rates_with_prior(&wc.raw_obs, prior_wk))
+                    .filter(|wf| wf.composite_per_m > 0.0 && wf.r_squared >= 0.60);
+                let (cap_7d_tokens, cap_7d_usd) = if let Some(wf) = weekly_fit {
+                    let tok7 = (100.0 / wf.composite_per_m) * 1_000_000.0;
+                    let usd7 = if blended_usd_per_m > 0.0 {
+                        Some((tok7 / 1_000_000.0) * blended_usd_per_m)
+                    } else {
+                        weekly_calib
+                            .filter(|wc| wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0)
+                            .map(|wc| (wc.sum_usd / wc.sum_pct_usd) * 100.0)
+                    };
+                    (Some(tok7), usd7)
+                } else if let Some(k) = ratio_k {
+                    (
+                        cap_5h_tokens.map(|c5| c5 * k),
+                        cap_5h_usd.map(|u5| u5 * k),
+                    )
+                } else if let Some(wc) = weekly_calib
+                    .filter(|wc| is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.sum_weighted > 0.0)
+                {
+                    let tok7 = (wc.sum_weighted / wc.sum_pct) * 100.0;
+                    let usd7 = if wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0 {
+                        Some((wc.sum_usd / wc.sum_pct_usd) * 100.0)
+                    } else if blended_usd_per_m > 0.0 {
+                        Some((tok7 / 1_000_000.0) * blended_usd_per_m)
+                    } else {
+                        None
+                    };
+                    (Some(tok7), usd7)
+                } else {
+                    (None, None)
+                };
+
+                InsightModelRow {
+                    display_name: format_model_display_name(&model_id),
+                    model_id,
+                    pool: agg.pool,
+                    turns: agg.turns,
+                    input_tokens: agg.input,
+                    cache_read_tokens: agg.cache,
+                    output_tokens: agg.output,
+                    cache_hit_pct: hit_pct,
+                    equiv_usd: agg.usd,
+                    tokens_per_pct,
+                    est_multiplier,
+                    is_baseline,
+                    sample_count,
+                    in_weight,
+                    cache_weight,
+                    out_weight,
+                    weight_sample_count,
+                    in_per_m,
+                    cache_per_m,
+                    out_per_m,
+                    composite_per_m,
+                    r_squared,
+                    fit_confidence,
+                    fit_samples,
+                    fit_mode,
+                    cap_5h_tokens,
+                    cap_5h_usd,
+                    cap_7d_tokens,
+                    cap_7d_usd,
+                }
+            })
+            .collect();
+
+        models.sort_by(|a, b| {
+            let ta = a
+                .input_tokens
+                .saturating_add(a.cache_read_tokens)
+                .saturating_add(a.output_tokens);
+            let tb = b
+                .input_tokens
+                .saturating_add(b.cache_read_tokens)
+                .saturating_add(b.output_tokens);
+            tb.cmp(&ta).then_with(|| a.model_id.cmp(&b.model_id))
+        });
+
+        let total_tokens = total_in.saturating_add(total_cr).saturating_add(total_out);
+        let hit_denom = total_in.saturating_add(total_cr);
+        let cache_hit_pct = if hit_denom > 0 {
+            (total_cr as f64 / hit_denom as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        let badge_override = if cycle_aligned && norm_pool != "all" {
+            Some((norm_pool, event_cutoff))
+        } else {
+            None
+        };
+
+        let turn_details = {
+            let details_cutoff = match norm_win {
+                "year" => {
+                    let today = Local::now().date_naive();
+                    NaiveDate::from_ymd_opt(today.year(), 1, 1)
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
+                        .map(|dt| dt.timestamp() as f64)
+                }
+                _ => event_cutoff,
+            };
+            let pool_opt = if norm_pool == "all" {
+                None
+            } else {
+                Some(norm_pool)
+            };
+            let db_turns = turn_log::query_unified_turns(&self.data_dir, details_cutoff, pool_opt);
+
+            type TurnDedupKey = (i64, String, String, u64, u64, u64);
+            let mut dedup: HashMap<TurnDedupKey, (usize, InsightTurnRow)> = HashMap::new();
+
+            let make_short = |sid: &str| -> String {
+                let root_id = self
+                    .child_to_parent
+                    .get(sid)
+                    .map(|s| s.as_str())
+                    .unwrap_or(sid);
+                let s: String = root_id.chars().take(4).collect();
+                if s.is_empty() {
+                    String::new()
+                } else {
+                    format!("#{s}")
+                }
+            };
+
+            for t in db_turns {
+                if t.source != "antigravity" && t.pool != "ag_gem" && t.pool != "ag_cg" {
+                    continue;
+                }
+                let ts_ms = (t.ts * 1000.0).round() as i64;
+                let key: TurnDedupKey = (
+                    ts_ms,
+                    t.model_id.clone(),
+                    t.pool.clone(),
+                    t.input_tokens,
+                    t.cache_read_tokens,
+                    t.output_tokens,
+                );
+                let hit_den = t.input_tokens.saturating_add(t.cache_read_tokens);
+                let hit_pct = if hit_den > 0 {
+                    (t.cache_read_tokens as f64 / hit_den as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let usd = estimate_event_usd_with_pricing(
+                    &self.pricing,
+                    &t.model_id,
+                    t.input_tokens,
+                    t.cache_read_tokens,
+                    t.output_tokens,
+                );
+                let sid_len = t.session_id.len();
+                let row = InsightTurnRow {
+                    ts: t.ts,
+                    model_id: t.model_id,
+                    pool: t.pool,
+                    session_short: make_short(&t.session_id),
+                    input_tokens: t.input_tokens,
+                    cache_read_tokens: t.cache_read_tokens,
+                    output_tokens: t.output_tokens,
+                    cache_hit_pct: (hit_pct * 100.0).round() / 100.0,
+                    equiv_usd: (usd * 10000.0).round() / 10000.0,
+                    is_cache_drop: t.cache_read_tokens == 0
+                        && t.input_tokens >= CACHE_DROP_INPUT_THRESHOLD,
+                };
+                match dedup.get_mut(&key) {
+                    Some((old_len, old_row)) if sid_len > *old_len => {
+                        *old_len = sid_len;
+                        *old_row = row;
+                    }
+                    None => {
+                        dedup.insert(key, (sid_len, row));
+                    }
+                    _ => {}
+                }
+            }
+
+            for ev in &self.events {
+                if !details_cutoff.map(|c| ev.ts >= c).unwrap_or(true) {
+                    continue;
+                }
+                if norm_pool != "all" && ev.pool != norm_pool {
+                    continue;
+                }
+                let ts_ms = (ev.ts * 1000.0).round() as i64;
+                let key: TurnDedupKey = (
+                    ts_ms,
+                    ev.model.clone(),
+                    ev.pool.clone(),
+                    ev.input_tokens,
+                    ev.cache_read_tokens,
+                    ev.output_tokens,
+                );
+                let sid_len = ev.session_id.len();
+                let should_insert = match dedup.get(&key) {
+                    None => true,
+                    Some((old_len, _)) => sid_len > *old_len,
+                };
+                if should_insert {
+                    let hit_den = ev.input_tokens.saturating_add(ev.cache_read_tokens);
+                    let hit_pct = if hit_den > 0 {
+                        (ev.cache_read_tokens as f64 / hit_den as f64) * 100.0
+                    } else {
+                        0.0
+                    };
+                    let usd = estimate_event_usd_with_pricing(
+                        &self.pricing,
+                        &ev.model,
+                        ev.input_tokens,
+                        ev.cache_read_tokens,
+                        ev.output_tokens,
+                    );
+                    dedup.insert(
+                        key,
+                        (
+                            sid_len,
+                            InsightTurnRow {
+                                ts: ev.ts,
+                                model_id: ev.model.clone(),
+                                pool: ev.pool.clone(),
+                                session_short: make_short(&ev.session_id),
+                                input_tokens: ev.input_tokens,
+                                cache_read_tokens: ev.cache_read_tokens,
+                                output_tokens: ev.output_tokens,
+                                cache_hit_pct: (hit_pct * 100.0).round() / 100.0,
+                                equiv_usd: (usd * 10000.0).round() / 10000.0,
+                                is_cache_drop: ev.is_cache_drop,
+                            },
+                        ),
+                    );
+                }
+            }
+
+            let mut rows: Vec<InsightTurnRow> =
+                dedup.into_values().map(|(_, row)| row).collect();
+            rows.sort_by(|a, b| b.ts.partial_cmp(&a.ts).unwrap_or(std::cmp::Ordering::Equal));
+            rows
+        };
+
+        InsightsPayload {
+            pool: norm_pool.to_string(),
+            window: norm_win.to_string(),
+            granularity: resolved_granularity.to_string(),
+            cycle_aligned,
+            has_data: total_turns > 0,
+            input_tokens: total_in,
+            cache_read_tokens: total_cr,
+            output_tokens: total_out,
+            total_tokens,
+            cache_hit_pct,
+            cache_drop_count: total_drops,
+            turns: total_turns,
+            active_secs,
+            equiv_usd: total_usd,
+            task_count,
+            series,
+            sessions,
+            models,
+            pool_caps,
+            pool_caps_weekly,
+            pool_badges: self.build_pool_badges_for_window_with_override(norm_win, badge_override),
+            turn_details,
+        }
+    }
+
+    pub(super) fn build_trend_series(
+        &self,
+        norm_pool: &str,
+        norm_win: &str,
+        granularity: &str,
+        use_fine_events: bool,
+        event_cutoff: Option<f64>,
+        ymd_cutoff: Option<&str>,
+    ) -> Vec<TrendBucket> {
+        let mut buckets: BTreeMap<i64, TrendBucket> = BTreeMap::new();
+
+        if matches!(granularity, "minute" | "hour") || (use_fine_events && granularity == "day") {
+            let cut = event_cutoff.unwrap_or_else(|| now_unix_secs() - FOURTEEN_DAYS_SECS);
+            let step_secs: i64 = match granularity {
+                "minute" => {
+                    if norm_win == "5h" || norm_win == "cycle_5h" {
+                        900
+                    } else {
+                        1800
+                    }
+                }
+                "hour" => 3600,
+                _ => 86_400,
+            };
+
+            for ev in &self.events {
+                if ev.ts < cut || (norm_pool != "all" && ev.pool != norm_pool) {
+                    continue;
+                }
+                let key = if granularity == "day" {
+                    let ymd = unix_secs_to_ymd(ev.ts);
+                    NaiveDate::parse_from_str(&ymd, "%Y-%m-%d")
+                        .ok()
+                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                        .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
+                        .map(|dt| dt.timestamp())
+                        .unwrap_or((ev.ts as i64 / 86_400) * 86_400)
+                } else {
+                    (ev.ts as i64 / step_secs) * step_secs
+                };
+
+                let (label, full_label) = DateTime::<Utc>::from_timestamp(key, 0)
+                    .map(|dt| {
+                        let ldt = dt.with_timezone(&Local);
+                        match granularity {
+                            "minute" | "hour" => (
+                                ldt.format("%H:%M").to_string(),
+                                ldt.format("%m-%d %H:%M").to_string(),
+                            ),
+                            _ => (
+                                ldt.format("%m-%d").to_string(),
+                                ldt.format("%Y-%m-%d").to_string(),
+                            ),
+                        }
+                    })
+                    .unwrap_or_default();
+
+                let b = buckets.entry(key).or_insert_with(|| TrendBucket {
+                    label,
+                    full_label,
+                    ts: key as f64,
+                    ..Default::default()
+                });
+                b.input_tokens = b.input_tokens.saturating_add(ev.input_tokens);
+                b.cache_read_tokens = b.cache_read_tokens.saturating_add(ev.cache_read_tokens);
+                b.output_tokens = b.output_tokens.saturating_add(ev.output_tokens);
+                b.total_tokens = b
+                    .input_tokens
+                    .saturating_add(b.cache_read_tokens)
+                    .saturating_add(b.output_tokens);
+                b.equiv_usd += estimate_event_usd_with_pricing(
+                    &self.pricing,
+                    &ev.model,
+                    ev.input_tokens,
+                    ev.cache_read_tokens,
+                    ev.output_tokens,
+                );
+            }
+        } else {
+            let mut str_buckets: BTreeMap<String, TrendBucket> = BTreeMap::new();
+            for rec in &self.history.daily_records {
+                if norm_pool != "all" && rec.pool != norm_pool {
+                    continue;
+                }
+                if let Some(c_ymd) = ymd_cutoff {
+                    if rec.date_ymd.as_str() < c_ymd {
+                        continue;
+                    }
+                }
+                let (key, label, full_label) = if granularity == "month" {
+                    let ym: String = rec.date_ymd.chars().take(7).collect();
+                    (ym.clone(), ym.clone(), ym)
+                } else {
+                    let lbl = rec
+                        .date_ymd
+                        .get(5..)
+                        .unwrap_or(&rec.date_ymd)
+                        .to_string();
+                    (rec.date_ymd.clone(), lbl, rec.date_ymd.clone())
+                };
+                let b = str_buckets.entry(key).or_insert_with(|| TrendBucket {
+                    label,
+                    full_label,
+                    ts: 0.0,
+                    ..Default::default()
+                });
+                b.input_tokens = b.input_tokens.saturating_add(rec.input_tokens);
+                b.cache_read_tokens = b.cache_read_tokens.saturating_add(rec.cache_read_tokens);
+                b.output_tokens = b.output_tokens.saturating_add(rec.output_tokens);
+                b.total_tokens = b
+                    .input_tokens
+                    .saturating_add(b.cache_read_tokens)
+                    .saturating_add(b.output_tokens);
+                b.equiv_usd += rec.equiv_usd;
+            }
+            return str_buckets
+                .into_values()
+                .map(|mut b| {
+                    let den = b.input_tokens.saturating_add(b.cache_read_tokens);
+                    b.cache_hit_pct = if den > 0 {
+                        (b.cache_read_tokens as f64 / den as f64) * 100.0
+                    } else {
+                        0.0
+                    };
+                    b
+                })
+                .collect();
+        }
+
+        buckets
+            .into_values()
+            .map(|mut b| {
+                let den = b.input_tokens.saturating_add(b.cache_read_tokens);
+                b.cache_hit_pct = if den > 0 {
+                    (b.cache_read_tokens as f64 / den as f64) * 100.0
+                } else {
+                    0.0
+                };
+                b
+            })
+            .collect()
+    }
+
+    pub fn export_data(&self, format: &str) -> Result<String, String> {
+        let exports_dir = self.data_dir.join("exports");
+        fs::create_dir_all(&exports_dir)
+            .map_err(|e| format!("创建导出目录失败: {e}"))?;
+        let ts_id = Local::now().format("%Y%m%d_%H%M%S").to_string();
+        let fmt = format.trim().to_ascii_lowercase();
+
+        if fmt == "json" {
+            let out_path = exports_dir.join(format!("telemetry_{ts_id}.json"));
+            let payload = serde_json::json!({
+                "exported_at": now_unix_secs(),
+                "daily_records": self.history.daily_records,
+                "daily_pool_caps": self.history.daily_pool_caps,
+            });
+            atomic_write_json(&out_path, &payload)?;
+            return Ok(out_path.to_string_lossy().to_string());
+        }
+
+        let out_path = exports_dir.join(format!("telemetry_{ts_id}.csv"));
+        let mut csv = String::from(
+            "date_ymd,tool,pool,model,turns,input_tokens,cache_read_tokens,output_tokens,active_secs,cache_drop_count,equiv_usd\n",
+        );
+        let mut sorted = self.history.daily_records.clone();
+        sorted.sort_by(|a, b| {
+            a.date_ymd
+                .cmp(&b.date_ymd)
+                .then_with(|| a.pool.cmp(&b.pool))
+                .then_with(|| a.model.cmp(&b.model))
+        });
+        for r in sorted {
+            let safe_model = r.model.replace(',', "_");
+            csv.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{},{},{:.4}\n",
+                r.date_ymd,
+                r.tool,
+                r.pool,
+                safe_model,
+                r.turns,
+                r.input_tokens,
+                r.cache_read_tokens,
+                r.output_tokens,
+                r.active_secs,
+                r.cache_drop_count,
+                r.equiv_usd
+            ));
+        }
+        fs::write(&out_path, csv.as_bytes()).map_err(|e| format!("写入 CSV 失败: {e}"))?;
+        Ok(out_path.to_string_lossy().to_string())
+    }
+}

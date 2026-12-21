@@ -1,0 +1,589 @@
+#[cfg(target_os = "windows")]
+use crate::capture;
+#[cfg(target_os = "windows")]
+use crate::dxgi_capture;
+#[cfg(target_os = "windows")]
+use crate::window_ops;
+use crate::{
+    api_client, cdp, collect_enabled_reset_ts, enabled_refresh_mask, enqueue_toast, foreground,
+    get_user_idle_secs, run_agy_targeted_refresh, run_refresh_inner, try_sync_pricing,
+    workbuddy_billing, workbuddy_telemetry, AppState,
+};
+use crate::scheduler::compute_due_mask;
+#[cfg(target_os = "windows")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+#[cfg(target_os = "windows")]
+use tauri::WebviewWindow;
+use tauri::{AppHandle, Emitter};
+#[cfg(target_os = "windows")]
+use tauri::Manager;
+
+pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
+    // 3. 后台启动清理 & 定时刷新任务
+    let app_bg = app.clone();
+    let state_bg = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        let init_dir = state_bg.data_dir.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            cdp::cleanup_orphan_headless(&init_dir);
+            cdp::prune_browser_profile(&init_dir);
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        if !state_bg.debug_mock_active.load(Ordering::SeqCst)
+            && !state_bg.login_watching.load(Ordering::SeqCst)
+        {
+            let start_mask = state_bg
+                .config
+                .lock()
+                .map(|c| enabled_refresh_mask(&c))
+                .unwrap_or(0);
+            let _ = run_refresh_inner(&app_bg, &state_bg, start_mask, false).await;
+        }
+
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if state_bg.debug_mock_active.load(Ordering::SeqCst)
+                || state_bg.login_watching.load(Ordering::SeqCst)
+                || state_bg.refreshing.load(Ordering::SeqCst)
+            {
+                continue;
+            }
+
+            let now = api_client::now_unix_secs();
+            let (cfg_g, cache_g) = {
+                let cfg_g = state_bg
+                    .config
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                let cache_g = state_bg
+                    .cache
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                (cfg_g, cache_g)
+            };
+            let enabled_mask = enabled_refresh_mask(&cfg_g);
+            let reset_candidates = collect_enabled_reset_ts(&cfg_g, &cache_g);
+
+            let due_mask = {
+                let mut sched = match state_bg.refresh_sched.lock() {
+                    Ok(g) => g,
+                    Err(_) => continue,
+                };
+                let mut reset_due = false;
+                for rts in reset_candidates {
+                    if rts > 0.0 {
+                        let past = now - rts;
+                        if (3.0..=60.0).contains(&past) {
+                            let key = rts.round() as i64;
+                            if sched.triggered_reset_ts.insert(key) {
+                                reset_due = true;
+                            }
+                        }
+                    }
+                }
+                let idle_secs = get_user_idle_secs();
+                // 仅智能自适应模式采样前台窗口；固定间隔与仅手动不套用前台规则
+                let fg_mask = if cfg_g.refresh_seconds < 0 {
+                    foreground::current_match_mask() & enabled_mask
+                } else {
+                    0
+                };
+                sched.note_foreground(now, fg_mask);
+                compute_due_mask(
+                    &mut sched,
+                    now,
+                    enabled_mask,
+                    cfg_g.refresh_seconds,
+                    reset_due,
+                    idle_secs,
+                    fg_mask,
+                )
+            };
+
+            if due_mask != 0 {
+                let _ = run_refresh_inner(&app_bg, &state_bg, due_mask, false).await;
+            }
+        }
+    });
+
+    // 3b. 事件驱动本机 Token 增量监听 & Antigravity 定向刷新
+    let app_tel = app.clone();
+    let state_tel = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        let mut pending_agy_refresh_at: Option<f64> = None;
+        let mut last_work_key: Option<(
+            u32,
+            u32,
+            u32,
+            u32,
+            String,
+            String,
+            String,
+            u64,
+            Vec<(String, String, u32, u32, u32, u32, String, String, u64)>,
+        )> = None;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let scan_res = state_tel.telemetry.lock().ok().map(|mut tel| {
+                let delta = tel.scan_incremental();
+                let badges = if delta.new_turns > 0 {
+                    Some(tel.build_pool_badges())
+                } else {
+                    None
+                };
+                let summary = tel.live_work_summary();
+                (delta, badges, summary)
+            });
+            if let Some((delta, badges_opt, summary)) = scan_res {
+                if delta.new_turns > 0 {
+                    if let Some(badges) = badges_opt {
+                        let _ = app_tel.emit("telemetry-updated", &badges);
+                    }
+                    pending_agy_refresh_at = Some(api_client::now_unix_secs() + 2.5);
+                }
+                let mut per_pool_key: Vec<(
+                    String,
+                    String,
+                    u32,
+                    u32,
+                    u32,
+                    u32,
+                    String,
+                    String,
+                    u64,
+                )> = summary
+                    .by_source
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v.top_state.clone(),
+                            v.running_count,
+                            v.waiting_count,
+                            v.stalled_count,
+                            v.just_done_count,
+                            v.top_action.clone(),
+                            v.active_model.clone(),
+                            v.burn_rate_tpm.round() as u64,
+                        )
+                    })
+                    .collect();
+                per_pool_key.sort();
+                let work_key = (
+                    summary.running_count,
+                    summary.attention_count,
+                    summary.just_done_count,
+                    summary.error_streak_count,
+                    summary.top_state.clone(),
+                    summary.top_action.clone(),
+                    summary.top_title.clone(),
+                    summary.total_burn_rate_tpm.round() as u64,
+                    per_pool_key,
+                );
+                let has_work_override = state_tel
+                    .debug_work_override
+                    .lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
+                if !has_work_override
+                    && (delta.runtime_changed
+                        || delta.new_turns > 0
+                        || last_work_key.as_ref() != Some(&work_key))
+                {
+                    last_work_key = Some(work_key);
+                    let _ = app_tel.emit("work-status-updated", &summary);
+                }
+            }
+
+            let Some(due_at) = pending_agy_refresh_at else {
+                continue;
+            };
+            let now = api_client::now_unix_secs();
+            if now < due_at {
+                continue;
+            }
+
+            if state_tel.debug_mock_active.load(Ordering::SeqCst)
+                || state_tel.login_watching.load(Ordering::SeqCst)
+            {
+                pending_agy_refresh_at = None;
+                continue;
+            }
+
+            let (want_agy, is_manual_only) = state_tel
+                .config
+                .lock()
+                .map(|c| (c.show_ag_gemini || c.show_ag_cg, c.refresh_seconds == 0))
+                .unwrap_or((false, false));
+            if !want_agy || is_manual_only {
+                pending_agy_refresh_at = None;
+                continue;
+            }
+
+            if state_tel.refreshing.load(Ordering::SeqCst) {
+                continue;
+            }
+
+            let sched_state = state_tel
+                .refresh_sched
+                .lock()
+                .map(|s| (s.backoff_until_ts, s.agy.last_refresh_ts))
+                .unwrap_or((0.0, 0.0));
+            if now < sched_state.0 {
+                pending_agy_refresh_at = None;
+                continue;
+            }
+            if sched_state.1 > 0.0 && (now - sched_state.1) < 10.0 {
+                continue;
+            }
+
+            pending_agy_refresh_at = None;
+            let _ = run_agy_targeted_refresh(&app_tel, &state_tel).await;
+        }
+    });
+
+    // 3b2. WorkBuddy 本机只读遥测（3s 轻量增量）
+    let app_wb = app.clone();
+    let state_wb = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        let mut last_sig = String::new();
+        loop {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let enabled = state_wb
+                .config
+                .lock()
+                .map(|c| c.show_workbuddy)
+                .unwrap_or(false);
+            if !enabled {
+                continue;
+            }
+            let (sig, maybe_summary) = match state_wb.workbuddy.lock() {
+                Ok(mut wb) => {
+                    wb.scan();
+                    let sig = wb.signature();
+                    if sig != last_sig {
+                        (sig, Some(wb.summary()))
+                    } else {
+                        (sig, None)
+                    }
+                }
+                Err(_) => continue,
+            };
+            if let Some(mut summary) = maybe_summary {
+                let pricing = state_wb
+                    .telemetry
+                    .lock()
+                    .map(|t| t.get_pricing_info())
+                    .unwrap_or_default();
+                workbuddy_telemetry::apply_pricing(&mut summary, &pricing);
+                last_sig = sig;
+                let _ = app_wb.emit("workbuddy-updated", &summary);
+            }
+        }
+    });
+
+    // 3c. LiteLLM 费率：启动静默同步 + 运行期每 10 分钟检查 24h 续期（失败 30 分钟退避）
+    let app_price = app.clone();
+    let state_price = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let _ = try_sync_pricing(&app_price, &state_price).await;
+        loop {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            let need = state_price
+                .telemetry
+                .lock()
+                .map(|t| t.pricing_needs_sync())
+                .unwrap_or(false);
+            if need {
+                let _ = try_sync_pricing(&app_price, &state_price).await;
+            }
+        }
+    });
+
+    // 3d. WorkBuddy 云端账单：启动同步一次 + 运行期每 30 分钟刷新（仅已登录会话）
+    let app_wbb = app.clone();
+    let state_wbb = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        loop {
+            let enabled = state_wbb
+                .config
+                .lock()
+                .map(|c| c.show_workbuddy)
+                .unwrap_or(false);
+            if !state_wbb.wb_login_watching.load(Ordering::SeqCst)
+                && enabled
+                && workbuddy_billing::has_saved_session(&state_wbb.data_dir)
+            {
+                match workbuddy_billing::fetch_billing(&state_wbb.http_client, &state_wbb.data_dir)
+                    .await
+                {
+                    Ok(b) => {
+                        if let Ok(mut g) = state_wbb.wb_billing.lock() {
+                            *g = b.clone();
+                        }
+                        let _ = app_wbb.emit("wb-billing-updated", &b);
+                    }
+                    Err(e) => {
+                        let prev = state_wbb
+                            .wb_billing
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_default();
+                        let next = workbuddy_billing::save_error_billing(
+                            &state_wbb.data_dir,
+                            &prev,
+                            &e,
+                        );
+                        if let Ok(mut g) = state_wbb.wb_billing.lock() {
+                            *g = next.clone();
+                        }
+                        let _ = app_wbb.emit("wb-billing-updated", &next);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1800)).await;
+        }
+    });
+
+    // 4. 空闲陪伴 60s 巡检任务
+    let app_idle = app.clone();
+    let state_idle = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let cfg = state_idle
+                .config
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let payload = state_idle
+                .bubble_engine
+                .lock()
+                .ok()
+                .and_then(|mut eng| eng.on_idle_tick(&state_idle.data_dir, &cfg));
+            if let Some(p) = payload {
+                enqueue_toast(&app_idle, &state_idle, p, false);
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn spawn_windows_watchers(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    main_win: &WebviewWindow,
+) {
+    // 3 秒置顶守护 + 全屏自动避让线程
+    let app_top = app.clone();
+    let state_top = Arc::clone(state);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(3));
+        let Some(w_main) = app_top.get_webview_window("main") else {
+            break;
+        };
+        let want_top = state_top
+            .config
+            .lock()
+            .map(|c| c.always_on_top)
+            .unwrap_or(true);
+        if !want_top || !w_main.is_visible().unwrap_or(false) {
+            continue;
+        }
+        let fs = window_ops::is_foreground_fullscreen(&app_top);
+        state_top.temp_unpinned.store(fs, Ordering::Relaxed);
+        let h_apply = app_top.clone();
+        let _ = app_top.run_on_main_thread(move || {
+            if let Some(wm) = h_apply.get_webview_window("main") {
+                window_ops::set_window_topmost(&wm, !fs);
+            }
+            for lbl in ["toast", "detail", "insights"] {
+                if let Some(w) = h_apply.get_webview_window(lbl) {
+                    if w.is_visible().unwrap_or(false) {
+                        window_ops::set_window_topmost(&w, !fs);
+                    }
+                }
+            }
+        });
+    });
+
+    // DXGI 事件驱动液态玻璃背景脏区探测（静止 0% CPU，不可用时回退 250ms 前台窗口探测）
+    let app_glass = app.clone();
+    let state_glass = Arc::clone(state);
+    std::thread::spawn(move || {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+        let mut last_fg_state: Option<(isize, i32, i32, i32, i32)> = None;
+        let mut last_emit_inst: Option<std::time::Instant> = None;
+        loop {
+            if app_glass.get_webview_window("main").is_none() {
+                break;
+            }
+            let is_liquid_glass = state_glass
+                .config
+                .lock()
+                .map(|c| c.window_material == "liquid_glass")
+                .unwrap_or(false);
+            if !is_liquid_glass || state_glass.taking_screenshot.load(Ordering::SeqCst) {
+                last_fg_state = None;
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            let all_wins = app_glass.webview_windows();
+            let mut visible_wins: Vec<(String, WebviewWindow)> = Vec::new();
+            let mut win_rects: Vec<(i32, i32, i32, i32)> = Vec::new();
+            for (lbl, w) in &all_wins {
+                if w.is_visible().unwrap_or(false) {
+                    if let (Ok(pos), Ok(sz)) = (w.outer_position(), w.outer_size()) {
+                        if sz.width > 0 && sz.height > 0 {
+                            win_rects.push((
+                                pos.x,
+                                pos.y,
+                                pos.x + sz.width as i32,
+                                pos.y + sz.height as i32,
+                            ));
+                        }
+                    }
+                    visible_wins.push((lbl.clone(), w.clone()));
+                }
+            }
+            if visible_wins.is_empty() || win_rects.is_empty() {
+                last_fg_state = None;
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+
+            match dxgi_capture::wait_desktop_dirty_overlap(400, &win_rects) {
+                Some(true) => {
+                    last_fg_state = None;
+                    let can_emit = last_emit_inst
+                        .map(|t| t.elapsed() >= Duration::from_millis(40))
+                        .unwrap_or(true);
+                    if can_emit {
+                        last_emit_inst = Some(std::time::Instant::now());
+                        for (lbl, w) in &visible_wins {
+                            let _ = w.emit_to(lbl.as_str(), "glass-bg-changed", ());
+                        }
+                    }
+                }
+                Some(false) => {
+                    last_fg_state = None;
+                }
+                None => {
+                    std::thread::sleep(Duration::from_millis(250));
+                    let fg_state = unsafe {
+                        let fg = GetForegroundWindow();
+                        if fg.is_null() {
+                            None
+                        } else {
+                            let fg_id = fg as isize;
+                            let is_own = all_wins.values().any(|w| {
+                                w.hwnd()
+                                    .map(|h| h.0 as isize == fg_id)
+                                    .unwrap_or(false)
+                            });
+                            if is_own {
+                                None
+                            } else {
+                                let mut rect: RECT = core::mem::zeroed();
+                                if GetWindowRect(fg, &mut rect) != 0 {
+                                    Some((fg_id, rect.left, rect.top, rect.right, rect.bottom))
+                                } else {
+                                    Some((fg_id, 0, 0, 0, 0))
+                                }
+                            }
+                        }
+                    };
+                    let Some(cur) = fg_state else {
+                        continue;
+                    };
+                    if let Some(prev) = last_fg_state {
+                        if prev != cur {
+                            last_fg_state = Some(cur);
+                            let can_emit = last_emit_inst
+                                .map(|t| t.elapsed() >= Duration::from_millis(40))
+                                .unwrap_or(true);
+                            if can_emit {
+                                last_emit_inst = Some(std::time::Instant::now());
+                                for (lbl, w) in &visible_wins {
+                                    let _ = w.emit_to(lbl.as_str(), "glass-bg-changed", ());
+                                }
+                            }
+                        }
+                    } else {
+                        last_fg_state = Some(cur);
+                    }
+                }
+            }
+        }
+    });
+
+    // 25ms 前台窗口探测（Mica 采样 + 背景脏区通知）
+    if let Ok(hwnd) = main_win.hwnd() {
+        let self_hwnd = hwnd.0 as isize;
+        let app_handle = app.clone();
+        let state_fg = Arc::clone(state);
+        let fg_gen = Arc::new(AtomicU64::new(0));
+        std::thread::spawn(move || {
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+            let mut last_fg: isize = 0;
+            let mut self_fg_ticks: u8 = 0;
+            loop {
+                std::thread::sleep(Duration::from_millis(25));
+                let Some(w_now) = app_handle.get_webview_window("main") else {
+                    break;
+                };
+                let fg = unsafe { GetForegroundWindow() } as isize;
+                if fg == self_hwnd {
+                    if last_fg != self_hwnd {
+                        last_fg = self_hwnd;
+                        self_fg_ticks = 1;
+                    } else if self_fg_ticks > 0 && self_fg_ticks < 4 {
+                        self_fg_ticks += 1;
+                        if self_fg_ticks == 4 {
+                            self_fg_ticks = 0;
+                            let (mat, scheme) = state_fg
+                                .config
+                                .lock()
+                                .map(|c| (c.window_material.clone(), c.color_scheme.clone()))
+                                .unwrap_or_else(|_| ("liquid_glass".into(), "system".into()));
+                            if mat == "mica" {
+                                let is_light = window_ops::resolve_is_light_theme(&scheme);
+                                capture::sample_active_mica_rgb(&w_now, &state_fg, is_light);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                self_fg_ticks = 0;
+                if fg != 0 && fg != last_fg {
+                    last_fg = fg;
+                    let gen = fg_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = w_now.emit_to("main", "backdrop-dirty", ());
+                    let h_pulse = app_handle.clone();
+                    let gen_ref = Arc::clone(&fg_gen);
+                    std::thread::spawn(move || {
+                        for wait_ms in [80u64, 90u64, 110u64] {
+                            std::thread::sleep(Duration::from_millis(wait_ms));
+                            if gen_ref.load(Ordering::SeqCst) != gen {
+                                return;
+                            }
+                            let Some(w) = h_pulse.get_webview_window("main") else {
+                                return;
+                            };
+                            let _ = w.emit_to("main", "backdrop-dirty", ());
+                        }
+                    });
+                }
+            }
+        });
+    }
+}

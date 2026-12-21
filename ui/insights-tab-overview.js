@@ -1,0 +1,423 @@
+/* ==================== 概览占比与趋势折线 + 模型日志明细（insights-tab-overview.js） ==================== */
+function renderRatioAndLineChart(d) {
+  const tot = Math.max(1, Number(d?.total_tokens || 0));
+  const has = Boolean(d?.has_data);
+  const inP = has ? (Number(d.input_tokens || 0) / tot) * 100 : 0;
+  const crP = has ? (Number(d.cache_read_tokens || 0) / tot) * 100 : 0;
+  const outP = has ? (Number(d.output_tokens || 0) / tot) * 100 : 0;
+
+  document.getElementById("ratioTrack").innerHTML = `
+    <div class="ratio-seg in" style="width:${inP.toFixed(2)}%"></div>
+    <div class="ratio-seg cr" style="width:${crP.toFixed(2)}%"></div>
+    <div class="ratio-seg out" style="width:${outP.toFixed(2)}%"></div>
+  `;
+  document.getElementById("ratioLegend").innerHTML = `
+    <span class="leg-item"><span class="leg-dot" style="background:var(--c-in)"></span>未命中 ${inP.toFixed(1)}%</span>
+    <span class="leg-item"><span class="leg-dot" style="background:var(--c-cr)"></span>缓存命中 ${crP.toFixed(1)}%</span>
+    <span class="leg-item"><span class="leg-dot" style="background:var(--c-out)"></span>输出 ${outP.toFixed(1)}%</span>
+  `;
+
+  syncGranTabs(d);
+  const svg = document.getElementById("chartSvg");
+  const tooltip = document.getElementById("chartTooltip");
+  const wrap = document.getElementById("chartWrap");
+  // 清理 WB 积分视图遗留在 svg 上的事件处理器（否则回到额度池后悬停提示会被旧处理器立刻隐藏）
+  svg.onmousemove = null;
+  svg.onmouseleave = null;
+  tooltip.classList.remove("show");
+
+  const series = Array.isArray(d?.series) ? d.series : [];
+  const W = Math.max(240, Math.round(wrap.clientWidth || 840));
+  const H = Math.max(72, Math.round(wrap.clientHeight || 112));
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const padL = 42, padR = 16, padT = 8, padB = 20;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+
+  if (series.length === 0) {
+    svg.innerHTML = `
+      <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--grid-line)" stroke-width="1"/>
+      <text x="${W / 2}" y="${padT + plotH / 2 + 3}" text-anchor="middle" class="chart-grid-txt">该时间范围暂无数据</text>
+    `;
+    return;
+  }
+
+  const maxVal = Math.max(1, ...series.map((s) => Number(s.total_tokens || 0))) * 1.14;
+  const accent = activePool === "ag_gem"
+    ? "var(--c-gem)"
+    : activePool === "ag_cg"
+      ? "var(--c-cg)"
+      : activePool === "wb"
+        ? "var(--c-wb)"
+        : "var(--c-blue)";
+  const isNativeLight = document.body.classList.contains("native-light") || document.body.classList.contains("lg-light");
+  const gradTopOp = isNativeLight ? "0.16" : "0.34";
+
+  let html = `
+    <defs>
+      <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${accent}" stop-opacity="${gradTopOp}"/>
+        <stop offset="100%" stop-color="${accent}" stop-opacity="0"/>
+      </linearGradient>
+      <filter id="lineGlow" x="-10%" y="-20%" width="120%" height="140%">
+        <feGaussianBlur stdDeviation="2.0" result="blur"/>
+        <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+    </defs>
+  `;
+
+  for (const f of [0, 0.25, 0.5, 0.75, 1.0]) {
+    const y = padT + plotH * (1 - f);
+    const isSub = f === 0.25 || f === 0.75;
+    html += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--grid-line)" stroke-width="1" ${f > 0 ? `stroke-dasharray="${isSub ? "2 4" : "3 3"}"` : ''} ${isSub ? 'opacity="0.58"' : ''} />`;
+    if (!isSub) {
+      const lbl = f === 0 ? "0" : fmtTok(maxVal * f);
+      html += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="chart-grid-txt">${lbl}</text>`;
+    }
+  }
+
+  const pts = series.map((b, i) => {
+    const x = series.length === 1 ? padL + plotW / 2 : padL + (plotW * i) / (series.length - 1);
+    const y = padT + plotH - (Number(b.total_tokens || 0) / maxVal) * plotH;
+    return { x, y, b };
+  });
+
+  const lineD = buildMonotoneCubicPath(pts);
+  const yBase = padT + plotH;
+
+  const curG = d?.granularity || "minute";
+  const isSubDay = curG === "minute" || curG === "hour";
+  const targetTicks = Math.max(5, Math.min(10, Math.floor(plotW / 76)));
+  const stepX = Math.max(1, Math.ceil(Math.max(1, pts.length - 1) / Math.max(1, targetTicks - 1)));
+  let prevDateStr = "";
+  let xAxisHtml = "";
+  pts.forEach((p, i) => {
+    const showTick = i === 0 || i === pts.length - 1 || (i % stepX === 0 && (pts.length - 1 - i) >= Math.ceil(stepX * 0.45));
+    if (showTick) {
+      if (pts.length > 1 && i > 0 && i < pts.length - 1) {
+        html += `<line x1="${p.x.toFixed(1)}" y1="${padT}" x2="${p.x.toFixed(1)}" y2="${yBase}" stroke="var(--grid-line)" stroke-width="1" stroke-dasharray="2 3" opacity="0.68" />`;
+      }
+      let xLbl = p.b.label || "";
+      if (isSubDay && p.b.full_label && p.b.full_label.length >= 11) {
+        const dPart = p.b.full_label.slice(0, 5);
+        if (dPart !== prevDateStr) {
+          xLbl = p.b.full_label;
+          prevDateStr = dPart;
+        }
+      }
+      const anchor = pts.length === 1 ? "middle" : (i === 0 ? "start" : (i === pts.length - 1 ? "end" : "middle"));
+      xAxisHtml += `<text x="${p.x.toFixed(1)}" y="${H - 4}" text-anchor="${anchor}" class="chart-x-txt">${esc(xLbl)}</text>`;
+    }
+  });
+
+  if (pts.length >= 2) {
+    const areaD = `${lineD} L ${pts[pts.length - 1].x.toFixed(1)} ${yBase.toFixed(1)} L ${pts[0].x.toFixed(1)} ${yBase.toFixed(1)} Z`;
+    html += `<path d="${areaD}" fill="url(#areaGrad)" />`;
+    html += `<path d="${lineD}" fill="none" stroke="${accent}" stroke-width="2" stroke-linecap="round"${isNativeLight ? "" : ' filter="url(#lineGlow)"'} />`;
+  }
+  pts.forEach((p) => {
+    html += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${pts.length === 1 ? 3.5 : 2.2}" fill="${accent}" opacity="0.88" />`;
+  });
+  html += xAxisHtml;
+
+  html += `<line id="hoverCross" x1="0" y1="${padT}" x2="0" y2="${yBase}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="2 2" opacity="0.65" style="display:none;"/>`;
+  html += `<circle id="hoverDot" cx="0" cy="0" r="4.2" fill="${accent}" stroke="#FFFFFF" stroke-width="1.5" style="display:none;"/>`;
+  html += `<rect id="chartHitOverlay" x="${padL}" y="${padT}" width="${plotW}" height="${plotH + padB}" fill="transparent" style="cursor:crosshair;" />`;
+  svg.innerHTML = html;
+
+  const hitEl = document.getElementById("chartHitOverlay");
+  const crossEl = document.getElementById("hoverCross");
+  const dotEl = document.getElementById("hoverDot");
+
+  hitEl.addEventListener("mousemove", (e) => {
+    const svgRect = svg.getBoundingClientRect();
+    const relX = ((e.clientX - svgRect.left) / Math.max(1, svgRect.width)) * W;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    pts.forEach((p, i) => {
+      const dist = Math.abs(p.x - relX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    });
+    const pt = pts[bestIdx];
+    if (!pt) return;
+    crossEl.setAttribute("x1", pt.x.toFixed(1));
+    crossEl.setAttribute("x2", pt.x.toFixed(1));
+    crossEl.style.display = "";
+    dotEl.setAttribute("cx", pt.x.toFixed(1));
+    dotEl.setAttribute("cy", pt.y.toFixed(1));
+    dotEl.style.display = "";
+
+    const b = pt.b;
+    tooltip.innerHTML = `
+      <div class="tt-head">
+        <span>${b.full_label || b.label}</span>
+        <span style="color:var(--c-ok-txt);font-family:var(--mono-font)">${fmtTok(b.total_tokens)}</span>
+      </div>
+      <div class="tt-row"><span>缓存命中</span><b>${fmtTok(b.cache_read_tokens)} (${Number(b.cache_hit_pct || 0).toFixed(2)}%)</b></div>
+      <div class="tt-row"><span>未命中</span><b>${fmtTok(b.input_tokens)}</b></div>
+      <div class="tt-row"><span>输出</span><b>${fmtTok(b.output_tokens)}</b></div>
+      <div class="tt-row"><span>估算价值</span><b>$${Number(b.equiv_usd || 0).toFixed(2)}</b></div>
+      ${Number(b.wb_credits || 0) > 0 ? `<div class="tt-row"><span>WB 积分</span><b>${fmtWbCredits(b.wb_credits)} 积分</b></div>` : ""}
+    `;
+    const wrapRect = wrap.getBoundingClientRect();
+    const px = (pt.x / W) * svgRect.width;
+    const py = (pt.y / H) * svgRect.height;
+    positionTooltipAvoidCursor(tooltip, px, py, wrapRect.width || W, wrapRect.height || H);
+    tooltip.classList.add("show");
+  });
+
+  hitEl.addEventListener("mouseleave", () => {
+    crossEl.style.display = "none";
+    dotEl.style.display = "none";
+    tooltip.classList.remove("show");
+  });
+}
+
+/* ==================== Tab 2: 模型日志（统一 8 列主表 + 8 列严格对齐逐轮明细） ==================== */
+const MODEL_LOG_COLGROUP_HTML = `
+  <colgroup>
+    <col style="width:25%;">
+    <col style="width:7%;">
+    <col style="width:10%;">
+    <col style="width:11%;">
+    <col style="width:10%;">
+    <col style="width:10%;">
+    <col style="width:11%;">
+    <col style="width:16%;">
+  </colgroup>
+`;
+
+function classifyModelVendor(modelId, displayName) {
+  const hay = `${modelId || ""} ${displayName || ""}`.toLowerCase();
+  if (hay.includes("gemini") || hay.includes("gemma")) return "Gemini";
+  if (hay.includes("claude")) return "Claude";
+  if (/\bgpt\b|gpt-|openai|\bo1\b|\bo3\b|\bo4\b|codex/.test(hay)) return "GPT";
+  if (hay.includes("deepseek")) return "DeepSeek";
+  return "其他";
+}
+
+function renderTurnExpandHtml(m, d, expKey) {
+  const allTurns = Array.isArray(d?.turn_details) ? d.turn_details : [];
+  const turns = allTurns
+    .filter((t) => t.model_id === m.model_id && t.pool === m.pool)
+    .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+  const sessMap = new Map();
+  (Array.isArray(d?.sessions) ? d.sessions : []).forEach((row) => {
+    if (row.short_id) sessMap.set(row.short_id, row);
+    if (row.session_id) sessMap.set(row.session_id, row);
+  });
+  if (!turns.length) {
+    return `<div class="turn-note">该时间范围内暂无逐轮明细（或超出 365 天保留范围）</div>`;
+  }
+
+  const isShowAll = expandedModelShowAll.has(expKey);
+  const shown = isShowAll ? turns : turns.slice(0, 10);
+  const isWb = m.source === "wb" || m.pool === "wb";
+  const avgHit = Number(m.cache_hit_pct || 0);
+  const summaryCost = isWb
+    ? `累计 ${fmtWbCredits(m.credits || 0)} 积分${Number(m.equiv_usd || 0) > 0 ? ` · 估算 $${Number(m.equiv_usd).toFixed(2)}` : ""}`
+    : `累计估算 $${Number(m.equiv_usd || 0).toFixed(2)}`;
+  const summaryBar = `
+    <div class="turn-summary-bar">
+      <span>${esc(m.display_name || m.model_id)} · ${isShowAll ? `全部 ${turns.length} 轮明细` : `近 ${shown.length} 轮明细`}（共 ${turns.length} 轮 · 平均命中率 ${avgHit.toFixed(1)}% · ${summaryCost}）</span>
+    </div>
+  `;
+
+  const rows = shown.map((t) => {
+    const sess = sessMap.get(t.session_id) || sessMap.get(t.session_short) || sessMap.get(`wb:${t.session_short}`);
+    const title = sess && sess.title ? sess.title : "";
+    const rawShort = t.session_short || sess?.short_id || "—";
+    const hasDistinctTitle = Boolean(title && title !== rawShort && title !== `会话 ${rawShort}`);
+    const taskLabel = (hideTitles || !hasDistinctTitle) ? rawShort : `${rawShort} ${title}`.trim();
+    const stepTag = Number(t.steps || 0) > 1 ? ` · ${Number(t.steps)}步` : "";
+    const turnIn = Number(t.input_tokens || 0);
+    const turnCr = Number(t.cache_read_tokens || 0);
+    const turnOut = Number(t.output_tokens || 0);
+    const turnTot = Number(t.total_tokens || (turnIn + turnCr + turnOut));
+    const hitHtml = `${Number(t.cache_hit_pct || 0).toFixed(1)}%${t.is_cache_drop ? '<span class="drop-tag">掉缓存</span>' : ""}`;
+    const costHtml = isWb
+      ? `${fmtWbCredits(t.credits || 0)} 积分${Number(t.equiv_usd || 0) > 0 ? ` (≈${getActiveModelCostStr(t.equiv_usd)})` : ""}`
+      : `≈ ${getActiveModelCostStr(t.equiv_usd)}`;
+    return `<tr>
+      <td title="${esc(taskLabel)}">${esc(fmtWbClock(t.ts))}${esc(stepTag)} · ${esc(taskLabel)}</td>
+      <td></td>
+      <td>${fmtTok(turnIn)}</td>
+      <td>${fmtTok(turnCr)}</td>
+      <td>${fmtTok(turnOut)}</td>
+      <td>${hitHtml}</td>
+      <td>${fmtTok(turnTot)}</td>
+      <td>${costHtml}</td>
+    </tr>`;
+  }).join("");
+
+  const footerMoreHtml = turns.length > 10 && !isShowAll
+    ? `<div class="turn-more-row">
+        <span style="font-size:9.6px;color:var(--text-muted);">仅展示最近 ${shown.length} 轮，缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</span>
+        <button type="button" class="tool-btn" data-expand-all-turns="${esc(expKey)}">展开全部（共 ${turns.length} 轮）</button>
+      </div>`
+    : `<div class="turn-note">共 ${turns.length} 轮 · 缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</div>`;
+
+  return `
+    ${summaryBar}
+    <table class="turn-table">
+      ${MODEL_LOG_COLGROUP_HTML}
+      <thead>
+        <tr>
+          <th title="请求时间与所属任务会话（多步自动合并会标注步数）">时间 · 任务</th>
+          <th></th>
+          <th title="未命中 KV 缓存、需重新处理的输入 Token">未命中</th>
+          <th title="命中 KV 缓存直接复用的输入 Token">缓存命中</th>
+          <th title="模型生成的 Token">输出</th>
+          <th title="缓存命中占总输入的比例；出现异常骤降时会高亮掉缓存">命中率</th>
+          <th title="本轮总 Token（未命中 + 缓存命中 + 输出）">总 Token</th>
+          <th title="本轮估算成本或积分消耗">本轮消耗</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+    ${footerMoreHtml}
+  `;
+}
+
+function renderModelsTab(d) {
+  stopFlowFiberAnim();
+  saveMountedScrollPositions();
+  const rawModels = Array.isArray(d?.models) ? d.models : [];
+  const vendorOrder = ["Gemini", "Claude", "GPT", "DeepSeek", "其他"];
+  const vendorCounts = new Map();
+  rawModels.forEach((m) => {
+    const v = classifyModelVendor(m.model_id, m.display_name);
+    vendorCounts.set(v, (vendorCounts.get(v) || 0) + 1);
+  });
+  const presentVendors = vendorOrder.filter((v) => (vendorCounts.get(v) || 0) > 0);
+  if (modelVendorFilter !== "all" && !presentVendors.includes(modelVendorFilter)) {
+    modelVendorFilter = "all";
+  }
+
+  const q = modelFilterText.trim().toLowerCase();
+  const models = rawModels.filter((m) => {
+    if (modelVendorFilter !== "all" && classifyModelVendor(m.model_id, m.display_name) !== modelVendorFilter) return false;
+    if (hideLowModels && Number(m.turns || 0) < 5) return false;
+    if (q && !(m.display_name || "").toLowerCase().includes(q) && !(m.model_id || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const vendorTabsHtml = [
+    `<button type="button" class="seg-btn ${modelVendorFilter === "all" ? "active" : ""}" data-vendor="all">全部${rawModels.length > 0 ? ` (${rawModels.length})` : ""}</button>`,
+    ...presentVendors.map((v) => `<button type="button" class="seg-btn ${modelVendorFilter === v ? "active" : ""}" data-vendor="${esc(v)}">${esc(v)} (${vendorCounts.get(v)})</button>`),
+  ].join("");
+
+  const viewMode = activePool === "wb" ? "wb" : (activePool === "all" ? "all" : "ag");
+  const showSrcBadge = viewMode === "all" && rawModels.some((m) => m.pool === "wb");
+
+  const rowsHtml = models.length === 0
+    ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">暂无匹配的模型记录</td></tr>`
+    : models.map((m) => {
+        const isWb = m.source === "wb" || m.pool === "wb";
+        const dotCol = isWb ? "var(--c-wb)" : (m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)");
+        const hitPctStr = `${Number(m.cache_hit_pct || 0).toFixed(1)}%`;
+        const inTok = Number(m.input_tokens || 0);
+        const crTok = Number(m.cache_read_tokens || 0);
+        const outTok = Number(m.output_tokens || 0);
+        const totTok = Number(m.total_tokens || (inTok + crTok + outTok));
+        const usdVal = Number(m.equiv_usd || 0);
+        const avgCr = Number(m.turns || 0) > 0 ? Number(m.credits || 0) / Number(m.turns) : 0;
+        const costHtml = isWb
+          ? (usdVal > 0
+              ? `<span title="均次 ${fmtWbCredits(avgCr)} 积分">$${usdVal.toFixed(2)} · ${fmtWbCredits(m.credits || 0)} 积分</span>`
+              : `<span title="均次 ${fmtWbCredits(avgCr)} 积分">${fmtWbCredits(m.credits || 0)} 积分</span>`)
+          : `$${usdVal.toFixed(2)}`;
+
+        const expKey = `${m.pool}:${m.model_id}`;
+        const isOpen = expandedModels.has(expKey);
+        const badgeHtml = showSrcBadge
+          ? `<span class="src-badge ${isWb ? "wb" : "ag"}" style="margin-right:4px;">${isWb ? "WB" : "AGY"}</span>`
+          : "";
+        const mainRow = `
+          <tr class="${isOpen ? "model-row-open" : ""}">
+            <td title="${esc(m.model_id)}"><button type="button" class="model-toggle" data-model-toggle="${esc(expKey)}">${isOpen ? "▾" : "▸"}</button><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${badgeHtml}${esc(m.display_name || m.model_id)}</td>
+            <td>${m.turns}</td>
+            <td>${fmtTok(inTok)}</td>
+            <td>${fmtTok(crTok)}</td>
+            <td>${fmtTok(outTok)}</td>
+            <td>${hitPctStr}</td>
+            <td>${fmtTok(totTok)}</td>
+            <td>${costHtml}</td>
+          </tr>`;
+        if (!isOpen) return mainRow;
+        return mainRow + `<tr class="turn-expand-row"><td colspan="8">${renderTurnExpandHtml(m, d, expKey)}</td></tr>`;
+      }).join("");
+
+  document.getElementById("bottomBody").innerHTML = `
+    <div style="flex:1 1 auto;min-height:0;display:flex;flex-direction:column;">
+      <div class="models-toolbar">
+        <div class="models-toolbar-left">
+          <div class="seg-group" id="modelVendorTabs">${vendorTabsHtml}</div>
+        </div>
+        <div class="models-toolbar-right">
+          <input type="text" class="search-input" id="modelSearchInp" placeholder="筛选模型..." value="${modelFilterText.replace(/"/g, "&quot;")}" />
+          <label class="chk-label">
+            <input type="checkbox" id="chkHideLow" ${hideLowModels ? "checked" : ""} />
+            <span>隐藏低用量 (&lt;5轮)</span>
+          </label>
+        </div>
+      </div>
+      <div class="table-box scroll-y">
+        <table class="data-table">
+          ${MODEL_LOG_COLGROUP_HTML}
+          <thead>
+            <tr>
+              <th title="模型显示名称（点击左侧箭头展开近 10 轮逐轮明细）">模型</th>
+              <th title="该时间范围内的对话请求轮次">轮次</th>
+              <th title="未命中 KV 缓存、需重新处理的输入 Token">未命中</th>
+              <th title="命中 KV 缓存直接复用的输入 Token">缓存命中</th>
+              <th title="模型生成的 Token">输出</th>
+              <th title="缓存命中 / (未命中 + 缓存命中)">命中率</th>
+              <th title="总 Token（未命中 + 缓存命中 + 输出）">总 Token</th>
+              <th title="按公开 API 单价折算的估算等值美元（WorkBuddy 同步附带消耗积分）">估算费用</th>
+            </tr>
+          </thead>
+          <tbody id="modelTableBody">${rowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("modelTableBody")?.addEventListener("click", (e) => {
+    const moreBtn = e.target.closest("[data-expand-all-turns]");
+    if (moreBtn) {
+      expandedModelShowAll.add(moreBtn.dataset.expandAllTurns);
+      renderModelsTab(d);
+      return;
+    }
+    const btn = e.target.closest("[data-model-toggle]");
+    if (!btn) return;
+    const key = btn.dataset.modelToggle;
+    if (expandedModels.has(key)) expandedModels.delete(key);
+    else expandedModels.add(key);
+    renderModelsTab(d);
+  });
+  document.getElementById("modelVendorTabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-vendor]");
+    if (!btn) return;
+    modelVendorFilter = btn.dataset.vendor || "all";
+    renderModelsTab(d);
+  });
+  document.getElementById("modelSearchInp")?.addEventListener("input", (e) => {
+    modelFilterText = e.target.value || "";
+    const pos = e.target.selectionStart;
+    renderModelsTab(d);
+    const nextInp = document.getElementById("modelSearchInp");
+    if (nextInp) {
+      nextInp.focus();
+      if (pos !== null) nextInp.setSelectionRange(pos, pos);
+    }
+  });
+  document.getElementById("chkHideLow")?.addEventListener("change", (e) => {
+    hideLowModels = Boolean(e.target.checked);
+    renderModelsTab(d);
+  });
+  restoreTabScroll("models");
+}
