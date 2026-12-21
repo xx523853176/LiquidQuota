@@ -246,7 +246,7 @@ function renderEstimateTab(d) {
         <div class="cap-mini-dual">
           ${wbBillingSlotHtml()}
           <div class="cap-slot" title="基准采用当前池内 1.0x 综合基准、按标准高缓存配比（95% 命中 / 1% 输出）折算">
-            <div class="cap-slot-top"><span class="cap-slot-lbl">预计 1 积分可用量（x1.0）</span><span class="cap-slot-val">${wbPerCreditValHtml.val}</span></div>
+            <div class="cap-slot-top"><span class="cap-slot-lbl">1 积分可用 (x1.0)</span><span class="cap-slot-val">${wbPerCreditValHtml.val}</span></div>
             <div class="cap-slot-sub">${wbPerCreditValHtml.sub}</div>
           </div>
         </div>
@@ -282,7 +282,7 @@ function renderEstimateTab(d) {
               const dotCol = m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)";
               const isCollinear = m.fit_mode === "composite_only";
               const isPriorRatio = m.fit_mode === "prior_ratio";
-              const fitObsCnt = Number(m.fit_samples > 0 ? m.fit_samples : (m.raw_sample_count || 0));
+              const fitObsCnt = Number(m.fit_samples > 0 ? m.fit_samples : (m.weight_sample_count || 0));
               const rateEmptyTip = isCollinear
                 ? `已采集 ${fitObsCnt} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
                 : (isPriorRatio
