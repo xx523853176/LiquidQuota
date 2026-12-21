@@ -463,7 +463,6 @@ function renderHistoryTab(d) {
           }
         }
         subParts.push(`当日 ${Number(entry.sample_count || 0)} 次样本`);
-        subParts.push("按当前 1.0x 基准与标准高缓存配比折算");
         return `<div class="tt-wb-item"><div class="tt-wb-top"><span class="tt-wb-name"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${sd.color};flex-shrink:0;"></span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;">${esc(sd.label)}</span></span><span class="tt-wb-val">${pv.toFixed(2)}x</span></div><div class="tt-wb-sub">${esc(subParts.join(" · "))}</div></div>`;
       },
     });

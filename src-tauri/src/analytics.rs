@@ -584,6 +584,7 @@ pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
 
 /// Huber IRLS 直接拟合三项单价（每 1M token 的消耗：未命中 / 缓存命中 / 输出）与稳健拟合度。
 /// 兼容旧调用（使用默认官方定价比例 `(1.0, 0.1, 4.0)` 作为共线兜底先验）。
+#[cfg(test)]
 pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
     fit_three_rates_with_prior(obs, None)
 }
