@@ -2453,6 +2453,48 @@ function fmtWorkSecsCompact(secs) {
   return `${Math.floor(s / 60)}m+`;
 }
 
+function syncDockHeight() {
+  if (previewMode || !window.__TAURI__ || (currentViewMode !== "dock-right" && currentViewMode !== "dock-left")) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (currentViewMode !== "dock-right" && currentViewMode !== "dock-left") return;
+    const dockView = document.getElementById("dockView");
+    const star = document.getElementById("dockStar");
+    const sep = dockView?.querySelector(".dock-sep");
+    const list = document.getElementById("dockList");
+    const exp = document.getElementById("btnDockExpand");
+    if (!dockView || !star || !sep || !list || !exp) return;
+    const vStyle = getComputedStyle(dockView);
+    const sepStyle = getComputedStyle(sep);
+    const expStyle = getComputedStyle(exp);
+    const listStyle = getComputedStyle(list);
+    const padV = (parseFloat(vStyle.paddingTop) || 0) + (parseFloat(vStyle.paddingBottom) || 0);
+    const starH = Math.ceil(star.getBoundingClientRect().height);
+    const sepH = Math.ceil(sep.getBoundingClientRect().height)
+      + (parseFloat(sepStyle.marginTop) || 0)
+      + (parseFloat(sepStyle.marginBottom) || 0);
+    const expH = Math.ceil(exp.getBoundingClientRect().height)
+      + (parseFloat(expStyle.marginTop) || 0)
+      + (parseFloat(expStyle.marginBottom) || 0);
+    const gap = parseFloat(listStyle.rowGap || listStyle.gap) || 8;
+    const items = Array.from(list.children);
+    let itemsH = 0;
+    for (let i = 0; i < items.length; i++) {
+      itemsH += Math.ceil(items[i].getBoundingClientRect().height);
+      if (i > 0) itemsH += gap;
+    }
+    if (starH <= 0 || expH <= 0) return;
+    const totalH = Math.ceil(padV + starH + sepH + itemsH + expH + 10);
+    invoke("set_dock_height", { height: totalH })
+      .then(() => {
+        requestAnimationFrame(() => {
+          glass?.ensureCanvasSize();
+          glass?.render();
+        });
+      })
+      .catch(() => {});
+  }));
+}
+
 function syncNotchWidth() {
   if (previewMode || !window.__TAURI__ || currentViewMode !== "notch") return;
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -2757,6 +2799,8 @@ function renderDockAndNotch() {
   applyWorkStateToDockAndNotch();
   if (currentViewMode === "notch") {
     syncNotchWidth();
+  } else if (currentViewMode === "dock-right" || currentViewMode === "dock-left") {
+    syncDockHeight();
   }
 }
 
@@ -3197,6 +3241,8 @@ bindThemeSync({
         shellEl.classList.remove("morphing");
         if (currentViewMode === "notch") {
           syncNotchWidth();
+        } else if (currentViewMode === "dock-right" || currentViewMode === "dock-left") {
+          syncDockHeight();
         }
       }, 140);
     } else {
@@ -3330,6 +3376,8 @@ function syncBackdropMaterial() {
   glass?.setNativeBackdrop(useNative, currentMaterial);
   if (currentViewMode === "notch") {
     requestAnimationFrame(() => syncNotchWidth());
+  } else if (currentViewMode === "dock-right" || currentViewMode === "dock-left") {
+    requestAnimationFrame(() => syncDockHeight());
   }
 }
 
@@ -3352,6 +3400,8 @@ function applyViewMode(mode) {
     }, 90);
   } else if (currentViewMode === "notch") {
     syncNotchWidth();
+  } else if (currentViewMode === "dock-right" || currentViewMode === "dock-left") {
+    syncDockHeight();
   }
 }
 listenWin("window-resizing", () => {
@@ -3376,6 +3426,8 @@ listenWin("view-mode", (e) => {
       syncFullHeight();
     } else if (currentViewMode === "notch") {
       syncNotchWidth();
+    } else if (currentViewMode === "dock-right" || currentViewMode === "dock-left") {
+      syncDockHeight();
     }
   });
   setTimeout(() => {
@@ -3383,6 +3435,8 @@ listenWin("view-mode", (e) => {
       syncFullHeight();
     } else if (currentViewMode === "notch") {
       syncNotchWidth();
+    } else if (currentViewMode === "dock-right" || currentViewMode === "dock-left") {
+      syncDockHeight();
     }
   }, 150);
   if (currentMaterial === "liquid_glass") {

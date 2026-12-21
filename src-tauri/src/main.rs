@@ -52,6 +52,7 @@ pub(crate) fn enabled_source_count(cfg: &AppConfig) -> usize {
         cfg.show_ag_gemini,
         cfg.show_ag_cg,
         cfg.show_studio,
+        cfg.show_workbuddy,
     ]
     .into_iter()
     .filter(|&enabled| enabled)
@@ -60,11 +61,11 @@ pub(crate) fn enabled_source_count(cfg: &AppConfig) -> usize {
 
 pub(crate) fn compute_dock_height(count: usize, is_native: bool) -> f64 {
     let base = if is_native { 94.0 } else { 120.0 };
-    base + (count.clamp(1, 4) as f64) * 66.0
+    base + (count.max(1) as f64) * 66.0
 }
 
 pub(crate) fn compute_notch_width(count: usize) -> f64 {
-    96.0 + (count.clamp(1, 4) as f64) * 82.0
+    96.0 + (count.max(1) as f64) * 82.0
 }
 
 #[derive(Default)]
@@ -98,6 +99,7 @@ struct ToastLayoutResponse {
 pub(crate) struct AppState {
     pub(crate) mode: Mutex<String>,
     pub(crate) full_height: Mutex<f64>,
+    pub(crate) dock_height: Mutex<Option<f64>>,
     pub(crate) notch_width: Mutex<Option<f64>>,
     pub(crate) anim_gen: AtomicU64,
     pub(crate) move_seq: AtomicU64,
@@ -420,6 +422,12 @@ fn switch_mode(window: &WebviewWindow, state: &Arc<AppState>, new_mode: &str, sn
     let _ = &scheme;
 
     let full_h = state.full_height.lock().map(|h| *h).unwrap_or(FULL_H);
+    let dock_h = state
+        .dock_height
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or_else(|| compute_dock_height(enabled_count, mat != "liquid_glass"));
     let notch_w = state
         .notch_width
         .lock()
@@ -427,7 +435,7 @@ fn switch_mode(window: &WebviewWindow, state: &Arc<AppState>, new_mode: &str, sn
         .and_then(|g| *g)
         .unwrap_or_else(|| compute_notch_width(enabled_count));
     let (tw, th) = match new_mode {
-        "dock-right" | "dock-left" => (DOCK_W, compute_dock_height(enabled_count, mat != "liquid_glass")),
+        "dock-right" | "dock-left" => (DOCK_W, dock_h),
         "notch" => (notch_w, NOTCH_H),
         _ => (FULL_W, full_h),
     };
@@ -628,7 +636,15 @@ fn set_notch_width(
     if !width.is_finite() {
         return;
     }
-    let new_w = width.clamp(240.0, 820.0);
+    let Ok(Some(mon)) = window.current_monitor() else {
+        return;
+    };
+    let scale = mon.scale_factor();
+    let mx = mon.position().x as f64 / scale;
+    let my = mon.position().y as f64 / scale;
+    let mw = mon.size().width as f64 / scale;
+    let max_w = (mw - 80.0).max(480.0);
+    let new_w = width.clamp(240.0, max_w);
     if let Ok(mut nw) = state.notch_width.lock() {
         *nw = Some(new_w);
     }
@@ -640,10 +656,6 @@ fn set_notch_width(
     if !is_notch {
         return;
     }
-    let Ok(Some(mon)) = window.current_monitor() else {
-        return;
-    };
-    let scale = mon.scale_factor();
     let cur_w = window
         .outer_size()
         .map(|s| s.width as f64 / scale)
@@ -651,9 +663,6 @@ fn set_notch_width(
     if (new_w - cur_w).abs() <= 1.5 {
         return;
     }
-    let mx = mon.position().x as f64 / scale;
-    let my = mon.position().y as f64 / scale;
-    let mw = mon.size().width as f64 / scale;
     let mat = state
         .config
         .lock()
@@ -668,6 +677,69 @@ fn set_notch_width(
         .store(now_ms().saturating_add(450), Ordering::SeqCst);
 
     window_ops::set_window_rect_logical(&window, tx, ty, new_w, NOTCH_H, scale);
+    let _ = window.emit_to(window.label(), "backdrop-dirty", ());
+}
+
+#[tauri::command]
+fn set_dock_height(
+    window: WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    height: f64,
+) {
+    if !height.is_finite() {
+        return;
+    }
+    let Ok(Some(mon)) = window.current_monitor() else {
+        return;
+    };
+    let scale = mon.scale_factor();
+    let mx = mon.position().x as f64 / scale;
+    let my = mon.position().y as f64 / scale;
+    let mw = mon.size().width as f64 / scale;
+    let mh = mon.size().height as f64 / scale;
+    let max_h = (mh - 96.0).max(240.0);
+    let new_h = height.clamp(160.0, max_h);
+    if let Ok(mut dh) = state.dock_height.lock() {
+        *dh = Some(new_h);
+    }
+    let cur_mode = state
+        .mode
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "full".to_string());
+    if !matches!(cur_mode.as_str(), "dock-right" | "dock-left") {
+        return;
+    }
+    let cur_h = window
+        .outer_size()
+        .map(|s| s.height as f64 / scale)
+        .unwrap_or(0.0);
+    if (new_h - cur_h).abs() <= 1.5 {
+        return;
+    }
+    let sy = window
+        .outer_position()
+        .map(|p| p.y as f64 / scale)
+        .unwrap_or(my + 80.0);
+    let mat = state
+        .config
+        .lock()
+        .map(|c| c.window_material.clone())
+        .unwrap_or_else(|_| "liquid_glass".to_string());
+    let edge_gap = edge_gap_for_material(&mat);
+    let tx = if cur_mode == "dock-right" {
+        mx + mw - DOCK_W - edge_gap
+    } else {
+        mx + edge_gap
+    };
+    let ty = sy.clamp(my + 36.0, (my + mh - new_h - 56.0).max(my + 36.0));
+
+    state.anim_gen.fetch_add(1, Ordering::SeqCst);
+    state
+        .suppress_until_ms
+        .store(now_ms().saturating_add(450), Ordering::SeqCst);
+
+    window_ops::set_window_rect_logical(&window, tx, ty, DOCK_W, new_h, scale);
     let _ = window.emit_to(window.label(), "backdrop-dirty", ());
 }
 
@@ -2476,7 +2548,12 @@ async fn toggle_debug_preview_all(
         .lock()
         .map(|h| (*h).clamp(240.0, 520.0))
         .unwrap_or(340.0);
-    let dock_h = compute_dock_height(enabled_count, mat != "liquid_glass");
+    let dock_h = state
+        .dock_height
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or_else(|| compute_dock_height(enabled_count, mat != "liquid_glass"));
     let notch_w = state
         .notch_width
         .lock()
@@ -2916,6 +2993,9 @@ fn save_config(
         .map(|m| m.clone())
         .unwrap_or_else(|_| "full".to_string());
     if new_count != old_count {
+        if let Ok(mut dh) = state.dock_height.lock() {
+            *dh = None;
+        }
         if let Ok(mut nw) = state.notch_width.lock() {
             *nw = None;
         }
@@ -2939,6 +3019,9 @@ fn save_config(
             && ((old_cfg.window_material == "liquid_glass")
                 != (new_config.window_material == "liquid_glass"));
         if switched_glass_native {
+            if let Ok(mut dh) = state.dock_height.lock() {
+                *dh = None;
+            }
             if let Ok(mut nw) = state.notch_width.lock() {
                 *nw = None;
             }
@@ -3217,6 +3300,7 @@ fn main() {
     let state = Arc::new(AppState {
         mode: Mutex::new(init_mode.clone()),
         full_height: Mutex::new(init_full_h),
+        dock_height: Mutex::new(None),
         notch_width: Mutex::new(None),
         anim_gen: AtomicU64::new(0),
         move_seq: AtomicU64::new(0),
@@ -3557,6 +3641,7 @@ fn main() {
             capture::capture_monitor_snapshot,
             capture::take_screenshot,
             set_view_mode,
+            set_dock_height,
             set_notch_width,
             set_full_height,
             window_ops::open_settings_window,
