@@ -142,7 +142,7 @@ jobs:
           gh release view "$tag" 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             gh release upload "$tag" "$zip" --clobber
-            gh release edit "$tag" --title "LiquidQuota $tag · 多源 AI 用量监控（Windows 绿色便携版）" --notes-file "release_notes.md"
+            gh release edit "$tag" --title "LiquidQuota $tag · 多源 AI 用量监控" --notes-file "release_notes.md"
           } else {
-            gh release create "$tag" "$zip" --title "LiquidQuota $tag · 多源 AI 用量监控（Windows 绿色便携版）" --notes-file "release_notes.md"
+            gh release create "$tag" "$zip" --title "LiquidQuota $tag · 多源 AI 用量监控" --notes-file "release_notes.md"
           }
