@@ -628,7 +628,16 @@ impl super::LocalTelemetry {
                             let sw = solve_three_weights(&c.raw_obs);
                             let prior = lookup_model_rates(&self.pricing, &model_id);
                             let tf = fit_three_rates_with_prior(&c.raw_obs, prior);
-                            (tpp, c.samples, c.raw_obs.len() as u32, sw, tf)
+                            let valid_raw_cnt = c
+                                .raw_obs
+                                .iter()
+                                .filter(|o| {
+                                    o.d_pct.is_finite()
+                                        && o.d_pct > 0.0
+                                        && (o.d_in > 0.0 || o.d_cr > 0.0 || o.d_out > 0.0)
+                                })
+                                .count() as u32;
+                            (tpp, c.samples, valid_raw_cnt, sw, tf)
                         }
                         None => (None, 0, 0, None, None),
                     };

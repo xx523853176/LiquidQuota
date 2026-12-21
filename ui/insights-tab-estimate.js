@@ -36,6 +36,12 @@ function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "", d
     ? displayRSquared
     : rSquared;
   if (shownRaw === null || shownRaw === undefined || !Number.isFinite(Number(shownRaw)) || samples <= 0) {
+    if (samples >= 6) {
+      const failTip = fitMode === "composite_only"
+        ? `已采集 ${samples} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
+        : `已采集 ${samples} 次有效样本，因样本退化暂无法完成拟合`;
+      return `<span class="fit-badge none" title="${esc(failTip)}">暂无法拟合</span>`;
+    }
     const emptyTip = fitMode === "composite_only"
       ? `已采集 ${samples} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
       : `当前已采集 ${samples}/6 次有效样本（满 6 次后自动反推三项单价与拟合度）`;
@@ -276,7 +282,7 @@ function renderEstimateTab(d) {
               const dotCol = m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)";
               const isCollinear = m.fit_mode === "composite_only";
               const isPriorRatio = m.fit_mode === "prior_ratio";
-              const fitObsCnt = Number(m.fit_samples || m.raw_sample_count || m.sample_count || 0);
+              const fitObsCnt = Number(m.fit_samples > 0 ? m.fit_samples : (m.raw_sample_count || 0));
               const rateEmptyTip = isCollinear
                 ? `已采集 ${fitObsCnt} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
                 : (isPriorRatio
@@ -310,7 +316,7 @@ function renderEstimateTab(d) {
                   <td>${multHtml}</td>
                   <td>${fmtEstCapCell(m.cap_5h_tokens, m.cap_5h_usd)}</td>
                   <td${cap7dTipAttr}>${fmtEstCapCell(m.cap_7d_tokens, m.cap_7d_usd)}</td>
-                  <td>${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
+                  <td class="fit-td">${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
                 </tr>
               `;
             }).join("");
@@ -326,7 +332,7 @@ function renderEstimateTab(d) {
             <div class="table-box">
               <table class="data-table">
                 <colgroup>
-                  <col style="width:19%;">
+                  <col style="width:17%;">
                   <col style="width:9.5%;">
                   <col style="width:9.5%;">
                   <col style="width:9.5%;">
@@ -334,7 +340,7 @@ function renderEstimateTab(d) {
                   <col style="width:10.5%;">
                   <col style="width:12%;">
                   <col style="width:12%;">
-                  <col style="width:8%;">
+                  <col style="width:10%;">
                 </colgroup>
                 <thead>
                   <tr>
@@ -430,7 +436,7 @@ function renderEstimateTab(d) {
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.out_per_m, "", rateEmptyTip)}</td>
                   <td><b>${fmtRatePerM(m.composite_per_m)}</b></td>
                   <td>${multHtml}</td>
-                  <td>${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
+                  <td class="fit-td">${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
                 </tr>
               `;
             }).join("");
