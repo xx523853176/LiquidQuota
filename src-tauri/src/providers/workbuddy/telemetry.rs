@@ -1479,6 +1479,7 @@ impl WorkbuddyTelemetry {
                     d_cr: cache_hit_tokens as f64,
                     d_out: completion_tokens as f64,
                     d_pct: ce.credits,
+                    ts,
                 };
                 model_obs_acc
                     .entry(model.clone())

@@ -2949,11 +2949,22 @@ fn save_config(
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-    // 保留实时窗口位置、当前形态与主卡片趋势时间窗，防止设置窗口覆盖
+    // 保留实时窗口位置、高度、当前形态与主卡片趋势时间窗，防止设置窗口覆盖
     new_config.x = old_cfg.x;
     new_config.y = old_cfg.y;
     new_config.last_mode = old_cfg.last_mode.clone();
     new_config.sparkline_window = old_cfg.sparkline_window.clone();
+    let live_full_h = state
+        .full_height
+        .lock()
+        .ok()
+        .map(|h| h.clamp(220.0, 580.0))
+        .filter(|h| h.is_finite());
+    new_config.full_height = old_cfg
+        .full_height
+        .filter(|h| h.is_finite())
+        .map(|h| h.clamp(220.0, 580.0))
+        .or(live_full_h);
 
     if new_config.auto_start != old_cfg.auto_start
         || new_config.auto_start != config::is_windows_autostart_enabled()

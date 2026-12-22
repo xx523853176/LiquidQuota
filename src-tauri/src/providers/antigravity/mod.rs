@@ -15,7 +15,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
 const FOURTEEN_DAYS_SECS: f64 = 14.0 * 86_400.0;
-const SEVEN_DAYS_SECS: f64 = 7.0 * 86_400.0;
 const FIVE_HOURS_SECS: f64 = 5.0 * 3_600.0;
 const CACHE_DROP_INPUT_THRESHOLD: u64 = 20_000;
 const ACTIVE_GAP_SECS: f64 = 600.0;
@@ -24,7 +23,7 @@ const MIN_CALIB_SAMPLES: u32 = 5;
 const MIN_CALIB_SUM_PCT: f64 = 3.0;
 const FAST_CALIB_SAMPLES: u32 = 3;
 const FAST_CALIB_SUM_PCT: f64 = 5.0;
-const MAX_RAW_OBS_PER_MODEL: usize = 60;
+const MAX_RAW_OBS_PER_MODEL: usize = 500;
 const MAX_RECENT_POOL_SAMPLES: usize = 500;
 const RECENT_CACHE_DROP_SECS: f64 = 300.0;
 const ZOMBIE_IDLE_SECS: f64 = 900.0;
@@ -400,6 +399,8 @@ pub struct PoolCapacitySummary {
     pub baseline_model: Option<String>,
     pub total_samples: u32,
     pub total_sum_pct: f64,
+    #[serde(default)]
+    pub window_samples: u32,
     pub window_ratio_sample_count: u32,
     pub daily_series: Vec<DailyCapPoint>,
     /// 当前套餐标识（如 PRO / ULTRA）与纪元信息

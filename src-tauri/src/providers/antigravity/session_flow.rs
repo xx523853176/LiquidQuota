@@ -246,7 +246,6 @@ impl super::LocalTelemetry {
         }
 
         let flows = self.build_session_flows("all", Some(now - FIVE_HOURS_SECS));
-        let mut seen_sids: HashSet<String> = HashSet::new();
         let mut candidates: Vec<SummaryCandidate> = Vec::with_capacity(flows.len() + 4);
         let mut pool_cands: HashMap<String, Vec<SummaryCandidate>> = HashMap::from([
             ("ag_gem".to_string(), Vec::new()),
@@ -254,11 +253,6 @@ impl super::LocalTelemetry {
         ]);
 
         for f in flows {
-            seen_sids.insert(f.session_id.clone());
-            for inst in &f.instances {
-                seen_sids.insert(inst.session_id.clone());
-            }
-
             for pool in ["ag_gem", "ag_cg"] {
                 let mut best_inst: Option<&SessionInstanceNode> = None;
                 for inst in &f.instances {
@@ -333,58 +327,6 @@ impl super::LocalTelemetry {
                 error_streak: f.error_streak,
                 model_id: f.primary_model,
             });
-        }
-
-        // 补充尚未产生首条 token 事件但已写入 USER_INPUT 的实时会话
-        for (sid, rt) in &self.session_runtime {
-            let root = self.resolve_root_session(sid);
-            if seen_sids.contains(sid) || seen_sids.contains(root) {
-                continue;
-            }
-            if let Some(db) = self.summary_cache.rows.get(sid) {
-                if db.nesting_depth > 0 || db.parent_id.is_some() {
-                    continue;
-                }
-            }
-            let db_row = self.summary_cache.rows.get(sid);
-            let not_fully_idle = db_row.map(|r| r.not_fully_idle).unwrap_or(false);
-            let is_blocked_for_user = db_row.map(|r| r.is_blocked_for_user).unwrap_or(false);
-            let (st, act, secs) =
-                derive_instance_work_state(Some(rt), not_fully_idle, is_blocked_for_user, 0.0, now);
-            if st == "idle" {
-                continue;
-            }
-            seen_sids.insert(sid.clone());
-            let short_raw: String = sid.chars().take(4).collect();
-            let title = self
-                .summary_cache
-                .rows
-                .get(sid)
-                .and_then(|r| r.title.clone())
-                .filter(|s| !s.is_empty())
-                .or_else(|| self.session_titles.get(sid).cloned())
-                .unwrap_or_else(|| format!("任务 #{short_raw}"));
-            let mid = self
-                .session_last_model
-                .get(sid)
-                .cloned()
-                .unwrap_or_default();
-            let pool = if mid.is_empty() {
-                "ag_gem".to_string()
-            } else {
-                classify_model_pool(&mid).to_string()
-            };
-            let cand = SummaryCandidate {
-                title,
-                work_state: st,
-                action_label: act,
-                state_secs: secs,
-                burn_rate_tpm: 0.0,
-                error_streak: rt.error_streak,
-                model_id: mid,
-            };
-            pool_cands.entry(pool).or_default().push(cand.clone());
-            candidates.push(cand);
         }
 
         let mut by_source: HashMap<String, PoolLiveState> = HashMap::with_capacity(2);
@@ -585,8 +527,13 @@ impl super::LocalTelemetry {
             by_root.entry(root).or_default().push(ev);
         }
 
+        let mut seen_sids: HashSet<String> = HashSet::new();
         let mut rows = Vec::new();
         for (root_id, mut evs) in by_root {
+            seen_sids.insert(root_id.clone());
+            for ev in &evs {
+                seen_sids.insert(ev.session_id.clone());
+            }
             if let Some(db_row) = self.summary_cache.rows.get(&root_id) {
                 if db_row.nesting_depth > 0 || db_row.parent_id.is_some() {
                     continue;
@@ -1180,6 +1127,137 @@ impl super::LocalTelemetry {
                 context_pct: ctx_pct,
                 breakdown,
                 instances,
+            });
+        }
+
+        // 补充尚未产生首条 token 事件但已写入 USER_INPUT 且非 idle 的实时会话
+        for (sid, rt) in &self.session_runtime {
+            let root = self.resolve_root_session(sid);
+            if seen_sids.contains(sid) || seen_sids.contains(root) {
+                continue;
+            }
+            let db_row = self.summary_cache.rows.get(sid);
+            if let Some(db) = db_row {
+                if db.nesting_depth > 0 || db.parent_id.is_some() {
+                    continue;
+                }
+            }
+            let activity_ts = rt.last_ts.max(rt.last_file_mtime);
+            if let Some(c) = cutoff_ts {
+                if activity_ts > 0.0 && activity_ts < c {
+                    continue;
+                }
+            }
+            let not_fully_idle = db_row.map(|r| r.not_fully_idle).unwrap_or(false);
+            let is_blocked_for_user = db_row.map(|r| r.is_blocked_for_user).unwrap_or(false);
+            let (st, act, secs) =
+                derive_instance_work_state(Some(rt), not_fully_idle, is_blocked_for_user, 0.0, now);
+            if st == "idle" {
+                continue;
+            }
+            let mid = self
+                .session_last_model
+                .get(sid)
+                .cloned()
+                .unwrap_or_default();
+            let pool = if mid.is_empty() {
+                "ag_gem".to_string()
+            } else {
+                classify_model_pool(&mid).to_string()
+            };
+            if norm_pool != "all" && pool != norm_pool {
+                continue;
+            }
+            seen_sids.insert(sid.clone());
+
+            let short_raw: String = sid.chars().take(4).collect();
+            let short_id = format!("#{short_raw}");
+            let title = db_row
+                .and_then(|r| r.title.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| self.session_titles.get(sid).cloned())
+                .unwrap_or_else(|| format!("任务 {short_id}"));
+            let workspace_name = db_row.and_then(|r| r.workspace_name.clone());
+            let is_active = matches!(
+                st.as_str(),
+                "running" | "waiting_input" | "waiting_approval" | "possibly_stalled" | "stalled"
+            );
+            let recent_cache_drop =
+                rt.last_cache_drop_ts > 0.0 && (now - rt.last_cache_drop_ts) <= RECENT_CACHE_DROP_SECS;
+            let ctx_limit = if mid.is_empty() {
+                infer_context_limit("system-aux", &self.pricing)
+            } else {
+                infer_context_limit(&mid, &self.pricing)
+            };
+            let primary_display = if mid.is_empty() {
+                String::new()
+            } else {
+                format_model_display_name(&mid)
+            };
+            let thinking_level = if mid.is_empty() {
+                String::new()
+            } else {
+                extract_thinking_level(&mid)
+            };
+            let last_ts = if activity_ts > 0.0 { activity_ts } else { now };
+
+            let inst = SessionInstanceNode {
+                kind: "main".to_string(),
+                label: "主对话".to_string(),
+                session_id: sid.clone(),
+                short_id: short_id.clone(),
+                pool: pool.clone(),
+                is_active,
+                work_state: st.clone(),
+                action_label: act.clone(),
+                state_secs: secs,
+                last_output_tps: rt.last_output_tps,
+                burn_rate_tpm: 0.0,
+                error_streak: rt.error_streak,
+                recent_cache_drop,
+                turns: 0,
+                total_tokens: 0,
+                cache_hit_pct: 0.0,
+                last_turn_hit_pct: None,
+                context_tokens: 0,
+                context_limit: ctx_limit,
+                context_pct: 0.0,
+                models: Vec::new(),
+            };
+
+            rows.push(SessionFlowRow {
+                session_id: sid.clone(),
+                short_id,
+                title,
+                workspace_name,
+                last_ts,
+                is_active,
+                pool: pool.clone(),
+                pools_used: vec![pool],
+                work_state: st,
+                action_label: act,
+                state_secs: secs,
+                last_output_tps: rt.last_output_tps,
+                burn_rate_tpm: 0.0,
+                error_streak: rt.error_streak,
+                recent_cache_drop,
+                primary_model: mid,
+                primary_display,
+                thinking_level,
+                subagent_count: 0,
+                turns: 0,
+                active_secs: 0,
+                input_tokens: 0,
+                cache_read_tokens: 0,
+                output_tokens: 0,
+                total_tokens: 0,
+                cache_hit_pct: 0.0,
+                last_turn_hit_pct: None,
+                context_tokens: 0,
+                context_limit: ctx_limit,
+                context_pct: 0.0,
+                breakdown: Vec::new(),
+                instances: vec![inst],
             });
         }
 

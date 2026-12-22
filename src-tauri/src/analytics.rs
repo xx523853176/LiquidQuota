@@ -21,6 +21,8 @@ pub struct RawCalibObs {
     pub d_cr: f64,
     pub d_out: f64,
     pub d_pct: f64,
+    #[serde(default)]
+    pub ts: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -357,8 +359,31 @@ fn is_rate_vec_sane(r: [f64; 3], p: [f64; 3]) -> bool {
     true
 }
 
+fn compute_time_weights(timestamps: &[f64]) -> Vec<f64> {
+    let has_pos_ts = timestamps.iter().any(|&ts| ts.is_finite() && ts > 0.0);
+    if !has_pos_ts {
+        return vec![1.0_f64; timestamps.len()];
+    }
+    let latest_ts = timestamps
+        .iter()
+        .copied()
+        .filter(|ts| ts.is_finite() && *ts > 0.0)
+        .fold(0.0_f64, f64::max);
+    timestamps
+        .iter()
+        .map(|&ts| {
+            if ts.is_finite() && ts > 0.0 {
+                (-(latest_ts - ts).max(0.0) / (5.0 * 86_400.0)).exp()
+            } else {
+                0.25
+            }
+        })
+        .collect()
+}
+
 fn refresh_huber_weights(
     samples: &[([f64; 3], f64)],
+    base_weights: &[f64],
     row_weights: &mut [f64],
     w: [f64; 3],
     y_scale: f64,
@@ -373,9 +398,14 @@ fn refresh_huber_weights(
     let mad = median_f64(&mut abs_dev).unwrap_or(0.0);
     let sigma = (1.4826 * mad).max(1e-6);
     let delta = (1.345 * sigma).max(0.02 * y_scale);
-    for (rw, &r) in row_weights.iter_mut().zip(residuals.iter()) {
+    for ((rw, &bw), &r) in row_weights
+        .iter_mut()
+        .zip(base_weights.iter())
+        .zip(residuals.iter())
+    {
         let ar = r.abs();
-        *rw = if ar <= delta { 1.0 } else { delta / ar };
+        let huber_w = if ar <= delta { 1.0 } else { delta / ar };
+        *rw = bw * huber_w;
     }
 }
 
@@ -441,7 +471,7 @@ fn fit_confidence(r_squared: f64, sample_count: u32) -> String {
 
 /// 当三元自由拟合高度共线（R² < 0.50）时，对总 token 做一维 Huber IRLS 过原点回归 y ≈ k * x。
 pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
-    let samples: Vec<(f64, f64)> = obs
+    let filtered: Vec<(f64, f64, f64)> = obs
         .iter()
         .filter(|o| {
             o.d_pct.is_finite()
@@ -455,13 +485,17 @@ pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
             (
                 ((o.d_in.max(0.0) + o.d_cr.max(0.0) + o.d_out.max(0.0)) / 1_000_000.0).max(0.0),
                 o.d_pct,
+                o.ts,
             )
         })
-        .filter(|(x, _)| *x > 0.0 && x.is_finite())
+        .filter(|(x, _, _)| *x > 0.0 && x.is_finite())
         .collect();
-    if samples.len() < MIN_THREE_RATE_FIT_SAMPLES {
+    if filtered.len() < MIN_THREE_RATE_FIT_SAMPLES {
         return None;
     }
+    let samples: Vec<(f64, f64)> = filtered.iter().map(|&(x, y, _)| (x, y)).collect();
+    let timestamps: Vec<f64> = filtered.iter().map(|&(_, _, ts)| ts).collect();
+    let base_weights = compute_time_weights(&timestamps);
 
     let mut y_vals: Vec<f64> = samples.iter().map(|(_, y)| *y).collect();
     let y_scale = median_f64(&mut y_vals).unwrap_or(1.0).max(1e-3);
@@ -483,7 +517,7 @@ pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
         if k.is_finite() { Some(k) } else { None }
     };
 
-    let mut row_weights = vec![1.0_f64; samples.len()];
+    let mut row_weights = base_weights.clone();
     let mut k = solve_1d(&row_weights)?;
 
     for _ in 0..3 {
@@ -495,9 +529,14 @@ pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
         let sigma = (1.4826 * mad).max(1e-6);
         let delta = (1.345 * sigma).max(0.02 * y_scale);
 
-        for (rw, &r) in row_weights.iter_mut().zip(residuals.iter()) {
+        for ((rw, &bw), &r) in row_weights
+            .iter_mut()
+            .zip(base_weights.iter())
+            .zip(residuals.iter())
+        {
             let ar = r.abs();
-            *rw = if ar <= delta { 1.0 } else { delta / ar };
+            let huber_w = if ar <= delta { 1.0 } else { delta / ar };
+            *rw = bw * huber_w;
         }
         match solve_1d(&row_weights) {
             Some(k_next) => k = k_next,
@@ -516,9 +555,14 @@ pub fn fit_composite_only(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
     let f_mad = median_f64(&mut f_abs_dev).unwrap_or(0.0);
     let f_sigma = (1.4826 * f_mad).max(1e-6);
     let f_delta = (1.345 * f_sigma).max(0.02 * y_scale);
-    for (rw, &r) in row_weights.iter_mut().zip(final_residuals.iter()) {
+    for ((rw, &bw), &r) in row_weights
+        .iter_mut()
+        .zip(base_weights.iter())
+        .zip(final_residuals.iter())
+    {
         let ar = r.abs();
-        *rw = if ar <= f_delta { 1.0 } else { f_delta / ar };
+        let huber_w = if ar <= f_delta { 1.0 } else { f_delta / ar };
+        *rw = bw * huber_w;
     }
 
     let w_sum: f64 = row_weights
@@ -597,13 +641,19 @@ pub fn fit_three_rates_with_prior(
     obs: &[RawCalibObs],
     prior_ratios: Option<(f64, f64, f64)>,
 ) -> Option<ThreeRateFit> {
-    let samples: Vec<([f64; 3], f64)> = obs
+    let valid_obs: Vec<&RawCalibObs> = obs
         .iter()
         .filter(|o| {
             o.d_pct.is_finite()
                 && o.d_pct > 0.0
                 && (o.d_in > 0.0 || o.d_cr > 0.0 || o.d_out > 0.0)
         })
+        .collect();
+    if valid_obs.len() < MIN_THREE_RATE_FIT_SAMPLES {
+        return None;
+    }
+    let samples: Vec<([f64; 3], f64)> = valid_obs
+        .iter()
         .map(|o| {
             (
                 [
@@ -615,19 +665,18 @@ pub fn fit_three_rates_with_prior(
             )
         })
         .collect();
-    if samples.len() < MIN_THREE_RATE_FIT_SAMPLES {
-        return None;
-    }
+    let timestamps: Vec<f64> = valid_obs.iter().map(|o| o.ts).collect();
+    let base_weights = compute_time_weights(&timestamps);
 
     let sample_count = samples.len() as u32;
     let mut y_vals: Vec<f64> = samples.iter().map(|(_, y)| *y).collect();
     let y_scale = median_f64(&mut y_vals).unwrap_or(1.0).max(1e-3);
 
-    // 1) 尝试自由三元 Huber IRLS
-    let mut free_weights = vec![1.0_f64; samples.len()];
+    // 1) 尝试自由三元 Huber IRLS（含 tau=5d 连续时间衰减先验权重）
+    let mut free_weights = base_weights.clone();
     if let Some(mut w) = solve_weighted_normal_eq_ridge(&samples, &free_weights) {
         for _ in 0..3 {
-            refresh_huber_weights(&samples, &mut free_weights, w, y_scale);
+            refresh_huber_weights(&samples, &base_weights, &mut free_weights, w, y_scale);
             match solve_weighted_normal_eq_ridge(&samples, &free_weights) {
                 Some(w_next) => w = w_next,
                 None => break,
@@ -644,7 +693,7 @@ pub fn fit_three_rates_with_prior(
             && active_ok
             && !is_collinear_or_degenerate(&samples, &free_weights)
         {
-            refresh_huber_weights(&samples, &mut free_weights, w_clamped, y_scale);
+            refresh_huber_weights(&samples, &base_weights, &mut free_weights, w_clamped, y_scale);
             if let Some((classic_r2, _wmape_acc, robust_r2)) =
                 compute_robust_r_squared(&samples, &free_weights, w_clamped)
             {
@@ -671,7 +720,7 @@ pub fn fit_three_rates_with_prior(
 
     // 2) 方法 2：官方比例先验中心岭回归 (X^T W X + λI) Δr = X^T W (y - X r0)
     let p = sanitize_prior_ratios(prior_ratios);
-    let mut prior_weights = vec![1.0_f64; samples.len()];
+    let mut prior_weights = base_weights.clone();
     let mut r0 = match compute_prior_center_r0(&samples, &prior_weights, p) {
         Some(v) => v,
         None => return fit_composite_only(obs),
@@ -684,12 +733,12 @@ pub fn fit_three_rates_with_prior(
         r = solve_prior_centered_ridge(&samples, &prior_weights, r0, 0.08)
             .filter(|cand| is_rate_vec_sane(*cand, p))
             .unwrap_or(r0);
-        refresh_huber_weights(&samples, &mut prior_weights, r, y_scale);
+        refresh_huber_weights(&samples, &base_weights, &mut prior_weights, r, y_scale);
     }
     if !is_rate_vec_sane(r, p) {
         r = r0;
     }
-    refresh_huber_weights(&samples, &mut prior_weights, r, y_scale);
+    refresh_huber_weights(&samples, &base_weights, &mut prior_weights, r, y_scale);
     let Some((classic_r2, _wmape_acc, display_r_squared)) =
         compute_robust_r_squared(&samples, &prior_weights, r)
     else {
@@ -831,6 +880,7 @@ mod tests {
                 d_cr,
                 d_out,
                 d_pct,
+                ts: 0.0,
             });
         }
         obs.push(RawCalibObs {
@@ -838,12 +888,14 @@ mod tests {
             d_cr: 100_000.0,
             d_out: 30_000.0,
             d_pct: 6.5,
+            ts: 0.0,
         });
         obs.push(RawCalibObs {
             d_in: 80_000.0,
             d_cr: 1_200_000.0,
             d_out: 10_000.0,
             d_pct: 5.5,
+            ts: 0.0,
         });
         let (in_w, cr_w, out_w) = solve_three_weights(&obs).expect("Huber IRLS should solve");
         assert!((in_w - 1.0).abs() < 1e-9);
@@ -865,6 +917,7 @@ mod tests {
                 d_cr,
                 d_out,
                 d_pct,
+                ts: 0.0,
             });
         }
         // 1 条离群污染（真实值约 0.22，注入 ~7x 离群值 1.50）
@@ -873,6 +926,7 @@ mod tests {
             d_cr: 100_000.0,
             d_out: 10_000.0,
             d_pct: 1.5,
+            ts: 0.0,
         });
         let fit = fit_three_rates(&obs).expect("fit_three_rates should solve");
         assert!((fit.in_per_m - 2.0).abs() < 0.15, "in_per_m={}", fit.in_per_m);
@@ -905,6 +959,7 @@ mod tests {
                     d_cr: 0.0,
                     d_out,
                     d_pct,
+                    ts: 0.0,
                 }
             })
             .collect();
@@ -928,6 +983,7 @@ mod tests {
                 d_cr: total * 0.94,
                 d_out: total * 0.01,
                 d_pct: (total / 1_000_000.0) * 2.5,
+                ts: 0.0,
             });
         }
         // 注入离群点
@@ -936,6 +992,7 @@ mod tests {
             d_cr: 180_000.0,
             d_out: 10_000.0,
             d_pct: 5.0,
+            ts: 0.0,
         });
         let comp_fit = fit_composite_only(&obs).expect("fit_composite_only should solve");
         assert!(!comp_fit.three_rate_reliable);
@@ -956,6 +1013,7 @@ mod tests {
                 d_cr,
                 d_out,
                 d_pct,
+                ts: 0.0,
             });
         }
         let prior_fit = fit_three_rates_with_prior(&collinear_obs, Some((3.0, 0.3, 15.0)))
@@ -978,6 +1036,7 @@ mod tests {
                     d_cr,
                     d_out,
                     d_pct: 1.0,
+                    ts: 0.0,
                 }
             })
             .collect();
@@ -1034,5 +1093,78 @@ mod tests {
         let (base_insuff, mults_insuff) = compute_wb_empirical_multipliers(&insufficient);
         assert!(base_insuff.is_none());
         assert!(mults_insuff.is_empty());
+    }
+
+    #[test]
+    fn test_fit_three_rates_tau_5d_decay_and_legacy_ts_zero_compat() {
+        let now = 1_750_000_000.0_f64;
+        let old_ts = now - 15.0 * 86_400.0;
+
+        // 15 天前旧样本按低单价 (1.0, 0.1, 4.0) 构造，当日新样本按高单价 (3.0, 0.3, 15.0) 构造
+        let mut mixed_obs = Vec::new();
+        for i in 0..8 {
+            let d_in = (60_000 + (i % 4) * 30_000) as f64;
+            let d_cr = (300_000 + ((i * 3) % 5) * 150_000) as f64;
+            let d_out = (10_000 + ((i * 2) % 3) * 10_000) as f64;
+            let d_pct_old = (d_in * 1.0 + d_cr * 0.1 + d_out * 4.0) / 1_000_000.0;
+            mixed_obs.push(RawCalibObs {
+                d_in,
+                d_cr,
+                d_out,
+                d_pct: d_pct_old,
+                ts: old_ts + (i as f64) * 60.0,
+            });
+        }
+        for i in 0..8 {
+            let d_in = (60_000 + (i % 4) * 30_000) as f64;
+            let d_cr = (300_000 + ((i * 3) % 5) * 150_000) as f64;
+            let d_out = (10_000 + ((i * 2) % 3) * 10_000) as f64;
+            let d_pct_new = (d_in * 3.0 + d_cr * 0.3 + d_out * 15.0) / 1_000_000.0;
+            mixed_obs.push(RawCalibObs {
+                d_in,
+                d_cr,
+                d_out,
+                d_pct: d_pct_new,
+                ts: now - 300.0 + (i as f64) * 30.0,
+            });
+        }
+        let mixed_fit = fit_three_rates_with_prior(&mixed_obs, Some((1.0, 0.1, 5.0)))
+            .expect("mixed ts fit should succeed");
+        // tau=5d 下 15 天前权重仅 exp(-3)≈0.0498，拟合结果应显著偏向当日新单价 (3.0 / 0.3 / 15.0)
+        assert!(
+            mixed_fit.in_per_m > 2.6 && mixed_fit.in_per_m < 3.2,
+            "in_per_m={}",
+            mixed_fit.in_per_m
+        );
+        assert!(
+            mixed_fit.out_per_m > 12.5 && mixed_fit.out_per_m < 16.0,
+            "out_per_m={}",
+            mixed_fit.out_per_m
+        );
+
+        // 全 ts = 0.0 旧 JSON 兼容：全部 tw = 1.0，可正常反序列化并拟合
+        let legacy_json = r#"{"d_in":100000,"d_cr":500000,"d_out":20000,"d_pct":0.35}"#;
+        let parsed: RawCalibObs = serde_json::from_str(legacy_json).expect("legacy json deser");
+        assert_eq!(parsed.ts, 0.0);
+
+        let legacy_obs: Vec<RawCalibObs> = (0..8)
+            .map(|i| {
+                let d_in = (60_000 + (i % 4) * 30_000) as f64;
+                let d_cr = (300_000 + ((i * 3) % 5) * 150_000) as f64;
+                let d_out = (10_000 + ((i * 2) % 3) * 10_000) as f64;
+                let d_pct = (d_in * 2.0 + d_cr * 0.2 + d_out * 8.0) / 1_000_000.0;
+                RawCalibObs {
+                    d_in,
+                    d_cr,
+                    d_out,
+                    d_pct,
+                    ts: 0.0,
+                }
+            })
+            .collect();
+        let legacy_fit = fit_three_rates_with_prior(&legacy_obs, Some((1.0, 0.1, 4.0)))
+            .expect("legacy ts=0 fit should succeed");
+        assert!((legacy_fit.in_per_m - 2.0).abs() < 0.05, "in={}", legacy_fit.in_per_m);
+        assert!((legacy_fit.out_per_m - 8.0).abs() < 0.2, "out={}", legacy_fit.out_per_m);
     }
 }

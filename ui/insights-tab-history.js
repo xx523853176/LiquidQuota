@@ -249,6 +249,14 @@ function renderMultiSeriesHistoryChart(opts) {
   });
 }
 
+function fmtLocalYmd(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 function renderHistoryTab(d) {
   stopFlowFiberAnim();
   saveMountedScrollPositions();
@@ -260,7 +268,7 @@ function renderHistoryTab(d) {
   const cutoffDateStr = (() => {
     if (capSpanDays <= 0) return "";
     const dt = new Date(Date.now() - capSpanDays * 86_400_000);
-    return dt.toISOString().slice(0, 10);
+    return fmtLocalYmd(dt);
   })();
 
   const chartSwitchHtml = (activePool === "all" && showWb)
@@ -457,7 +465,8 @@ function renderHistoryTab(d) {
           if (nomNum === 0) {
             subParts.push("标称 x0");
           } else if (nomNum > 0) {
-            const dev = ((pv - nomNum) / nomNum) * 100;
+            const rawDev = ((pv - nomNum) / nomNum) * 100;
+            const dev = Math.abs(rawDev) < 0.05 ? 0 : rawDev;
             const devStr = `${dev >= 0 ? "+" : ""}${dev.toFixed(1)}%`;
             subParts.push(`标称 ${nomNum.toFixed(2)}x (${devStr})`);
           }
@@ -796,7 +805,8 @@ function renderHistoryTab(d) {
       }
     });
     if (poolUsdSum > 0 && poolTokSum > 0) {
-      return (poolUsdSum / poolTokSum) * 0.9 * cacheReadTotal;
+      const poolRealTokSum = poolTokSum / STANDARD_WEIGHTED_PER_REAL;
+      return (poolUsdSum / poolRealTokSum) * 0.9 * cacheReadTotal;
     }
     return 0;
   })();

@@ -811,11 +811,11 @@ fn test_quota_step_threshold_trimmed_cap_and_huber_irls() {
         let d_cr = (500_000 + ((i * 3) % 5) * 200_000) as f64;
         let d_out = (20_000 + ((i * 2) % 3) * 15_000) as f64;
         let d_pct = (d_in * 1.0 + d_cr * 0.1 + d_out * 4.0) / 100_000.0;
-        obs.push(RawCalibObs { d_in, d_cr, d_out, d_pct });
+        obs.push(RawCalibObs { d_in, d_cr, d_out, d_pct, ts: 0.0 });
     }
     // 注入 2 条异常污染观测（普通 OLS 会被拉偏，Huber IRLS 应自动降权保持贴近 0.1 / 4.0）
-    obs.push(RawCalibObs { d_in: 50_000.0, d_cr: 100_000.0, d_out: 30_000.0, d_pct: 6.5 });
-    obs.push(RawCalibObs { d_in: 80_000.0, d_cr: 1_200_000.0, d_out: 10_000.0, d_pct: 5.5 });
+    obs.push(RawCalibObs { d_in: 50_000.0, d_cr: 100_000.0, d_out: 30_000.0, d_pct: 6.5, ts: 0.0 });
+    obs.push(RawCalibObs { d_in: 80_000.0, d_cr: 1_200_000.0, d_out: 10_000.0, d_pct: 5.5, ts: 0.0 });
     let (_, cr_w, out_w) = solve_three_weights(&obs).expect("Huber IRLS should solve");
     assert!((cr_w - 0.1).abs() < 0.05, "cr_w={}", cr_w);
     assert!((out_w - 4.0).abs() < 0.25, "out_w={}", out_w);
@@ -1481,19 +1481,22 @@ fn test_rolling_7d_pool_cap_and_daily_series_sync() {
 
     let caps = tel.build_pool_caps_map(false);
     let cap = &caps["ag_gem"];
-    // 近 7 天窗口内最早一条有效样本为 d_ago_2
-    assert_eq!(cap.window_start_ymd.as_deref(), Some(d_ago_2.as_str()));
-    // 近 7 天共 27 条样本（未截断为 20 条），修剪极端离群后精确收敛至 $20.0 / 5.0M
-    assert!((cap.est_capacity_usd.unwrap() - 20.0).abs() < 1e-4, "usd={:?}", cap.est_capacity_usd);
-    assert!((cap.est_capacity_tokens.unwrap() - 5_000_000.0).abs() < 1.0, "tok={:?}", cap.est_capacity_tokens);
+    // 取消 7 天硬截断后，9 天前的有效样本也纳入连续 tau=5d 衰减窗口，window_start_ymd 与 window_samples(31) 对齐
+    assert_eq!(cap.window_start_ymd.as_deref(), Some(d_ago_9.as_str()));
+    assert_eq!(cap.window_samples, 31);
+    // 15% 截尾剔除 4 条 $100 旧样本，加 tau=5d 衰减使得估值向近期 $20 样本收敛（仅受 1 条未截掉的 $90 轻微上拉）
+    let cap_usd = cap.est_capacity_usd.unwrap();
+    let cap_tok = cap.est_capacity_tokens.unwrap();
+    assert!(cap_usd > 20.0 && cap_usd < 26.0, "usd={:?}", cap_usd);
+    assert!(cap_tok > 5_000_000.0 && cap_tok < 7_000_000.0, "tok={:?}", cap_tok);
 
-    // 今天点与顶部估计 100% 一致，且 samples 仍记录当日新增样本数 2、window_samples 为 7 天窗口样本数 27
+    // 今天点与顶部估计 100% 一致，且 samples 仍记录当日新增样本数 2、window_samples 为全窗口有效样本数 31
     let pt_today = cap.daily_series.iter().find(|p| p.date_ymd == today).unwrap();
     assert_eq!(pt_today.samples, 2);
-    assert_eq!(pt_today.window_samples, 27);
+    assert_eq!(pt_today.window_samples, 31);
     let pt_d2 = cap.daily_series.iter().find(|p| p.date_ymd == d_ago_2).unwrap();
     assert_eq!(pt_d2.samples, 25);
-    assert_eq!(pt_d2.window_samples, 25);
+    assert_eq!(pt_d2.window_samples, 29);
     let pt_d9 = cap.daily_series.iter().find(|p| p.date_ymd == d_ago_9).unwrap();
     assert_eq!(pt_d9.samples, 4);
     assert_eq!(pt_d9.window_samples, 4);
@@ -1615,6 +1618,7 @@ fn test_collinear_model_fit_degrades_honestly_without_fake_three_rates() {
             d_cr: (200_000 + ((i * 2) % 4) * 100_000) as f64,
             d_out: (5_000 + (i % 2) * 5_000) as f64,
             d_pct: 2.0,
+            ts: 0.0,
         })
         .collect();
     tel.calib.models.insert(
@@ -2051,6 +2055,56 @@ fn test_plan_isolated_model_calib_and_backfill_migration() {
     assert_eq!(restored.samples, 3);
     assert!((restored.sum_pct - pro_sum_pct).abs() < 1e-9);
     assert_eq!(tel.calib.plan_models["ULTRA"]["gemini-2.5-pro"].samples, 1);
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn test_live_user_input_session_enters_session_flows_immediately() {
+    let tmp_root = std::env::temp_dir().join(format!(
+        "gem_quota_live_user_input_flow_test_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let data_dir = tmp_root.join("data");
+    let brain_dir = tmp_root.join("brain");
+    let sid = "sess-first-turn-input";
+    let log_dir = brain_dir.join(sid).join(".system_generated").join("logs");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&log_dir).unwrap();
+
+    let now = now_unix_secs();
+    let t_path = log_dir.join("transcript.jsonl");
+    let l1 = serde_json::json!({
+        "type": "USER_INPUT",
+        "created_at": now - 2.0
+    });
+    {
+        let mut f = File::create(&t_path).unwrap();
+        writeln!(f, "{}", l1).unwrap();
+    }
+
+    let mut tel = LocalTelemetry::with_brain_dir(&data_dir, Some(brain_dir));
+    tel.scan_incremental();
+    tel.session_titles
+        .insert(sid.to_string(), "首轮实时对话".to_string());
+
+    let flows = tel.build_session_flows("all", Some(now - FIVE_HOURS_SECS));
+    assert_eq!(flows.len(), 1);
+    let flow = &flows[0];
+    assert_eq!(flow.session_id, sid);
+    assert_eq!(flow.work_state, "running");
+    assert_eq!(flow.turns, 0);
+    assert_eq!(flow.total_tokens, 0);
+    assert_eq!(flow.title, "首轮实时对话");
+    assert_eq!(flow.pool, "ag_gem");
+    assert_eq!(flow.instances.len(), 1);
+    assert_eq!(flow.instances[0].work_state, "running");
+
+    // live_work_summary 复用 build_session_flows 结果，不应重复计数
+    let summary = tel.live_work_summary();
+    assert_eq!(summary.running_count, 1);
+    assert_eq!(summary.by_source["ag_gem"].running_count, 1);
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

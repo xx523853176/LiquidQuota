@@ -1796,16 +1796,26 @@
 const { invoke, getWin, listen, listenWin, bindScreenshotHotkey, bindThemeSync } = window.LQCommon;
 
 let currentConfig = {
+  x: null,
+  y: null,
+  full_height: null,
   refresh_seconds: -1,
   studio_usage_interval_min: 5,
-  always_on_top: true,
-  auto_start: false,
+  alpha_pct: 92,
+  theme: "charcoal",
   window_material: "liquid_glass",
   color_scheme: "system",
+  keep_warm: true,
+  locked: false,
+  always_on_top: true,
+  auto_start: false,
+  last_mode: "full",
   show_gemini: true,
   show_ag_gemini: true,
   show_ag_cg: true,
   show_studio: false,
+  show_workbuddy: false,
+  sparkline_window: "5h",
   bubble_enabled: true,
   bubble_on_change: true,
   bubble_on_warn: true,
@@ -2779,10 +2789,8 @@ if (window.__TAURI__) {
       await glass?.resume();
     } catch (_) {}
     if (isWindowHidden || seq !== reopenSeq) return;
-    invoke("reveal_popup_window", { label: "settings" }).catch(() => {
-      invoke("reveal_settings_window", { height: 468 }).catch(() => {
-        getWin()?.show().catch(() => {});
-      });
+    invoke("reveal_settings_window", { height: 468 }).catch(() => {
+      getWin()?.show().catch(() => {});
     });
   });
 

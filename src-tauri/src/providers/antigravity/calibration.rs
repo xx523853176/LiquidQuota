@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 pub(super) fn estimate_trimmed_pool_cap(
     samples: &[&PoolCapSample],
-    is_weekly: bool,
+    _is_weekly: bool,
 ) -> (Option<f64>, Option<f64>) {
     let sum_pct: f64 = samples.iter().map(|s| s.delta_pct).sum();
     if samples.len() < 3 || sum_pct < 2.0 {
@@ -43,7 +43,7 @@ pub(super) fn estimate_trimmed_pool_cap(
         .iter()
         .map(|s| s.ts)
         .fold(0.0_f64, f64::max);
-    let tau_days = if is_weekly { 5.0_f64 } else { 3.0_f64 };
+    let tau_days = 5.0_f64;
     let mut w_pct = 0.0_f64;
     let mut w_usd = 0.0_f64;
     let mut w_tok = 0.0_f64;
@@ -662,6 +662,7 @@ impl super::LocalTelemetry {
                     d_cr: sum_cr,
                     d_out: sum_out,
                     d_pct: delta_pct,
+                    ts: now_ts,
                 });
                 if entry.raw_obs.len() > MAX_RAW_OBS_PER_MODEL {
                     let excess = entry.raw_obs.len() - MAX_RAW_OBS_PER_MODEL;
@@ -891,7 +892,6 @@ impl super::LocalTelemetry {
         caps_5h_map: Option<&HashMap<String, PoolCapacitySummary>>,
     ) -> HashMap<String, PoolCapacitySummary> {
         let now = now_unix_secs();
-        let cutoff_7d = now - SEVEN_DAYS_SECS;
         let ready_fn = if is_weekly {
             is_weekly_calib_ready
         } else {
@@ -968,30 +968,17 @@ impl super::LocalTelemetry {
             let mut n_7d_samples: u32 = if pool_ready { total_samples } else { 0 };
 
             if pool_ready {
-                let mut active_samples: Vec<&PoolCapSample> = recent_all
+                let active_samples: Vec<&PoolCapSample> = recent_all
                     .map(|rs| {
                         rs.iter()
-                            .filter(|s| {
-                                s.delta_pct > 0.0 && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
-                            })
-                            .filter(|s| s.ts >= cutoff_7d)
-                            .filter(|s| sample_in_plan(s))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let active_sum_pct_7d: f64 = active_samples.iter().map(|s| s.delta_pct).sum();
-                if active_samples.len() < 3 || active_sum_pct_7d < 2.0 {
-                    if let Some(rs) = recent_all {
-                        active_samples = rs
-                            .iter()
                             .filter(|s| {
                                 s.delta_pct > 0.0
                                     && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
                                     && sample_in_plan(s)
                             })
-                            .collect();
-                    }
-                }
+                            .collect()
+                    })
+                    .unwrap_or_default();
 
                 let active_sum_pct: f64 = active_samples.iter().map(|s| s.delta_pct).sum();
                 if active_samples.len() >= 3 && active_sum_pct >= 2.0 {
@@ -1187,18 +1174,15 @@ impl super::LocalTelemetry {
                     }
                     let day_end_ts = end_of_ymd_unix_secs(date_ymd);
                     let rolling_samples: Vec<&PoolCapSample> = match (recent_all, day_end_ts) {
-                        (Some(rs), Some(end_ts)) => {
-                            let win_start = end_ts - SEVEN_DAYS_SECS;
-                            rs.iter()
-                                .filter(|s| {
-                                    s.delta_pct > 0.0
-                                        && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
-                                        && s.ts <= end_ts
-                                        && s.ts >= win_start
-                                        && sample_matches_day_plan(s, &cap.plan)
-                                })
-                                .collect()
-                        }
+                        (Some(rs), Some(end_ts)) => rs
+                            .iter()
+                            .filter(|s| {
+                                s.delta_pct > 0.0
+                                    && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
+                                    && s.ts <= end_ts
+                                    && sample_matches_day_plan(s, &cap.plan)
+                            })
+                            .collect(),
                         _ => Vec::new(),
                     };
                     let (mut est_tok_opt, mut est_usd_opt) =
@@ -1379,13 +1363,12 @@ impl super::LocalTelemetry {
                 }
             }
 
-            let window_start_ymd = recent_all
-                .and_then(|rs| {
+            let window_start_ymd = if total_samples > 0 {
+                recent_all.and_then(|rs| {
                     rs.iter()
                         .filter(|s| {
                             s.delta_pct > 0.0
                                 && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
-                                && s.ts >= cutoff_7d
                                 && sample_in_plan(s)
                         })
                         .min_by(|a, b| a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal))
@@ -1397,30 +1380,9 @@ impl super::LocalTelemetry {
                             }
                         })
                 })
-                .or_else(|| {
-                    if total_samples > 0 {
-                        recent_all.and_then(|rs| {
-                            rs.iter()
-                                .filter(|s| {
-                                    s.delta_pct > 0.0
-                                        && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
-                                        && sample_in_plan(s)
-                                })
-                                .min_by(|a, b| {
-                                    a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal)
-                                })
-                                .map(|s| {
-                                    if !s.date_ymd.trim().is_empty() {
-                                        s.date_ymd.clone()
-                                    } else {
-                                        unix_secs_to_ymd(s.ts)
-                                    }
-                                })
-                        })
-                    } else {
-                        None
-                    }
-                });
+            } else {
+                None
+            };
 
             pool_caps.insert(
                 pool.to_string(),
@@ -1431,6 +1393,7 @@ impl super::LocalTelemetry {
                     baseline_model,
                     total_samples,
                     total_sum_pct: (total_sum_pct * 100.0).round() / 100.0,
+                    window_samples: n_7d_samples,
                     window_ratio_sample_count,
                     daily_series,
                     plan: plan_state.plan.clone(),

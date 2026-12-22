@@ -705,31 +705,6 @@ if (window.__TAURI__) {
       await measureAndReveal(true);
     }
   });
-  listenWin("window-reopen", async (e) => {
-    const seq = ++reopenSeq;
-    isWindowHidden = false;
-    revealed = false;
-    const [cfgRes, detRes] = await Promise.allSettled([
-      invoke("get_config"),
-      e?.payload ? Promise.resolve(e.payload) : invoke("get_source_detail"),
-    ]);
-    if (isWindowHidden || seq !== reopenSeq) return;
-    if (cfgRes.status === "fulfilled" && cfgRes.value) {
-      if (cfgRes.value.screenshot_hotkey?.trim()) {
-        screenshotHotkey = cfgRes.value.screenshot_hotkey.trim();
-      }
-      if (cfgRes.value.window_material) {
-        applyWindowMaterial(cfgRes.value.window_material);
-      }
-      glass?.setColorScheme(cfgRes.value.color_scheme || "system");
-    }
-    if (detRes.status === "fulfilled" && detRes.value) {
-      renderDetail(detRes.value);
-    }
-    if (!isWindowHidden && seq === reopenSeq) {
-      await measureAndReveal(true);
-    }
-  });
   listenWin("detail-update", (e) => {
     if (e.payload) {
       renderDetail(e.payload);

@@ -178,14 +178,14 @@ function renderRatioAndLineChart(d) {
 /* ==================== Tab 2: 模型日志（统一 8 列主表 + 8 列严格对齐逐轮明细） ==================== */
 const MODEL_LOG_COLGROUP_HTML = `
   <colgroup>
-    <col style="width:25%;">
-    <col style="width:7%;">
+    <col style="width:23%;">
+    <col style="width:6%;">
+    <col style="width:9%;">
     <col style="width:10%;">
-    <col style="width:11%;">
+    <col style="width:9%;">
+    <col style="width:13%;">
     <col style="width:10%;">
-    <col style="width:10%;">
-    <col style="width:11%;">
-    <col style="width:16%;">
+    <col style="width:20%;">
   </colgroup>
 `;
 
@@ -246,9 +246,9 @@ function renderTurnExpandHtml(m, d, expKey) {
       <td>${fmtTok(turnIn)}</td>
       <td>${fmtTok(turnCr)}</td>
       <td>${fmtTok(turnOut)}</td>
-      <td>${hitHtml}</td>
+      <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;">${hitHtml}</td>
       <td>${fmtTok(turnTot)}</td>
-      <td>${costHtml}</td>
+      <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;" title="${esc(costHtml)}">${costHtml}</td>
     </tr>`;
   }).join("");
 
@@ -344,7 +344,7 @@ function renderModelsTab(d) {
             <td>${fmtTok(outTok)}</td>
             <td>${hitPctStr}</td>
             <td>${fmtTok(totTok)}</td>
-            <td>${costHtml}</td>
+            <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;">${costHtml}</td>
           </tr>`;
         if (!isOpen) return mainRow;
         return mainRow + `<tr class="turn-expand-row"><td colspan="8">${renderTurnExpandHtml(m, d, expKey)}</td></tr>`;

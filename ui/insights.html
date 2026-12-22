@@ -2915,9 +2915,11 @@ function adaptWbSlice(summary, winKey, granKey) {
         est_multiplier: meta.est_multiplier ?? null,
         multiplier_dev_pct: meta.multiplier_dev_pct ?? null,
         r_squared: meta.r_squared ?? null,
+        display_r_squared: meta.display_r_squared ?? null,
         fit_confidence: meta.fit_confidence || "",
         fit_samples: meta.fit_samples || 0,
         fit_mode: meta.fit_mode || "",
+        requests: meta.requests || 0,
         steps: 0,
       };
       modelMap.set(mid, ma);
@@ -3228,7 +3230,7 @@ function syncWbTabVisibility(enabled, skipRefresh = false) {
     activePool = "all";
     document.querySelectorAll("#poolTabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.pool === "all"));
     syncWinTabsState();
-    if (!skipRefresh) refreshInsights();
+    refreshInsights();
     return;
   }
   if (!skipRefresh && prev !== wbTabEnabled && activePool === "all" && latestUnified) {
@@ -3695,6 +3697,8 @@ if (window.__TAURI__) {
   listenWin("window-hidden", () => {
     isWindowHidden = true;
     reopenSeq++;
+    rateModal?.classList.remove("open");
+    exportPop?.classList.remove("open");
     stopInsightsTimers();
     glass?.pause();
   });
@@ -3712,9 +3716,7 @@ if (window.__TAURI__) {
     } catch (_) {}
     if (isWindowHidden || seq !== reopenSeq) return;
     invoke("reveal_insights_window", { height: 640 }).catch(() => {
-      invoke("reveal_popup_window", { label: "insights" }).catch(() => {
-        getWin()?.show().catch(() => {});
-      });
+      getWin()?.show().catch(() => {});
     });
     requestAnimationFrame(rerenderChartsForTheme);
   });

@@ -3285,10 +3285,6 @@ listen("workbuddy-updated", (e) => {
   wbSummaryCache = e.payload || null;
   renderWbMini();
 });
-listen("wb-telemetry-updated", (e) => {
-  wbSummaryCache = e.payload || null;
-  renderWbMini();
-});
 
 if (window.__TAURI__) {
   if (!previewMode) {

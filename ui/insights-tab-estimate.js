@@ -96,8 +96,14 @@ function renderEstimateTab(d) {
   }
   const resolvedEstPool = activePool === "all" ? estFocusPool : activePool;
 
-  const capValStr = (c) => {
-    if (!isCapQualified(c)) return `采集中 (${c?.total_samples || 0}/3)`;
+  const capValStr = (c, isWeekly = false) => {
+    if (!isCapQualified(c)) {
+      const cnt = Number(c?.total_samples || 0);
+      const sumPct = Number(c?.total_sum_pct || 0);
+      if (cnt < 3) return `采集中 (${cnt}/3)`;
+      if (cnt < 5) return `采集中 (${cnt}/5)`;
+      return `采集中 (${sumPct.toFixed(1)}%)`;
+    }
     const hasUsd = c.est_capacity_usd != null && Number(c.est_capacity_usd) > 0;
     if (hasUsd) {
       return `≈ $${Number(c.est_capacity_usd).toFixed(2)}`;
@@ -117,20 +123,30 @@ function renderEstimateTab(d) {
     if (m2) return `${m2[1]}/${m2[2]} 至今`;
     return "近 7 天";
   };
-  const capSubStr = (c) => {
+  const capSubStr = (c, isWeekly = false) => {
     const planTxt = capPlanLabel(c);
     const winTxt = fmtWinStart(c?.window_start_ymd);
-    const cnt = c?.total_samples || 0;
+    const totalCnt = Number(c?.total_samples || 0);
+    const winCnt = Number(c?.window_samples || 0) > 0 ? Number(c.window_samples) : totalCnt;
+    const sumPct = Number(c?.total_sum_pct || 0);
     if (isCapQualified(c)) {
-      return `${planTxt ? planTxt + " · " : ""}${winTxt} · ${cnt} 次校准`;
+      return `${planTxt ? planTxt + " · " : ""}${winTxt} · ${winCnt} 次校准`;
     }
-    return `${planTxt ? planTxt + " · " : ""}${winTxt} · 当前 ${cnt}/3 次校准`;
+    const progTxt = winCnt < 3
+      ? `${winCnt}/3 次校准`
+      : (winCnt < 5 ? `${winCnt}/5 次校准` : `${winCnt} 次校准 (${sumPct.toFixed(1)}%)`);
+    return `${planTxt ? planTxt + " · " : ""}${winTxt} · 当前 ${progTxt}`;
   };
-  const capSlotTip = (c) => {
-    if (isCapQualified(c)) return capSubStr(c);
-    const cnt = Number(c?.total_samples || 0);
+  const capSlotTip = (c, isWeekly = false) => {
+    const totalCnt = Number(c?.total_samples || 0);
+    const winCnt = Number(c?.window_samples || 0) > 0 ? Number(c.window_samples) : totalCnt;
+    const totalSuffix = totalCnt > winCnt ? ` · 累计 ${totalCnt} 次校准` : "";
+    if (isCapQualified(c)) return `${capSubStr(c, isWeekly)}${totalSuffix}`;
     const sumPct = Number(c?.total_sum_pct || 0).toFixed(1);
-    return `当前已采集 ${cnt}/3 次校准（累计跳变 ${sumPct}%/2.0%，满足后自动估算容量）`;
+    const threshDesc = isWeekly
+      ? "7d 需满 5 次且累计 ≥1.5%，或满 3 次且累计 ≥2.5%"
+      : "5h 需满 5 次且累计 ≥3.0%，或满 3 次且累计 ≥5.0%";
+    return `当前已采集 ${winCnt} 次校准（累计跳变 ${sumPct}% · ${threshDesc}）${totalSuffix}`;
   };
 
   const agCardsHtml = discoveredPools.map((pid) => {
@@ -163,13 +179,13 @@ function renderEstimateTab(d) {
           ${kHtml}
         </div>
         <div class="cap-mini-dual">
-          <div class="cap-slot" title="${esc(capSlotTip(c5))}">
-            <div class="cap-slot-top"><span class="cap-slot-lbl">5h 容量</span><span class="cap-slot-val">${capValStr(c5)}</span></div>
-            <div class="cap-slot-sub" title="${esc(capSlotTip(c5))}">${capSubStr(c5)}</div>
+          <div class="cap-slot" title="${esc(capSlotTip(c5, false))}">
+            <div class="cap-slot-top"><span class="cap-slot-lbl">5h 容量</span><span class="cap-slot-val">${capValStr(c5, false)}</span></div>
+            <div class="cap-slot-sub" title="${esc(capSlotTip(c5, false))}">${capSubStr(c5, false)}</div>
           </div>
-          <div class="cap-slot" title="${esc(capSlotTip(c7))}">
-            <div class="cap-slot-top"><span class="cap-slot-lbl">7d 容量</span><span class="cap-slot-val">${capValStr(c7)}</span></div>
-            <div class="cap-slot-sub" title="${esc(capSlotTip(c7))}">${capSubStr(c7)}</div>
+          <div class="cap-slot" title="${esc(capSlotTip(c7, true))}">
+            <div class="cap-slot-top"><span class="cap-slot-lbl">7d 容量</span><span class="cap-slot-val">${capValStr(c7, true)}</span></div>
+            <div class="cap-slot-sub" title="${esc(capSlotTip(c7, true))}">${capSubStr(c7, true)}</div>
           </div>
         </div>
       </div>
@@ -292,7 +308,9 @@ function renderEstimateTab(d) {
               let multHtml;
               if (m.est_multiplier === null || m.est_multiplier === undefined) {
                 const sc = Number(m.sample_count || 0);
-                multHtml = `<span class="mult-pill pending" title="当前已采集 ${sc}/3 次单模型校准（满足后自动计算倍率与容量）">采集中 (${sc}/3)</span>`;
+                const badgeTxt = sc < 3 ? `采集中 (${sc}/3)` : (sc < 5 ? `采集中 (${sc}/5)` : `采集中 (${sc}次)`);
+                const multTip = `当前已采集 ${sc} 次单模型校准（5h 需满 5 次且累计 ≥3.0%，或满 3 次且累计 ≥5.0%，满足后自动计算倍率与容量）`;
+                multHtml = `<span class="mult-pill pending" title="${esc(multTip)}">${badgeTxt}</span>`;
               } else if (m.is_baseline) {
                 multHtml = `<span class="mult-pill base" title="1% ≈ ${fmtTok(m.tokens_per_pct)}">基准 1.0x</span>`;
               } else {
@@ -327,7 +345,7 @@ function renderEstimateTab(d) {
                 <span class="est-sec-title">单模型额度预估</span>
                 ${estPoolSwitchHtml}
               </div>
-              <span class="est-sec-sub">基于近 7 天实测反推</span>
+              <span class="est-sec-sub">基于近期实测加权反推</span>
             </div>
             <div class="table-box">
               <table class="data-table">
@@ -409,7 +427,10 @@ function renderEstimateTab(d) {
                   : "";
                 let reasonTxt;
                 let reasonTip;
-                if (wbQualCount < 3) {
+                if (hasNom && Number(nom) === 0) {
+                  reasonTxt = "免费标称";
+                  reasonTip = "官方标称为免费（x0）";
+                } else if (wbQualCount < 3) {
                   reasonTxt = `达标模型 ${wbQualCount}/3`;
                   reasonTip = `当前已达标 ${wbQualCount}/3 个模型（需 ≥3 个 R²≥60% 且样本≥6 的带标称模型后自动测算实测倍率）`;
                 } else if (fitObsCnt < 6) {
@@ -418,9 +439,9 @@ function renderEstimateTab(d) {
                 } else if (m.r_squared === null || m.r_squared === undefined || !Number.isFinite(Number(m.r_squared)) || Number(m.r_squared) < 0.60) {
                   reasonTxt = "拟合度偏低";
                   reasonTip = "池内已达标，当前模型统计拟合度 R² 偏低（需 R² ≥ 60%），暂不输出实测倍率";
-                } else if (!hasNom || Number(nom) === 0) {
-                  reasonTxt = Number(nom) === 0 ? "免费标称" : "无标称倍率";
-                  reasonTip = Number(nom) === 0 ? "官方标称为免费（x0）" : "当前模型缺少官方标称倍率";
+                } else if (!hasNom) {
+                  reasonTxt = "无标称倍率";
+                  reasonTip = "当前模型缺少官方标称倍率";
                 } else {
                   reasonTxt = "待校准";
                   reasonTip = "当前模型正在等待综合费率校准";
