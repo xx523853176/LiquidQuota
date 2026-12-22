@@ -1947,10 +1947,11 @@ btnCloseEl.addEventListener("click", (e) => {
   hideSettingsWindow();
 });
 
-function setStatusMsg(msg, kind = "") {
+function setStatusMsg(msg, kind = "", title = "") {
   const txt = msg || "就绪";
   statusMsgEl.textContent = txt;
   statusMsgEl.className = kind ? `status-msg ${kind}` : "status-msg";
+  statusMsgEl.title = title || "";
 }
 
 function isAuthFailureText(rawErr) {

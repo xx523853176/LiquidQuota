@@ -413,14 +413,22 @@ const AGY_NAV_MODELS_JS: &str = r#"
     await sleep(300);
   }
   await sleep(900);
-  let mHit = '';
+  let uHit = '';
   for (let i = 0; i < 20; i++) {
-    mHit = clickBtn(/^(Models(\s*&\s*Usage)?|Models\s*and\s*Usage|Usage|模型与用量|模型)$/i, true);
-    if (mHit) break;
+    uHit = clickBtn(/^(Usage|用量|使用方法|Models(\s*&\s*Usage|\s+and\s+Usage)|模型与用量)$/i, true);
+    if (uHit) break;
     await sleep(300);
   }
-  await sleep(1600);
-  return { ok: Boolean(mHit), sHit, mHit };
+  let mHit = '';
+  if (uHit) {
+    await sleep(1000);
+    mHit = clickBtn(/^(Models|模型)$/i, true);
+    await sleep(600);
+  } else {
+    mHit = clickBtn(/^(Models|模型)$/i, true);
+    await sleep(1600);
+  }
+  return { ok: Boolean(uHit || mHit), sHit, mHit: uHit ? (mHit ? uHit + '+' + mHit : uHit) : mHit };
 })()
 "#;
 
