@@ -1167,3 +1167,17 @@ impl BubbleEngine {
         }
     }
 }
+
+pub fn agy_auth_disconnect_toast() -> ToastPayload {
+    ToastPayload {
+        source_label: "Antigravity".to_string(),
+        badge_text: "需重新登录".to_string(),
+        text: "登录已过期，当前显示旧缓存。右键挂件打开「偏好设置」→ 点击蓝色「登录 / 切换账号」重新登录即可恢复。"
+            .to_string(),
+        accent: BubbleEngine::source_accent("ag_gem").to_string(),
+        duration_ms: 9000,
+        anchor: "top".to_string(),
+        pointer_offset: 0.0,
+        items: Vec::new(),
+    }
+}

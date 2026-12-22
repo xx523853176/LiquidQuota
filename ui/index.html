@@ -973,6 +973,65 @@
     opacity: 0;
     transition: opacity 0.25s ease, background-color 0.25s ease, box-shadow 0.25s ease;
   }
+  .dock-item.is-stale .dock-ring svg { opacity: 0.45; filter: saturate(0.35); }
+  .dock-item.is-stale .dock-pct,
+  .dock-item.is-stale .dock-pct-dual { opacity: 0.62; }
+  .dock-item.is-stale .dock-work-gem {
+    top: -3px;
+    right: -3px;
+    width: 11px;
+    height: 11px;
+    opacity: 1 !important;
+    background: #F59E0B;
+    color: #111827;
+    box-shadow: 0 0 6px rgba(245, 158, 11, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 8px;
+    font-weight: 800;
+    line-height: 1;
+    animation: gemWarnPulse 2.0s ease-in-out infinite;
+  }
+  .dock-item.is-stale .dock-work-gem::before { content: "!"; }
+  .dock-item.is-stale.stale-auth .dock-work-gem {
+    background: #F43F5E;
+    color: #FFFFFF;
+    box-shadow: 0 0 6px rgba(244, 63, 94, 0.90);
+  }
+  .src-stale-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 15px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.42);
+    color: #FCD34D;
+  }
+  .src-stale-pill.auth {
+    background: rgba(244, 63, 94, 0.18);
+    border-color: rgba(244, 63, 94, 0.45);
+    color: #FDA4AF;
+  }
+  body.native-backdrop.native-light .src-stale-pill,
+  body:not(.native-backdrop).lg-light .src-stale-pill {
+    background: rgba(217, 119, 6, 0.14);
+    border-color: rgba(217, 119, 6, 0.36);
+    color: #B45309;
+  }
+  body.native-backdrop.native-light .src-stale-pill.auth,
+  body:not(.native-backdrop).lg-light .src-stale-pill.auth {
+    background: rgba(225, 29, 72, 0.14);
+    border-color: rgba(225, 29, 72, 0.38);
+    color: #BE123C;
+  }
   .dock-item.work-run .dock-work-gem {
     background: #4ADE80;
     box-shadow: 0 0 6px rgba(74, 222, 128, 0.78);
@@ -1239,6 +1298,30 @@
   body.native-backdrop.native-light .notch-dot,
   body:not(.native-backdrop).lg-light .notch-dot {
     background: rgba(15, 23, 42, 0.22);
+  }
+  .notch-pill.is-stale .notch-short,
+  .notch-pill.is-stale b { opacity: 0.62; }
+  .notch-pill.is-stale .notch-dot {
+    width: 11px;
+    height: 11px;
+    opacity: 1 !important;
+    background: #F59E0B;
+    color: #111827;
+    box-shadow: 0 0 6px rgba(245, 158, 11, 0.85);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 8px;
+    font-weight: 800;
+    line-height: 1;
+    animation: notchLedWarnPulse 2.0s ease-in-out infinite;
+  }
+  .notch-pill.is-stale .notch-dot::before { content: "!"; }
+  .notch-pill.is-stale.stale-auth .notch-dot {
+    background: #F43F5E;
+    color: #FFFFFF;
+    box-shadow: 0 0 6px rgba(244, 63, 94, 0.90);
   }
   .notch-pill.work-run .notch-dot {
     background: #4ADE80;
@@ -2106,6 +2189,7 @@ function createSourceItemEl(s) {
         <div class="src-name-wrap">
           <span class="src-dot" id="dot_${s.id}"></span>
           <span class="src-name">${s.name}</span>
+          <span class="src-stale-pill" id="stale_${s.id}" style="display:none;"></span>
         </div>
         <div class="src-head-right">
           <button type="button" class="src-work-pill" id="work_${s.id}" style="display:none;"></button>
@@ -2426,6 +2510,29 @@ function buildSources() {
   }
 }
 
+function isSourceAuthErrText(err) {
+  return /401|403|GetUserQuotaSummary|NEED_LOGIN|需登录|过期/i.test(String(err || ""));
+}
+
+function isSourceAuthStale(s) {
+  if (!s) return false;
+  if (s.status === "need_login") return true;
+  return Boolean(s.stale) && (s.status === "cache" || Boolean(String(s.error || "").trim()));
+}
+
+function isSourceAuthExpired(s) {
+  if (!s) return false;
+  return s.status === "need_login" || isSourceAuthErrText(s.error);
+}
+
+function staleSourceTooltip(s) {
+  const name = s?.name || s?.short || "该来源";
+  if (isSourceAuthExpired(s)) {
+    return `${name} 登录已过期（当前显示旧缓存）。右键挂件 → 偏好设置 → 点击蓝色「登录 / 切换账号」重新登录即可恢复`;
+  }
+  return `${name} 当前显示旧缓存（同步暂未成功）。可右键挂件 → 立即刷新，或打开偏好设置检查网络与账号状态`;
+}
+
 function formatCompactPct(pct, exhausted = false) {
   if (pct == null || Number.isNaN(pct)) return "0";
   return exhausted ? "100" : String(Math.min(99, Math.round(pct)));
@@ -2580,18 +2687,36 @@ function applyWorkStateToDockAndNotch() {
   document.querySelectorAll("#dockList .dock-item[data-src-id]").forEach((el) => {
     const sid = el.dataset.srcId;
     const pres = sid === "wb" ? getWbWorkPresentation(bySource) : getSourceWorkPresentation(bySource[sid]);
-    el.classList.remove("work-run", "work-wait", "work-warn", "work-done");
-    if (pres.cls) el.classList.add(pres.cls);
+    const staleObj = SOURCES.find((x) => x.id === sid);
+    const isStale = isSourceAuthStale(staleObj);
+    const isAuthExp = isStale && isSourceAuthExpired(staleObj);
+    el.classList.remove("work-run", "work-wait", "work-warn", "work-done", "is-stale", "stale-auth");
+    if (isStale) {
+      el.classList.add("is-stale");
+      if (isAuthExp) el.classList.add("stale-auth");
+    } else if (pres.cls) {
+      el.classList.add(pres.cls);
+    }
     const baseTitle = el.dataset.baseTitle || "";
-    el.title = pres.detail ? (baseTitle ? `${baseTitle}\n${pres.detail}` : pres.detail) : baseTitle;
+    const staleTip = isStale ? staleSourceTooltip(staleObj) : "";
+    el.title = [staleTip, baseTitle, pres.detail].filter(Boolean).join("\n");
   });
   document.querySelectorAll("#notchPills .notch-pill[data-src-id]").forEach((p) => {
     const sid = p.dataset.srcId;
     const pres = sid === "wb" ? getWbWorkPresentation(bySource) : getSourceWorkPresentation(bySource[sid]);
-    p.classList.remove("work-run", "work-wait", "work-warn", "work-done");
-    if (pres.cls) p.classList.add(pres.cls);
+    const staleObj = SOURCES.find((x) => x.id === sid);
+    const isStale = isSourceAuthStale(staleObj);
+    const isAuthExp = isStale && isSourceAuthExpired(staleObj);
+    p.classList.remove("work-run", "work-wait", "work-warn", "work-done", "is-stale", "stale-auth");
+    if (isStale) {
+      p.classList.add("is-stale");
+      if (isAuthExp) p.classList.add("stale-auth");
+    } else if (pres.cls) {
+      p.classList.add(pres.cls);
+    }
     const baseTitle = p.dataset.baseTitle || "";
-    p.title = pres.detail ? (baseTitle ? `${baseTitle}\n${pres.detail}` : pres.detail) : baseTitle;
+    const staleTip = isStale ? staleSourceTooltip(staleObj) : "";
+    p.title = [staleTip, baseTitle, pres.detail].filter(Boolean).join("\n");
   });
 }
 
@@ -3017,6 +3142,20 @@ function updateUI(flashIds = [], syncingPulse = false) {
     const acc = srcAccent(s);
     const dotEl = document.getElementById(`dot_${s.id}`);
     if (dotEl) dotEl.style.backgroundColor = acc;
+
+    const staleEl = document.getElementById(`stale_${s.id}`);
+    if (staleEl) {
+      const isStale = isSourceAuthStale(s);
+      if (isStale) {
+        const isAuthExp = isSourceAuthExpired(s);
+        staleEl.textContent = isAuthExp ? "需重登" : "旧缓存";
+        staleEl.className = isAuthExp ? "src-stale-pill auth" : "src-stale-pill";
+        staleEl.title = staleSourceTooltip(s);
+        staleEl.style.display = "inline-flex";
+      } else {
+        staleEl.style.display = "none";
+      }
+    }
 
     const hintEl = document.getElementById(`hint_${s.id}`);
     if (hintEl) hintEl.textContent = s.status_hint || "";

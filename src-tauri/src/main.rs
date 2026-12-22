@@ -30,7 +30,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc, Mutex,
 };
 use std::time::Duration;
@@ -135,6 +135,8 @@ pub(crate) struct AppState {
     pub(crate) wb_billing: Mutex<workbuddy_billing::WbBilling>,
     pub(crate) wb_login_watching: AtomicBool,
     pub(crate) last_pricing_try_secs: AtomicU64,
+    pub(crate) agy_auth_fail_streak: AtomicU32,
+    pub(crate) agy_auth_alerted: AtomicBool,
 }
 
 struct RefreshGuard<'a>(&'a AtomicBool);
@@ -1503,6 +1505,7 @@ fn commit_snapshot(
     cache: QuotaCache,
     history: HashMap<String, Vec<[f64; 2]>>,
     snapshot: QuotaSnapshot,
+    agy_auth_alert: bool,
 ) -> QuotaSnapshot {
     let cfg = state
         .config
@@ -1552,6 +1555,9 @@ fn commit_snapshot(
     if let Some(p) = bubble_payload {
         enqueue_toast(app, state, p, false);
     }
+    if agy_auth_alert {
+        enqueue_toast(app, state, bubble::agy_auth_disconnect_toast(), false);
+    }
 
     snapshot
 }
@@ -1595,6 +1601,7 @@ fn target_fingerprint(target: u8, cfg: &AppConfig, cache: &QuotaCache) -> String
 /// 子集刷新只更新本次涉及的来源通道状态；未涉及的来源保留上一次状态，避免单池提速刷新把其它来源闪成“缓存”。
 fn preserve_untargeted_channel_states(
     state: &Arc<AppState>,
+    cache: &QuotaCache,
     snapshot: &mut QuotaSnapshot,
     targets: u8,
 ) {
@@ -1603,12 +1610,48 @@ fn preserve_untargeted_channel_states(
     };
     if targets & TARGET_GEM == 0 {
         snapshot.channels.gemini = prev.gemini.clone();
+        snapshot.channels.gemini_err = prev.gemini_err.clone();
+        for s in &mut snapshot.sources {
+            if s.id == "gem" {
+                api_client::sync_source_channel_meta(
+                    s,
+                    &snapshot.channels.gemini,
+                    &snapshot.channels.gemini_err,
+                    &cache.mode,
+                    cache.updated_at,
+                );
+            }
+        }
     }
     if targets & TARGET_AGY == 0 {
         snapshot.channels.agy = prev.agy.clone();
+        snapshot.channels.agy_err = prev.agy_err.clone();
+        for s in &mut snapshot.sources {
+            if s.id == "ag_gem" || s.id == "ag_cg" {
+                api_client::sync_source_channel_meta(
+                    s,
+                    &snapshot.channels.agy,
+                    &snapshot.channels.agy_err,
+                    &cache.agy.mode,
+                    cache.agy.updated_at,
+                );
+            }
+        }
     }
     if targets & TARGET_STUDIO == 0 {
         snapshot.channels.studio = prev.studio.clone();
+        snapshot.channels.studio_err = prev.studio_err.clone();
+        for s in &mut snapshot.sources {
+            if s.id == "studio" {
+                api_client::sync_source_channel_meta(
+                    s,
+                    &snapshot.channels.studio,
+                    &snapshot.channels.studio_err,
+                    &cache.studio.mode,
+                    cache.studio.updated_at,
+                );
+            }
+        }
     }
 }
 
@@ -1618,6 +1661,54 @@ fn reset_refresh_backoff(state: &Arc<AppState>) {
     }
 }
 
+fn update_agy_auth_streak(
+    state: &Arc<AppState>,
+    cfg: &AppConfig,
+    cache: &QuotaCache,
+    snapshot: &QuotaSnapshot,
+    targets: u8,
+) -> bool {
+    if !(cfg.show_ag_gemini || cfg.show_ag_cg) {
+        state.agy_auth_fail_streak.store(0, Ordering::SeqCst);
+        state.agy_auth_alerted.store(false, Ordering::SeqCst);
+        return false;
+    }
+    if targets & TARGET_AGY == 0 {
+        return false;
+    }
+
+    let agy_live = snapshot.channels.agy == "已直连"
+        && (cache.agy.mode == "api" || cache.agy.mode.starts_with("cdp"))
+        && !snapshot.channels.agy_err.contains("401");
+    if agy_live {
+        state.agy_auth_fail_streak.store(0, Ordering::SeqCst);
+        state.agy_auth_alerted.store(false, Ordering::SeqCst);
+        return false;
+    }
+
+    let err = snapshot.channels.agy_err.as_str();
+    let is_auth_or_renew_fail = err.contains("401")
+        || err.contains("403")
+        || err.contains("未获取到 GetUserQuotaSummary")
+        || err.contains("NEED_LOGIN")
+        || err.contains("需登录")
+        || (snapshot.channels.agy == "需登录" && !err.is_empty());
+
+    if !is_auth_or_renew_fail {
+        return false;
+    }
+
+    let streak = state
+        .agy_auth_fail_streak
+        .fetch_add(1, Ordering::SeqCst)
+        .saturating_add(1);
+    streak >= 2
+        && state
+            .agy_auth_alerted
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+}
+
 fn record_refresh_outcome(
     state: &Arc<AppState>,
     cfg: &AppConfig,
@@ -1625,7 +1716,7 @@ fn record_refresh_outcome(
     snapshot: &QuotaSnapshot,
     targets: u8,
     track_activity: bool,
-) {
+) -> bool {
     let now = api_client::now_unix_secs();
     let has_429 = snapshot.message.contains("429");
     let is_fail = has_429 || (snapshot.status != "live" && !snapshot.message.is_empty());
@@ -1645,6 +1736,8 @@ fn record_refresh_outcome(
         let cutoff = (now as i64) - 3600;
         sched.triggered_reset_ts.retain(|&ts| ts >= cutoff);
     }
+
+    update_agy_auth_streak(state, cfg, cache, snapshot, targets)
 }
 
 pub(crate) fn collect_enabled_reset_ts(cfg: &AppConfig, cache: &QuotaCache) -> Vec<f64> {
@@ -1823,11 +1916,11 @@ pub(crate) async fn run_refresh_inner(
             mask,
         )
         .await;
-        preserve_untargeted_channel_states(state, &mut snapshot, mask);
+        preserve_untargeted_channel_states(state, &cache, &mut snapshot, mask);
 
-        record_refresh_outcome(state, &cfg, &cache, &snapshot, mask, true);
+        let agy_auth_alert = record_refresh_outcome(state, &cfg, &cache, &snapshot, mask, true);
         record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
-        let committed = commit_snapshot(app, state, cache, history, snapshot);
+        let committed = commit_snapshot(app, state, cache, history, snapshot, agy_auth_alert);
         let _ = app.emit("refresh-status", "done");
         drop(guard);
 
@@ -1903,11 +1996,11 @@ pub(crate) async fn run_agy_targeted_refresh(app: &AppHandle, state: &Arc<AppSta
         &mut history,
     )
     .await;
-    preserve_untargeted_channel_states(state, &mut snapshot, TARGET_AGY);
+    preserve_untargeted_channel_states(state, &cache, &mut snapshot, TARGET_AGY);
 
-    record_refresh_outcome(state, &cfg, &cache, &snapshot, TARGET_AGY, false);
+    let agy_auth_alert = record_refresh_outcome(state, &cfg, &cache, &snapshot, TARGET_AGY, false);
     record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
-    let committed = commit_snapshot(app, state, cache, history, snapshot);
+    let committed = commit_snapshot(app, state, cache, history, snapshot, agy_auth_alert);
     drop(guard);
     drain_pending_refresh(app, state);
     committed
@@ -2776,10 +2869,10 @@ async fn calibrate_all_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSna
     .await;
 
     let targets = enabled_refresh_mask(&cfg);
-    preserve_untargeted_channel_states(state, &mut snapshot, targets);
-    record_refresh_outcome(state, &cfg, &cache, &snapshot, targets, true);
+    preserve_untargeted_channel_states(state, &cache, &mut snapshot, targets);
+    let agy_auth_alert = record_refresh_outcome(state, &cfg, &cache, &snapshot, targets, true);
     record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
-    let committed = commit_snapshot(app, state, cache, history, snapshot);
+    let committed = commit_snapshot(app, state, cache, history, snapshot, agy_auth_alert);
     drop(guard);
     drain_pending_refresh(app, state);
     committed
@@ -2862,7 +2955,8 @@ fn open_login_browser(
                     let _ = app_bg.emit("login-status", "done");
                     return;
                 }
-            } else if cdp::check_login_ready_on_port(port).await {
+            }
+            if cdp::check_login_ready_on_port(port).await {
                 consecutive_ready += 1;
                 if consecutive_ready >= 2 {
                     let _ = app_bg.emit("login-status", "calibrating");
@@ -3347,6 +3441,8 @@ fn main() {
         wb_billing: Mutex::new(wb_billing_cache),
         wb_login_watching: AtomicBool::new(false),
         last_pricing_try_secs: AtomicU64::new(0),
+        agy_auth_fail_streak: AtomicU32::new(0),
+        agy_auth_alerted: AtomicBool::new(false),
     });
 
     let state_for_setup = Arc::clone(&state);

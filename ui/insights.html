@@ -832,7 +832,28 @@
   }
   .pool-card.dimmed,
   .pool-card.spotlight-dim { opacity: 0.30; }
-  .pc-top { display: flex; justify-content: space-between; align-items: center; font-size: 10.6px; font-weight: 600; }
+  .pool-stale-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 14px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 8.6px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: rgba(244, 63, 94, 0.16);
+    border: 1px solid rgba(244, 63, 94, 0.42);
+    color: #FDA4AF;
+  }
+  body.native-backdrop.native-light .pool-stale-badge,
+  body:not(.native-backdrop).lg-light .pool-stale-badge {
+    background: rgba(225, 29, 72, 0.12);
+    border-color: rgba(225, 29, 72, 0.34);
+    color: #BE123C;
+  }
+  .pc-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 10.6px; font-weight: 600; }
   .pc-quota-rows { display: flex; flex-direction: column; gap: 3px; }
   .pc-q-row { display: grid; grid-template-columns: minmax(34px, auto) 1fr minmax(40px, auto); align-items: center; gap: 5px; }
   .pc-q-lbl { font-family: var(--mono-font); font-size: 8.8px; color: var(--text-muted); white-space: nowrap; flex-shrink: 0; min-width: 34px; }
@@ -2299,7 +2320,7 @@ let latestWbSummary = null;
 let latestWbBilling = null;
 let wbTabEnabled = false;
 const expandedModels = new Set();
-const expandedModelShowAll = new Set();
+const expandedModelLimits = new Map();
 
 function applyWindowMaterial(mat) {
   currentMaterial = mat || "liquid_glass";
@@ -3721,14 +3742,20 @@ if (window.__TAURI__) {
     requestAnimationFrame(rerenderChartsForTheme);
   });
 
+  let resizeTimer = 0;
   let resizeRaf = 0;
   window.addEventListener("resize", () => {
     if (isWindowHidden) return;
-    if (resizeRaf) cancelAnimationFrame(resizeRaf);
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = 0;
-      rerenderChartsForTheme();
-    });
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = 0;
+      if (isWindowHidden) return;
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        rerenderChartsForTheme();
+      });
+    }, 120);
   });
 
   (async () => {

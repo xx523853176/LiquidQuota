@@ -212,8 +212,9 @@ function renderTurnExpandHtml(m, d, expKey) {
     return `<div class="turn-note">该时间范围内暂无逐轮明细（或超出 365 天保留范围）</div>`;
   }
 
-  const isShowAll = expandedModelShowAll.has(expKey);
-  const shown = isShowAll ? turns : turns.slice(0, 10);
+  const shownLimit = Number(expandedModelLimits.get(expKey) || 10);
+  const shown = turns.slice(0, shownLimit);
+  const remainingCount = Math.max(0, turns.length - shown.length);
   const isWb = m.source === "wb" || m.pool === "wb";
   const avgHit = Number(m.cache_hit_pct || 0);
   const summaryCost = isWb
@@ -221,7 +222,7 @@ function renderTurnExpandHtml(m, d, expKey) {
     : `累计估算 $${Number(m.equiv_usd || 0).toFixed(2)}`;
   const summaryBar = `
     <div class="turn-summary-bar">
-      <span>${esc(m.display_name || m.model_id)} · ${isShowAll ? `全部 ${turns.length} 轮明细` : `近 ${shown.length} 轮明细`}（共 ${turns.length} 轮 · 平均命中率 ${avgHit.toFixed(1)}% · ${summaryCost}）</span>
+      <span>${esc(m.display_name || m.model_id)} · 近 ${shown.length} 轮明细（共 ${turns.length} 轮 · 平均命中率 ${avgHit.toFixed(1)}% · ${summaryCost}）</span>
     </div>
   `;
 
@@ -252,12 +253,21 @@ function renderTurnExpandHtml(m, d, expKey) {
     </tr>`;
   }).join("");
 
-  const footerMoreHtml = turns.length > 10 && !isShowAll
+  const collapseBtnHtml = shownLimit > 10
+    ? `<button type="button" class="tool-btn" data-collapse-turns="${esc(expKey)}">收起至 10 轮</button>`
+    : "";
+  const footerMoreHtml = remainingCount > 0
     ? `<div class="turn-more-row">
-        <span style="font-size:9.6px;color:var(--text-muted);">仅展示最近 ${shown.length} 轮，缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</span>
-        <button type="button" class="tool-btn" data-expand-all-turns="${esc(expKey)}">展开全部（共 ${turns.length} 轮）</button>
+        <span style="font-size:9.6px;color:var(--text-muted);">当前展示最近 ${shown.length} / ${turns.length} 轮，缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</span>
+        <span style="display:inline-flex;align-items:center;gap:6px;">
+          ${collapseBtnHtml}
+          <button type="button" class="tool-btn" data-expand-more-turns="${esc(expKey)}">加载更多 100 轮（剩余 ${remainingCount} 轮）</button>
+        </span>
       </div>`
-    : `<div class="turn-note">共 ${turns.length} 轮 · 缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</div>`;
+    : `<div class="turn-more-row">
+        <span style="font-size:9.6px;color:var(--text-muted);">共 ${turns.length} 轮 · 缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</span>
+        ${collapseBtnHtml}
+      </div>`;
 
   return `
     ${summaryBar}
@@ -386,9 +396,17 @@ function renderModelsTab(d) {
   `;
 
   document.getElementById("modelTableBody")?.addEventListener("click", (e) => {
-    const moreBtn = e.target.closest("[data-expand-all-turns]");
+    const moreBtn = e.target.closest("[data-expand-more-turns]");
     if (moreBtn) {
-      expandedModelShowAll.add(moreBtn.dataset.expandAllTurns);
+      const k = moreBtn.dataset.expandMoreTurns;
+      const cur = Number(expandedModelLimits.get(k) || 10);
+      expandedModelLimits.set(k, cur + 100);
+      renderModelsTab(d);
+      return;
+    }
+    const collapseBtn = e.target.closest("[data-collapse-turns]");
+    if (collapseBtn) {
+      expandedModelLimits.delete(collapseBtn.dataset.collapseTurns);
       renderModelsTab(d);
       return;
     }

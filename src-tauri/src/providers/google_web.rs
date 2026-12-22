@@ -1689,7 +1689,43 @@ pub fn default_channel_states(data_dir: &Path, cache: &QuotaCache) -> ChannelSta
         gemini: state_for(gem_sess, gem_cached),
         agy: state_for(agy_sess, agy_cached),
         studio: state_for(st_sess, st_cached),
+        ..Default::default()
     }
+}
+
+pub fn sync_source_channel_meta(
+    src: &mut SourceView,
+    ch_state: &str,
+    ch_err: &str,
+    live_mode: &str,
+    updated_at: f64,
+) {
+    let is_live = ch_state == "已直连";
+    src.status = if is_live {
+        "live".to_string()
+    } else if ch_state == "需登录" {
+        "need_login".to_string()
+    } else {
+        "cache".to_string()
+    };
+    src.mode = if is_live {
+        if live_mode.trim().is_empty() {
+            "api".to_string()
+        } else {
+            live_mode.to_string()
+        }
+    } else if src.has_data {
+        "cache".to_string()
+    } else {
+        String::new()
+    };
+    src.stale = !is_live && src.has_data;
+    src.error = if is_live {
+        String::new()
+    } else {
+        ch_err.to_string()
+    };
+    src.updated_at = updated_at;
 }
 
 fn extract_plan_badge(plan_name: &str) -> String {
@@ -1726,6 +1762,7 @@ pub fn build_snapshot(
     let has_gem_sess = data_dir.join("api_session.json").is_file();
     let has_agy_sess = data_dir.join("agy_session.json").is_file();
     let has_studio_sess = data_dir.join("aistudio_session.json").is_file();
+    let channels = channels.unwrap_or_else(|| default_channel_states(data_dir, cache));
 
     let mut sources = Vec::new();
 
@@ -1747,7 +1784,7 @@ pub fn build_snapshot(
         };
         let cur_exh = has_data && cur.is_some() && cache.current_exhausted;
         let wk_exh = has_data && wk.is_some() && cache.weekly_exhausted;
-        sources.push(SourceView {
+        let mut view = SourceView {
             id: "gem".to_string(),
             name: "Gemini".to_string(),
             short: "Gem".to_string(),
@@ -1775,7 +1812,16 @@ pub fn build_snapshot(
             status_hint: hint,
             last_delta,
             history: hist,
-        });
+            ..Default::default()
+        };
+        sync_source_channel_meta(
+            &mut view,
+            &channels.gemini,
+            &channels.gemini_err,
+            &cache.mode,
+            cache.updated_at,
+        );
+        sources.push(view);
     }
 
     if cfg.show_ag_gemini {
@@ -1796,7 +1842,7 @@ pub fn build_snapshot(
         };
         let cur_exh = has_data && cur.is_some() && cache.agy.gem_cur_exhausted;
         let wk_exh = has_data && wk.is_some() && cache.agy.gem_wk_exhausted;
-        sources.push(SourceView {
+        let mut view = SourceView {
             id: "ag_gem".to_string(),
             name: "Antigravity · Gemini".to_string(),
             short: "AG·G".to_string(),
@@ -1824,7 +1870,16 @@ pub fn build_snapshot(
             status_hint: hint,
             last_delta,
             history: hist,
-        });
+            ..Default::default()
+        };
+        sync_source_channel_meta(
+            &mut view,
+            &channels.agy,
+            &channels.agy_err,
+            &cache.agy.mode,
+            cache.agy.updated_at,
+        );
+        sources.push(view);
     }
 
     if cfg.show_ag_cg {
@@ -1845,7 +1900,7 @@ pub fn build_snapshot(
         };
         let cur_exh = has_data && cur.is_some() && cache.agy.cg_cur_exhausted;
         let wk_exh = has_data && wk.is_some() && cache.agy.cg_wk_exhausted;
-        sources.push(SourceView {
+        let mut view = SourceView {
             id: "ag_cg".to_string(),
             name: "Antigravity · Claude & GPT".to_string(),
             short: "AG·C".to_string(),
@@ -1873,7 +1928,16 @@ pub fn build_snapshot(
             status_hint: hint,
             last_delta,
             history: hist,
-        });
+            ..Default::default()
+        };
+        sync_source_channel_meta(
+            &mut view,
+            &channels.agy,
+            &channels.agy_err,
+            &cache.agy.mode,
+            cache.agy.updated_at,
+        );
+        sources.push(view);
     }
 
     if cfg.show_studio {
@@ -1905,7 +1969,7 @@ pub fn build_snapshot(
             cache.studio.peak_metric.as_str()
         };
         let cur_exh = has_data && cache.studio.peak_exhausted;
-        sources.push(SourceView {
+        let mut view = SourceView {
             id: "studio".to_string(),
             name: "AI Studio".to_string(),
             short: "API".to_string(),
@@ -1929,7 +1993,16 @@ pub fn build_snapshot(
             status_hint: hint,
             last_delta,
             history: hist,
-        });
+            ..Default::default()
+        };
+        sync_source_channel_meta(
+            &mut view,
+            &channels.studio,
+            &channels.studio_err,
+            &cache.studio.mode,
+            cache.studio.updated_at,
+        );
+        sources.push(view);
     }
 
     let win_val_for = |s: &SourceView| -> Option<(f64, bool)> {
@@ -1988,8 +2061,6 @@ pub fn build_snapshot(
         .updated_at
         .max(cache.agy.updated_at)
         .max(cache.studio.updated_at);
-
-    let channels = channels.unwrap_or_else(|| default_channel_states(data_dir, cache));
 
     QuotaSnapshot {
         status: status.to_string(),
@@ -2220,6 +2291,7 @@ fn apply_cdp_batch_result(
                 *any_ok = true;
                 *any_session = true;
                 channels.gemini = "已直连".to_string();
+                channels.gemini_err.clear();
                 apply_gem_extract(cache, history, flash_ids, g, "cdp+api");
             }
             Err(e) => {
@@ -2227,11 +2299,13 @@ fn apply_cdp_batch_result(
                     *any_auth_fail = true;
                     channels.gemini = "需登录".to_string();
                 }
-                if let Some(d_err) = gem_direct_err {
-                    errors.push(format!("{d_err} -> {e}"));
+                let combined = if let Some(d_err) = gem_direct_err {
+                    format!("{d_err} -> {e}")
                 } else {
-                    errors.push(e);
-                }
+                    e
+                };
+                channels.gemini_err = combined.clone();
+                errors.push(combined);
             }
         }
     }
@@ -2242,6 +2316,7 @@ fn apply_cdp_batch_result(
                 *any_ok = true;
                 *any_session = true;
                 channels.agy = "已直连".to_string();
+                channels.agy_err.clear();
                 apply_agy_cache(cfg, cache, history, flash_ids, a);
             }
             Err(e) => {
@@ -2249,11 +2324,13 @@ fn apply_cdp_batch_result(
                     *any_auth_fail = true;
                     channels.agy = "需登录".to_string();
                 }
-                if let Some(d_err) = agy_direct_err {
-                    errors.push(format!("{d_err} -> {e}"));
+                let combined = if let Some(d_err) = agy_direct_err {
+                    format!("{d_err} -> {e}")
                 } else {
-                    errors.push(e);
-                }
+                    e
+                };
+                channels.agy_err = combined.clone();
+                errors.push(combined);
             }
         }
     }
@@ -2264,6 +2341,7 @@ fn apply_cdp_batch_result(
                 *any_ok = true;
                 *any_session = true;
                 channels.studio = "已直连".to_string();
+                channels.studio_err.clear();
                 apply_studio_cache(cache, history, flash_ids, s);
             }
             Err(e) => {
@@ -2271,11 +2349,13 @@ fn apply_cdp_batch_result(
                     *any_auth_fail = true;
                     channels.studio = "需登录".to_string();
                 }
-                if let Some(d_err) = studio_direct_err {
-                    errors.push(format!("{d_err} -> {e}"));
+                let combined = if let Some(d_err) = studio_direct_err {
+                    format!("{d_err} -> {e}")
                 } else {
-                    errors.push(e);
-                }
+                    e
+                };
+                channels.studio_err = combined.clone();
+                errors.push(combined);
             }
         }
     }
@@ -2378,6 +2458,7 @@ pub async fn refresh_direct_subset(
             any_ok = true;
             any_session = true;
             channels.gemini = "已直连".to_string();
+            channels.gemini_err.clear();
             apply_gem_extract(cache, history, &mut flash_ids, g, "api");
             false
         }
@@ -2388,6 +2469,7 @@ pub async fn refresh_direct_subset(
         }
         AttemptOutcome::RateLimited(msg) => {
             any_session = true;
+            channels.gemini_err = msg.clone();
             errors.push(msg);
             false
         }
@@ -2405,11 +2487,13 @@ pub async fn refresh_direct_subset(
             any_ok = true;
             any_session = true;
             channels.agy = "已直连".to_string();
+            channels.agy_err.clear();
             apply_agy_cache(cfg, cache, history, &mut flash_ids, a);
             false
         }
         AttemptOutcome::RateLimited(msg) => {
             any_session = true;
+            channels.agy_err = msg.clone();
             errors.push(msg);
             false
         }
@@ -2427,11 +2511,13 @@ pub async fn refresh_direct_subset(
             any_ok = true;
             any_session = true;
             channels.studio = "已直连".to_string();
+            channels.studio_err.clear();
             apply_studio_cache(cache, history, &mut flash_ids, s);
             false
         }
         AttemptOutcome::RateLimited(msg) => {
             any_session = true;
+            channels.studio_err = msg.clone();
             errors.push(msg);
             false
         }

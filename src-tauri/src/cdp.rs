@@ -2194,6 +2194,104 @@ async fn calibrate_gemini_on_cdp(
     })
 }
 
+async fn eval_agy_nav_models(cdp: &mut MiniCdpClient) -> (String, String) {
+    let nav_res = cdp
+        .call(
+            "Runtime.evaluate",
+            json!({
+                "expression": AGY_NAV_MODELS_JS,
+                "awaitPromise": true,
+                "returnByValue": true
+            }),
+            Duration::from_secs(16),
+        )
+        .await;
+    nav_res
+        .ok()
+        .and_then(|v| v.get("result")?.get("result")?.get("value").cloned())
+        .map(|v| {
+            let s = v
+                .get("sHit")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let m = v
+                .get("mHit")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            (s, m)
+        })
+        .unwrap_or_default()
+}
+
+fn has_agy_quota_summary_finished(cdp: &MiniCdpClient) -> bool {
+    let q_rids: HashSet<&str> = cdp
+        .events
+        .iter()
+        .filter(|ev| ev.get("method").and_then(|v| v.as_str()) == Some("Network.requestWillBeSent"))
+        .filter_map(|ev| {
+            let p = ev.get("params")?;
+            let u = p.get("request")?.get("url")?.as_str()?;
+            if u.contains("GetUserQuotaSummary") {
+                p.get("requestId")?.as_str()
+            } else {
+                None
+            }
+        })
+        .collect();
+    cdp.events.iter().any(|ev| {
+        ev.get("method").and_then(|v| v.as_str()) == Some("Network.loadingFinished")
+            && ev
+                .get("params")
+                .and_then(|p| p.get("requestId"))
+                .and_then(|v| v.as_str())
+                .map(|rid| q_rids.contains(rid))
+                .unwrap_or(false)
+    })
+}
+
+async fn poll_agy_quota_summary(cdp: &mut MiniCdpClient, rounds: usize) -> bool {
+    if has_agy_quota_summary_finished(cdp) {
+        return true;
+    }
+    for _ in 0..rounds {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let _ = cdp
+            .call(
+                "Runtime.evaluate",
+                json!({ "expression": "1", "returnByValue": true }),
+                Duration::from_secs(3),
+            )
+            .await;
+        if has_agy_quota_summary_finished(cdp) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn is_agy_on_login_page(cdp: &mut MiniCdpClient) -> bool {
+    let Ok(chk) = cdp
+        .call(
+            "Runtime.evaluate",
+            json!({ "expression": READY_CHECK_JS, "returnByValue": true }),
+            Duration::from_secs(2),
+        )
+        .await
+    else {
+        return false;
+    };
+    let url = chk
+        .get("result")
+        .and_then(|r| r.get("result"))
+        .and_then(|r| r.get("value"))
+        .and_then(|v| v.get("url"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    is_google_login_url(url)
+}
+
 async fn calibrate_agy_on_cdp(
     cdp: &mut MiniCdpClient,
     data_dir: &Path,
@@ -2262,71 +2360,27 @@ async fn calibrate_agy_on_cdp(
         }
     }
 
-    let nav_res = cdp
-        .call(
-            "Runtime.evaluate",
-            json!({
-                "expression": AGY_NAV_MODELS_JS,
-                "awaitPromise": true,
-                "returnByValue": true
-            }),
-            Duration::from_secs(16),
-        )
-        .await;
-    let (s_hit, m_hit) = nav_res
-        .ok()
-        .and_then(|v| v.get("result")?.get("result")?.get("value").cloned())
-        .map(|v| {
-            let s = v
-                .get("sHit")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-            let m = v
-                .get("mHit")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-            (s, m)
-        })
-        .unwrap_or_default();
-
-    for _ in 0..24 {
-        tokio::time::sleep(Duration::from_millis(350)).await;
-        let _ = cdp
-            .call(
-                "Runtime.evaluate",
-                json!({ "expression": "1", "returnByValue": true }),
-                Duration::from_secs(3),
-            )
-            .await;
-
-        let q_rids: HashSet<&str> = cdp
-            .events
-            .iter()
-            .filter(|ev| ev.get("method").and_then(|v| v.as_str()) == Some("Network.requestWillBeSent"))
-            .filter_map(|ev| {
-                let p = ev.get("params")?;
-                let u = p.get("request")?.get("url")?.as_str()?;
-                if u.contains("GetUserQuotaSummary") {
-                    p.get("requestId")?.as_str()
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let has_fin = cdp.events.iter().any(|ev| {
-            ev.get("method").and_then(|v| v.as_str()) == Some("Network.loadingFinished")
-                && ev
-                    .get("params")
-                    .and_then(|p| p.get("requestId"))
-                    .and_then(|v| v.as_str())
-                    .map(|rid| q_rids.contains(rid))
-                    .unwrap_or(false)
-        });
-        if has_fin {
-            break;
+    let (mut s_hit, mut m_hit) = eval_agy_nav_models(cdp).await;
+    let brief_rounds = if m_hit.is_empty() { 6 } else { 12 };
+    if !poll_agy_quota_summary(cdp, brief_rounds).await {
+        if is_agy_on_login_page(cdp).await {
+            logs.push("[agy] NEED_LOGIN after_nav_models".to_string());
+            return Err(EXPIRED_LOGIN_MSG.to_string());
         }
+        let s_dbg = if s_hit.is_empty() { "none" } else { s_hit.as_str() };
+        let m_dbg = if m_hit.is_empty() { "none" } else { m_hit.as_str() };
+        logs.push(format!(
+            "[agy] retry_nav_models=1 prev_sHit={s_dbg} prev_mHit={m_dbg}"
+        ));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let (s_retry, m_retry) = eval_agy_nav_models(cdp).await;
+        if !s_retry.is_empty() {
+            s_hit = s_retry;
+        }
+        if !m_retry.is_empty() {
+            m_hit = m_retry;
+        }
+        let _ = poll_agy_quota_summary(cdp, 24).await;
     }
 
     let mut req_map: HashMap<String, Value> = HashMap::new();

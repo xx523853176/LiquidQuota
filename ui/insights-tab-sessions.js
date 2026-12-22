@@ -186,11 +186,25 @@ function renderFlowTab(d) {
       `
       : "";
 
+    const srcMeta = Array.isArray(latestSnap?.sources)
+      ? latestSnap.sources.find((s) => s.id === p.id)
+      : null;
+    const isPoolStale = Boolean(srcMeta) && (
+      srcMeta.status === "need_login"
+      || (Boolean(srcMeta.stale) && (srcMeta.status === "cache" || Boolean(String(srcMeta.error || "").trim())))
+    );
+    const staleTip = isPoolStale
+      ? `${p.name} 登录已过期（当前显示旧缓存）。右键挂件 → 偏好设置 → 点击蓝色「登录 / 切换账号」重新登录即可恢复`
+      : "";
+    const staleBadgeHtml = isPoolStale
+      ? `<span class="pool-stale-badge" title="${esc(staleTip)}">旧缓存 · 需重登</span>`
+      : "";
+
     return `
       <div class="pool-card ${isAct ? "active" : ""} ${isSpot ? "spotlight" : ""} ${isDim ? "dimmed" : ""}" id="poolCard_${p.id}" data-pool-card="${p.id}">
         <div class="pc-top">
-          <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pool-dot" style="background:${p.col}"></span>${p.name}</span>
-          <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);">${fmtTok(pTok)}</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;"><span class="pool-dot" style="background:${p.col}"></span>${p.name}${staleBadgeHtml}</span>
+          <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);flex-shrink:0;">${fmtTok(pTok)}</span>
         </div>
         <div class="pc-quota-rows">
           <div class="pc-q-row" title="5h 重置 ${esc(qm.curReset)}">

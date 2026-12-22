@@ -1824,7 +1824,7 @@ let currentConfig = {
   bubble_on_idle: true,
   screenshot_hotkey: "Ctrl+Shift+S",
 };
-let lastChannels = { gemini: "需登录", agy: "需登录", studio: "需登录" };
+let lastChannels = { gemini: "需登录", agy: "需登录", studio: "需登录", gemini_err: "", agy_err: "", studio_err: "" };
 let lastSnap = null;
 let loginState = ""; // "", "waiting", "calibrating"
 let isSyncing = false;
@@ -1953,6 +1953,24 @@ function setStatusMsg(msg, kind = "") {
   statusMsgEl.className = kind ? `status-msg ${kind}` : "status-msg";
 }
 
+function isAuthFailureText(rawErr) {
+  return /401|403|GetUserQuotaSummary|NEED_LOGIN|需登录|过期/i.test(String(rawErr || ""));
+}
+
+function formatFriendlyChannelError(rawErr) {
+  const txt = String(rawErr || "").trim();
+  if (!txt) return "";
+  if (isAuthFailureText(txt)) {
+    const parts = [];
+    if (/Antigravity|GetUserQuotaSummary|\bagy\b/i.test(txt)) parts.push("Antigravity");
+    if (/Gemini(?!\s*Web\s*ok)/i.test(txt) && !/Antigravity/i.test(txt)) parts.push("Gemini Web");
+    if (/AI\s*Studio|studio/i.test(txt)) parts.push("AI Studio");
+    const who = parts.length > 0 ? parts.join(" / ") : "账号";
+    return `${who} 登录已过期，请点击上方蓝色「登录 / 切换账号」按钮重新登录即可恢复`;
+  }
+  return txt;
+}
+
 function applySnapshotMessage(snap, fallbackOk = "") {
   if (!snap) {
     if (fallbackOk) setStatusMsg(fallbackOk, "ok");
@@ -1961,39 +1979,49 @@ function applySnapshotMessage(snap, fallbackOk = "") {
   const msg = (snap.message || "").trim();
   if (msg) {
     const isErr = snap.status === "need_login"
-      || /失败|错误|超时|未登录|NEED_LOGIN|HTTP\s*[45]/i.test(msg);
-    setStatusMsg(msg, isErr ? "err" : "info");
+      || /失败|错误|超时|未登录|NEED_LOGIN|HTTP\s*[45]|GetUserQuotaSummary/i.test(msg);
+    const friendly = formatFriendlyChannelError(msg);
+    setStatusMsg(friendly, isErr ? "err" : "info");
+    statusMsgEl.title = friendly !== msg ? msg : "";
   } else if (fallbackOk) {
     setStatusMsg(fallbackOk, "ok");
+    statusMsgEl.title = "";
   } else if (snap.status === "live") {
     setStatusMsg("已直连同步", "ok");
+    statusMsgEl.title = "";
   } else if (snap.status === "cached") {
     setStatusMsg("使用本地缓存", "info");
+    statusMsgEl.title = "";
   } else {
     setStatusMsg("就绪");
+    statusMsgEl.title = "";
   }
 }
 
-function applyBadge(el, state) {
+function applyBadge(el, state, errText = "") {
   const s = state || "需登录";
+  const errStr = String(errText || "").trim();
+  const isAuthCached = s === "缓存" && isAuthFailureText(errStr);
+  const label = isAuthCached ? "需重登" : s;
   el.innerHTML = "";
   const sp = document.createElement("span");
-  sp.textContent = s;
+  sp.textContent = label;
   el.appendChild(sp);
   el.className = "ch-badge";
-  if (s === "已直连") el.classList.add("live");
-  else if (s === "缓存") el.classList.add("cached");
-  else if (s === "登录中..." || s === "校准中...") el.classList.add("active");
+  if (label === "已直连") el.classList.add("live");
+  else if (label === "缓存") el.classList.add("cached");
+  else if (label === "登录中..." || label === "校准中...") el.classList.add("active");
   else el.classList.add("warn");
+  el.title = errStr ? `${formatFriendlyChannelError(errStr)}\n(${errStr})` : "";
 }
 
 function renderChannels() {
   const override = loginState === "waiting"
     ? "登录中..."
     : (loginState === "calibrating" ? "校准中..." : null);
-  applyBadge(document.getElementById("chGem"), override || lastChannels.gemini);
-  applyBadge(document.getElementById("chAgy"), override || lastChannels.agy);
-  applyBadge(document.getElementById("chStudio"), override || lastChannels.studio);
+  applyBadge(document.getElementById("chGem"), override || lastChannels.gemini, override ? "" : lastChannels.gemini_err);
+  applyBadge(document.getElementById("chAgy"), override || lastChannels.agy, override ? "" : lastChannels.agy_err);
+  applyBadge(document.getElementById("chStudio"), override || lastChannels.studio, override ? "" : lastChannels.studio_err);
   updateAcctHealth();
 }
 
@@ -2014,9 +2042,9 @@ function updateAcctHealth() {
   const el = document.getElementById("acctHealth");
   if (!el) return;
   const googleChans = [
-    { on: Boolean(currentConfig.show_gemini), s: lastChannels.gemini },
-    { on: Boolean(currentConfig.show_ag_gemini || currentConfig.show_ag_cg), s: lastChannels.agy },
-    { on: Boolean(currentConfig.show_studio), s: lastChannels.studio },
+    { on: Boolean(currentConfig.show_gemini), s: lastChannels.gemini, err: lastChannels.gemini_err || "" },
+    { on: Boolean(currentConfig.show_ag_gemini || currentConfig.show_ag_cg), s: lastChannels.agy, err: lastChannels.agy_err || "" },
+    { on: Boolean(currentConfig.show_studio), s: lastChannels.studio, err: lastChannels.studio_err || "" },
   ].filter((x) => x.on);
   const wbOn = Boolean(currentConfig.show_workbuddy);
   const totalOn = googleChans.length + (wbOn ? 1 : 0);
@@ -2029,11 +2057,15 @@ function updateAcctHealth() {
   const googleKnown = googleChans.some((x) => x.s && x.s !== "需登录" && x.s !== "—");
   const wbKnown = wbOn && wbBillingCache !== null;
   const known = googleKnown || wbKnown;
-  const badGoogle = googleChans.filter((x) => !x.s || x.s === "需登录" || x.s === "—").length;
+  const isChanAuthBad = (x) => !x.s || x.s === "需登录" || x.s === "—" || (x.s === "缓存" && isAuthFailureText(x.err));
+  const isChanAnyBad = (x) => isChanAuthBad(x) || (x.s === "缓存" && Boolean(String(x.err || "").trim()));
+  const authBadGoogle = googleChans.filter(isChanAuthBad).length;
+  const anyBadGoogle = googleChans.filter(isChanAnyBad).length;
   const badWb = (wbOn && (!wbBillingCache || !wbBillingCache.logged_in)) ? 1 : 0;
-  const bad = badGoogle + badWb;
-  if (bad > 0) {
-    el.textContent = `${bad} 项需登录`;
+  const badAuth = authBadGoogle + badWb;
+  const badAny = anyBadGoogle + badWb;
+  if (badAny > 0) {
+    el.textContent = badAuth > 0 ? `${badAuth} 项需重新登录` : `${badAny} 项同步异常`;
     el.className = "acct-health warn";
     if (known) acctInitDone = true;
     if (!acctUserToggled) applyAcctExpanded(true);

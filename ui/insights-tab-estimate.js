@@ -397,8 +397,13 @@ function renderEstimateTab(d) {
               const tdTipAttr = rateEmptyTip ? ` title="${esc(rateEmptyTip)}"` : "";
               const nom = m.nominal_multiplier;
               const est = m.est_multiplier;
+              const hasNom = nom !== null && nom !== undefined && Number.isFinite(Number(nom)) && Number(nom) >= 0;
+              const isFreeModel = (hasNom && Number(nom) === 0)
+                || (/(?:^|[-_])free(?:$|[-_\s(])/i.test(`${m.model || ""} ${m.display_name || ""}`) && Number(m.credits || 0) <= 0);
               let multHtml = `<span style="color:var(--text-muted);">—</span>`;
-              if (est !== null && est !== undefined && Number.isFinite(Number(est))) {
+              if (isFreeModel) {
+                multHtml = `<span class="mult-pill base" title="官方免费模型（0 积分）">免费 (x0)</span>`;
+              } else if (est !== null && est !== undefined && Number.isFinite(Number(est))) {
                 const estStr = `x${Number(est).toFixed(2)}`;
                 if (nom !== null && nom !== undefined && Number(nom) === 0) {
                   multHtml = `<span>${estStr} <span class="mult-dev ok">(标称 x0)</span></span>`;
@@ -419,7 +424,6 @@ function renderEstimateTab(d) {
                   multHtml = `<span>${estStr} <span class="mult-dev ok">(池内相对)</span></span>`;
                 }
               } else {
-                const hasNom = nom !== null && nom !== undefined && Number.isFinite(Number(nom)) && Number(nom) >= 0;
                 const nomPill = hasNom
                   ? (Number(nom) === 0
                       ? `<span class="mult-pill base">标称 x0</span>`
@@ -427,16 +431,16 @@ function renderEstimateTab(d) {
                   : "";
                 let reasonTxt;
                 let reasonTip;
-                if (hasNom && Number(nom) === 0) {
-                  reasonTxt = "免费标称";
-                  reasonTip = "官方标称为免费（x0）";
-                } else if (wbQualCount < 3) {
+                if (wbQualCount < 3) {
                   reasonTxt = `达标模型 ${wbQualCount}/3`;
                   reasonTip = `当前已达标 ${wbQualCount}/3 个模型（需 ≥3 个 R²≥60% 且样本≥6 的带标称模型后自动测算实测倍率）`;
                 } else if (fitObsCnt < 6) {
                   reasonTxt = `样本不足 ${fitObsCnt}/6`;
                   reasonTip = `池内已达标，当前模型已采集 ${fitObsCnt}/6 次样本（满 6 次后自动测算实测倍率）`;
-                } else if (m.r_squared === null || m.r_squared === undefined || !Number.isFinite(Number(m.r_squared)) || Number(m.r_squared) < 0.60) {
+                } else if (m.r_squared === null || m.r_squared === undefined || !Number.isFinite(Number(m.r_squared))) {
+                  reasonTxt = "暂无法拟合";
+                  reasonTip = "池内已达标，当前模型暂无有效统计拟合结果，暂不输出实测倍率";
+                } else if (Number(m.r_squared) < 0.60) {
                   reasonTxt = "拟合度偏低";
                   reasonTip = "池内已达标，当前模型统计拟合度 R² 偏低（需 R² ≥ 60%），暂不输出实测倍率";
                 } else if (!hasNom) {
@@ -449,6 +453,9 @@ function renderEstimateTab(d) {
                 const reasonHtml = `<span class="mult-dev ok" title="${esc(reasonTip)}">${reasonTxt}</span>`;
                 multHtml = nomPill ? `${nomPill} ${reasonHtml}` : reasonHtml;
               }
+              const fitCellHtml = isFreeModel
+                ? `<span class="fit-badge high" title="免费模型不消耗积分，无需拟合积分单价">免费</span>`
+                : renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared);
               return `
                 <tr>
                   <td title="${esc(m.model || m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:var(--c-wb)"></span>${esc(m.display_name || m.model || m.model_id)}</td>
@@ -457,7 +464,7 @@ function renderEstimateTab(d) {
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.out_per_m, "", rateEmptyTip)}</td>
                   <td><b>${fmtRatePerM(m.composite_per_m)}</b></td>
                   <td>${multHtml}</td>
-                  <td class="fit-td">${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
+                  <td class="fit-td">${fitCellHtml}</td>
                 </tr>
               `;
             }).join("");

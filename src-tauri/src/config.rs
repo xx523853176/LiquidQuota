@@ -589,6 +589,11 @@ pub struct SourceView {
     pub has_data: bool,
     pub has_session: bool,
     pub status_hint: String,
+    pub mode: String,
+    pub status: String,
+    pub stale: bool,
+    pub error: String,
+    pub updated_at: f64,
     pub history: Vec<[f64; 2]>,
     pub last_delta: String,
 }
@@ -599,6 +604,9 @@ pub struct ChannelStates {
     pub gemini: String,
     pub agy: String,
     pub studio: String,
+    pub gemini_err: String,
+    pub agy_err: String,
+    pub studio_err: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
