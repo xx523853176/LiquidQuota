@@ -2260,8 +2260,8 @@ function sortWbPackagesByExpire(packages) {
     .filter((p) => Number(p?.total || 0) > 0)
     .slice()
     .sort((a, b) => {
-      const ea = Number(a?.expire_at || 0);
-      const eb = Number(b?.expire_at || 0);
+      const ea = Number(a?.reset_at || a?.expire_at || 0);
+      const eb = Number(b?.reset_at || b?.expire_at || 0);
       if (ea > 0 && eb > 0) return ea - eb;
       if (ea > 0) return -1;
       if (eb > 0) return 1;
@@ -2269,18 +2269,21 @@ function sortWbPackagesByExpire(packages) {
     });
 }
 
-function fmtWbDaysLeft(ts) {
+function fmtWbDaysLeft(ts, isReset = false) {
   if (!ts) return "长期有效";
   const days = Math.ceil((ts * 1000 - Date.now()) / 86400000);
-  if (days < 0) return "已过期";
-  if (days === 0) return "今天到期";
+  if (days < 0) return isReset ? "即将刷新" : "已过期";
+  if (days === 0) return isReset ? "今天刷新" : "今天到期";
   return `剩 ${days} 天`;
 }
 
 function filterValidWbPackages(packages) {
   const nowMs = Date.now();
   const sorted = sortWbPackagesByExpire(packages);
-  const nonExpired = sorted.filter((p) => !p?.expire_at || Number(p.expire_at) * 1000 >= nowMs - 300000);
+  const nonExpired = sorted.filter((p) => {
+    const deadline = p?.reset_at || p?.expire_at;
+    return !deadline || Number(deadline) * 1000 >= nowMs - 300000;
+  });
   return nonExpired.length > 0 ? nonExpired : sorted;
 }
 
@@ -2299,8 +2302,10 @@ function buildWbMiniModel() {
       for (const p of pkgs) {
         const pt = Number(p.total || 0);
         const pu = p.used != null ? Number(p.used) : Math.max(0, pt - Number(p.remaining || 0));
-        const pe = p.expire_at
-          ? `${fmtWbMiniDate(p.expire_at)}（${fmtWbDaysLeft(p.expire_at)}）`
+        const pTs = p.reset_at || p.expire_at;
+        const pVerb = p.reset_at ? "刷新" : "到期";
+        const pe = pTs
+          ? `${fmtWbMiniDate(pTs)} ${pVerb}（${fmtWbDaysLeft(pTs, Boolean(p.reset_at))}）`
           : "长期有效";
         tipLines.push(`${p.name || "积分包"} · 已用 ${fmtWbMiniNum(pu)}/${fmtWbMiniNum(pt)} · ${pe}`);
       }
@@ -2315,6 +2320,8 @@ function buildWbMiniModel() {
       const r0 = p0.remaining != null ? Number(p0.remaining) : Math.max(0, t0 - u0);
       const usedPct = t0 > 0 ? Math.max(0, Math.min(100, (u0 / t0) * 100)) : 0;
       const exh = t0 > 0 && r0 <= 0;
+      const p0Ts = p0.reset_at || p0.expire_at;
+      const p0Verb = p0.reset_at ? "刷新" : "到期";
       return {
         hasData: true,
         hasPct: true,
@@ -2324,7 +2331,7 @@ function buildWbMiniModel() {
         barCol: barColor(usedPct, wbAcc, exh),
         txtCol: pctTextColor(usedPct, exh),
         lbl: "WB",
-        rst: p0.expire_at ? fmtWbMiniDate(p0.expire_at) : "长期",
+        rst: p0Ts ? `${fmtWbMiniDate(p0Ts)} ${p0Verb}` : "长期",
         hint: `余 ${fmtWbMiniNum(remTotal)} 分${pkgs.length > 1 ? ` · +${pkgs.length - 1}批` : ""}`,
         valTxt: `${usedPct.toFixed(1)}%`,
         shortValTxt: `${formatCompactPct(usedPct, exh)}%`,
@@ -2344,7 +2351,7 @@ function buildWbMiniModel() {
       barCol: hasPct ? barColor(usedPct, wbAcc, exh) : wbAcc,
       txtCol: hasPct ? pctTextColor(usedPct, exh) : "var(--text-1)",
       lbl: "WB",
-      rst: b.nearest_expire_at ? fmtWbMiniDate(b.nearest_expire_at) : "有效",
+      rst: b.nearest_expire_at ? `${fmtWbMiniDate(b.nearest_expire_at)} ${b.nearest_is_reset ? "刷新" : "到期"}` : "有效",
       hint: `余 ${fmtWbMiniNum(remTotal)} 分`,
       valTxt: hasPct ? `${usedPct.toFixed(1)}%` : `${fmtWbMiniNum(remTotal)}分`,
       shortValTxt: hasPct ? `${formatCompactPct(usedPct, exh)}%` : fmtWbMiniNum(remTotal),

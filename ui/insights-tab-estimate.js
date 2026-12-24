@@ -63,11 +63,18 @@ function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "", d
   return `<span class="fit-badge ${cls}" title="${esc(`${dualTip}${modeTag} · 基于 ${samples} 次样本拟合`)}">${pct}% (${samples})</span>`;
 }
 
-function fmtEstCapCell(tok, usd) {
+function fmtEstCapCell(tok, usd, pool) {
   const t = Number(tok || 0);
   if (!Number.isFinite(t) || t <= 0) return `<span style="color:var(--text-muted);">—</span>`;
   const u = Number(usd || 0);
-  return u > 0 ? `${fmtTok(t)} · $${u.toFixed(2)}` : fmtTok(t);
+  return u > 0 ? `${fmtTok(t)} · ${formatMoney(u, pool ? { pool } : {})}` : fmtTok(t);
+}
+
+function staleDaysFromTs(ts) {
+  const t = Number(ts || 0);
+  if (!Number.isFinite(t) || t <= 0) return 0;
+  const days = Math.floor((Date.now() / 1000 - t) / 86400);
+  return days > 30 ? days : 0;
 }
 
 function renderEstimateTab(d) {
@@ -96,7 +103,7 @@ function renderEstimateTab(d) {
   }
   const resolvedEstPool = activePool === "all" ? estFocusPool : activePool;
 
-  const capValStr = (c, isWeekly = false) => {
+  const capValStr = (c, isWeekly = false, pool = "") => {
     if (!isCapQualified(c)) {
       const cnt = Number(c?.total_samples || 0);
       const sumPct = Number(c?.total_sum_pct || 0);
@@ -106,7 +113,7 @@ function renderEstimateTab(d) {
     }
     const hasUsd = c.est_capacity_usd != null && Number(c.est_capacity_usd) > 0;
     if (hasUsd) {
-      return `≈ $${Number(c.est_capacity_usd).toFixed(2)}`;
+      return `≈ ${formatMoney(c.est_capacity_usd, pool ? { pool } : {})}`;
     }
     return `≈ ${fmtTok(c.est_capacity_tokens)}`;
   };
@@ -129,13 +136,15 @@ function renderEstimateTab(d) {
     const totalCnt = Number(c?.total_samples || 0);
     const winCnt = Number(c?.window_samples || 0) > 0 ? Number(c.window_samples) : totalCnt;
     const sumPct = Number(c?.total_sum_pct || 0);
+    const staleDays = staleDaysFromTs(c?.latest_sample_ts);
+    const staleTxt = staleDays > 0 ? ` · 上次样本距今 ${staleDays} 天，新对话后自动重校` : "";
     if (isCapQualified(c)) {
-      return `${planTxt ? planTxt + " · " : ""}${winTxt} · ${winCnt} 次校准`;
+      return `${planTxt ? planTxt + " · " : ""}${winTxt} · ${winCnt} 次校准${staleTxt}`;
     }
     const progTxt = winCnt < 3
       ? `${winCnt}/3 次校准`
       : (winCnt < 5 ? `${winCnt}/5 次校准` : `${winCnt} 次校准 (${sumPct.toFixed(1)}%)`);
-    return `${planTxt ? planTxt + " · " : ""}${winTxt} · 当前 ${progTxt}`;
+    return `${planTxt ? planTxt + " · " : ""}${winTxt} · 当前 ${progTxt}${staleTxt}`;
   };
   const capSlotTip = (c, isWeekly = false) => {
     const totalCnt = Number(c?.total_samples || 0);
@@ -180,11 +189,11 @@ function renderEstimateTab(d) {
         </div>
         <div class="cap-mini-dual">
           <div class="cap-slot" title="${esc(capSlotTip(c5, false))}">
-            <div class="cap-slot-top"><span class="cap-slot-lbl">5h 容量</span><span class="cap-slot-val">${capValStr(c5, false)}</span></div>
+            <div class="cap-slot-top"><span class="cap-slot-lbl">5h 容量</span><span class="cap-slot-val">${capValStr(c5, false, pid)}</span></div>
             <div class="cap-slot-sub" title="${esc(capSlotTip(c5, false))}">${capSubStr(c5, false)}</div>
           </div>
           <div class="cap-slot" title="${esc(capSlotTip(c7, true))}">
-            <div class="cap-slot-top"><span class="cap-slot-lbl">7d 容量</span><span class="cap-slot-val">${capValStr(c7, true)}</span></div>
+            <div class="cap-slot-top"><span class="cap-slot-lbl">7d 容量</span><span class="cap-slot-val">${capValStr(c7, true, pid)}</span></div>
             <div class="cap-slot-sub" title="${esc(capSlotTip(c7, true))}">${capSubStr(c7, true)}</div>
           </div>
         </div>
@@ -206,13 +215,10 @@ function renderEstimateTab(d) {
   ).length;
   const wbPerCreditValHtml = (() => {
     if (baseRate > 0) {
-      const mtokPerCredit = 1 / baseRate;
-      const mtokStr = mtokPerCredit >= 100
-        ? mtokPerCredit.toFixed(2)
-        : (mtokPerCredit >= 0.001 ? mtokPerCredit.toFixed(4) : Number(mtokPerCredit.toPrecision(4)).toString());
+      const tokPerCredit = 1_000_000 / baseRate;
       return {
-        val: `≈ ${mtokStr} MToken`,
-        sub: `约 ${(mtokPerCredit * 1000).toFixed(1)}K Token / 积分 · 1M ≈ ${baseRate.toFixed(1)} 积分（按标准高缓存配比折算）`,
+        val: `≈ ${fmtTok(tokPerCredit)} Tok`,
+        sub: `1M ≈ ${baseRate.toFixed(1)} 积分 · 95% 命中`,
       };
     }
     return {
@@ -230,7 +236,9 @@ function renderEstimateTab(d) {
           const total = Number(p.total || 0);
           const used = p.used != null ? Number(p.used) : Math.max(0, total - Number(p.remaining || 0));
           const rem = p.remaining != null ? Number(p.remaining) : Math.max(0, total - used);
-          const exp = p.expire_at ? `${wbBillingDate(p.expire_at)} 到期（${wbBillingDaysLeft(p.expire_at)}）` : "长期有效";
+          const pTs = p.reset_at || p.expire_at;
+          const pVerb = p.reset_at ? "刷新" : "到期";
+          const exp = pTs ? `${wbBillingDate(pTs)} ${pVerb}（${wbBillingDaysLeft(pTs, Boolean(p.reset_at))}）` : "长期有效";
           return `${p.name || "积分包"} · 已用 ${fmtWbShort(used)}/${fmtWbShort(total)}（余 ${fmtWbShort(rem)}）· ${exp}`;
         }),
       ].join("\n")
@@ -240,7 +248,9 @@ function renderEstimateTab(d) {
         ${wbSortedPkgs.map((p) => {
           const total = Number(p.total || 0);
           const used = p.used != null ? Number(p.used) : Math.max(0, total - Number(p.remaining || 0));
-          const exp = p.expire_at ? `${wbBillingDate(p.expire_at)} 到期 · ${wbBillingDaysLeft(p.expire_at)}` : "长期有效";
+          const pTs = p.reset_at || p.expire_at;
+          const pVerb = p.reset_at ? "刷新" : "到期";
+          const exp = pTs ? `${wbBillingDate(pTs)} ${pVerb} · ${wbBillingDaysLeft(pTs, Boolean(p.reset_at))}` : "长期有效";
           const tag = p.source === "paid" ? "付费" : p.source === "free" ? "免费/赠送" : "套餐";
           return `<div class="wb-batch-drawer-row">
             <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name || "积分包")} <span style="color:var(--text-3);">· ${tag}</span>${p.auto_renew ? ' <span style="color:var(--c-gem);">自动续</span>' : ""}</span>
@@ -324,16 +334,20 @@ function renderEstimateTab(d) {
                     ? "按当前池 7d/5h 倍率推算（该模型 7d 独立样本尚不足）"
                     : "");
               const cap7dTipAttr = cap7dTip ? ` title="${esc(cap7dTip)}"` : "";
+              const staleObsDays = staleDaysFromTs(m.latest_obs_ts);
+              const staleObsTag = staleObsDays > 0
+                ? `<div style="font-size:8.6px;color:var(--c-warn-txt);margin-top:2px;">上次样本距今 ${staleObsDays} 天，新对话后自动重校</div>`
+                : "";
               return `
                 <tr>
-                  <td title="${esc(m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${esc(m.display_name || m.model_id)}</td>
+                  <td title="${esc(m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${esc(m.display_name || m.model_id)}${staleObsTag}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.in_per_m, "%", rateEmptyTip)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.cache_per_m, "%", rateEmptyTip)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.out_per_m, "%", rateEmptyTip)}</td>
                   <td><b>${fmtRatePerM(m.composite_per_m, "%")}</b></td>
                   <td>${multHtml}</td>
-                  <td>${fmtEstCapCell(m.cap_5h_tokens, m.cap_5h_usd)}</td>
-                  <td${cap7dTipAttr}>${fmtEstCapCell(m.cap_7d_tokens, m.cap_7d_usd)}</td>
+                  <td>${fmtEstCapCell(m.cap_5h_tokens, m.cap_5h_usd, m.pool)}</td>
+                  <td${cap7dTipAttr}>${fmtEstCapCell(m.cap_7d_tokens, m.cap_7d_usd, m.pool)}</td>
                   <td class="fit-td">${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
                 </tr>
               `;
@@ -607,7 +621,10 @@ function wbBillingSlotHtml() {
   if (b && b.logged_in) {
     const sub = [];
     if (b.plan_name) sub.push(b.plan_name);
-    if (b.nearest_expire_at) sub.push(`${wbBillingDate(b.nearest_expire_at)} 到期（${wbBillingDaysLeft(b.nearest_expire_at)}）`);
+    if (b.nearest_expire_at) {
+      const nearVerb = b.nearest_is_reset ? "刷新" : "到期";
+      sub.push(`${wbBillingDate(b.nearest_expire_at)} ${nearVerb}（${wbBillingDaysLeft(b.nearest_expire_at, Boolean(b.nearest_is_reset))}）`);
+    }
     return `
       <div class="cap-slot">
         <div class="cap-slot-top"><span class="cap-slot-lbl">积分余额 / 到期</span><span class="cap-slot-val">${Number(b.remaining || 0).toFixed(1)} 积分</span></div>
@@ -629,7 +646,9 @@ function wbBillingBatchesHtml() {
   const rows = sorted.map((p) => {
     const total = Number(p.total || 0);
     const used = p.used != null ? Number(p.used) : Math.max(0, total - Number(p.remaining || 0));
-    const exp = p.expire_at ? `${wbBillingDate(p.expire_at)} 到期 · ${wbBillingDaysLeft(p.expire_at)}` : "长期有效";
+    const pTs = p.reset_at || p.expire_at;
+    const pVerb = p.reset_at ? "刷新" : "到期";
+    const exp = pTs ? `${wbBillingDate(pTs)} ${pVerb} · ${wbBillingDaysLeft(pTs, Boolean(p.reset_at))}` : "长期有效";
     const tag = p.source === "paid" ? "付费" : p.source === "free" ? "免费/赠送" : "套餐";
     return `<div class="wb-batch-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;font-size:11px;color:var(--text-2);font-variant-numeric:tabular-nums;">
       <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name || "积分包")} <span style="color:var(--text-3);">· ${tag}</span>${p.auto_renew ? ' <span style="color:var(--c-gem);">自动续</span>' : ""}</span>

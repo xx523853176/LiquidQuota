@@ -17,7 +17,9 @@ use std::sync::Mutex as StdMutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::analytics::{
-    compute_wb_empirical_multipliers, fit_three_rates_with_prior, RawCalibObs, ThreeRateFit,
+    compute_wb_empirical_multipliers_normalized, compute_wb_k_dispersion_pct,
+    estimate_weighted_composite_per_m, fit_three_rates_with_prior, median_f64, RawCalibObs,
+    ThreeRateFit,
 };
 use crate::models::UnifiedTurn;
 use crate::pricing::{
@@ -29,6 +31,7 @@ use chrono::{Local, TimeZone};
 #[derive(Clone, Debug, Default, PartialEq)]
 struct ReqMeta {
     model: String,
+    routed_model: Option<String>,
     thought_level: String,
     session_id: String,
     workspace_fallback: String,
@@ -140,6 +143,7 @@ pub struct WbRequestStat {
     pub cache_hit_pct: f64,
     pub steps: u32,
     pub api_equiv_usd: f64,
+    pub routed_model: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -169,6 +173,12 @@ pub struct WbDailyModelRate {
     pub r_squared: f64,
     pub display_r_squared: f64,
     pub sample_count: u32,
+    pub total_credits: f64,
+    pub api_equiv_usd: f64,
+    pub usd_per_credit: Option<f64>,
+    pub nominal_multiplier: Option<f64>,
+    pub low_sample: bool,
+    pub rate_quality: String,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -204,6 +214,7 @@ pub struct WorkbuddySummary {
     pub daily_model_rates: Vec<WbDailyModelRate>,
     pub tier_presets: Vec<WbTierPreset>,
     pub empirical_base_credits_per_m: Option<f64>,
+    pub k_dispersion_pct: Option<f64>,
     pub session_meta_map: HashMap<String, WbSessionMetaOut>,
 }
 
@@ -223,6 +234,8 @@ pub struct WorkbuddyTelemetry {
     last_wal_stamp: (u64, u128),
     has_scanned: bool,
     persisted_wb_sigs: HashMap<String, String>,
+    persisted_wb_nominals: HashMap<String, Option<f64>>,
+    persisted_wb_models: HashMap<String, String>,
     updated_at: f64,
     cached_summary: StdMutex<Option<WorkbuddySummary>>,
 }
@@ -233,6 +246,46 @@ fn normalize_thought_level(raw: &str) -> Option<String> {
         None
     } else {
         Some(t.to_string())
+    }
+}
+
+fn wb_route_tier_info(
+    req_model_id: &str,
+    req_model_name: &str,
+) -> Option<(&'static str, &'static str, f64)> {
+    for candidate in [req_model_id.trim(), req_model_name.trim()] {
+        if candidate.is_empty() {
+            continue;
+        }
+        if candidate.eq_ignore_ascii_case("deep-model") || candidate == "极致" {
+            return Some(("deep-model", "极致", 1.0));
+        }
+        if candidate.eq_ignore_ascii_case("balanced-model") || candidate == "均衡" {
+            return Some(("balanced-model", "均衡", 0.5));
+        }
+        if candidate.eq_ignore_ascii_case("fast-model") || candidate == "快速" {
+            return Some(("fast-model", "快速", 0.15));
+        }
+    }
+    None
+}
+
+fn is_wb_route_tier(model_id: &str) -> bool {
+    let base = base_model_id(model_id);
+    wb_route_tier_info(base, base).is_some()
+}
+
+fn normalize_routed_model_id(raw: &str) -> Option<String> {
+    let base = base_model_id(raw).trim();
+    if base.is_empty() || is_wb_route_tier(base) {
+        return None;
+    }
+    let low = base.to_ascii_lowercase();
+    let stripped = strip_common_model_prefix(&low).unwrap_or(low.as_str()).trim();
+    if stripped.is_empty() || is_wb_route_tier(stripped) {
+        None
+    } else {
+        Some(stripped.to_string())
     }
 }
 
@@ -249,9 +302,10 @@ fn wb_record_sig(
     ch: u64,
     po: u64,
     st: u32,
+    rm: &str,
 ) -> String {
     format!(
-        "{}|{}|{}|{:.4}|{}|{}|{}|{}",
+        "{}|{}|{}|{:.4}|{}|{}|{}|{}|{}",
         (ts * 1000.0).round() as i64,
         sid,
         model,
@@ -259,20 +313,41 @@ fn wb_record_sig(
         pi,
         ch,
         po,
-        st
+        st,
+        rm
     )
 }
 
-fn load_persisted_sigs(data_dir: &Path) -> HashMap<String, String> {
-    turn_log::load_wb_latest(data_dir)
-        .into_iter()
-        .map(|(rid, r)| {
-            (
-                rid,
-                wb_record_sig(r.ts, &r.sid, &r.m, r.cr, r.pi, r.ch, r.po, r.st),
-            )
-        })
-        .collect()
+fn load_persisted_wb_state(
+    data_dir: &Path,
+) -> (
+    HashMap<String, String>,
+    HashMap<String, Option<f64>>,
+    HashMap<String, String>,
+) {
+    let latest = turn_log::load_wb_latest(data_dir);
+    let mut sigs = HashMap::with_capacity(latest.len());
+    let mut nominals = HashMap::with_capacity(latest.len());
+    let mut models = HashMap::with_capacity(latest.len());
+    for (rid, r) in latest {
+        sigs.insert(
+            rid.clone(),
+            wb_record_sig(
+                r.ts,
+                &r.sid,
+                &r.m,
+                r.cr,
+                r.pi,
+                r.ch,
+                r.po,
+                r.st,
+                r.rm.as_deref().unwrap_or(""),
+            ),
+        );
+        nominals.insert(rid.clone(), r.k);
+        models.insert(rid, r.m);
+    }
+    (sigs, nominals, models)
 }
 
 fn round4(v: f64) -> f64 {
@@ -284,6 +359,44 @@ fn unix_now_secs() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+fn select_recent_window<T: Clone>(
+    rows: &[(f64, String, T)],
+    today_ymd: &str,
+    now_secs: f64,
+) -> Vec<T> {
+    let today_obs: Vec<T> = rows
+        .iter()
+        .filter(|(_, y, _)| y == today_ymd)
+        .take(120)
+        .map(|(_, _, item)| item.clone())
+        .collect();
+    if today_obs.len() >= 8 {
+        return today_obs;
+    }
+    let w7: Vec<T> = rows
+        .iter()
+        .filter(|(t, _, _)| *t >= now_secs - 7.0 * 86_400.0)
+        .take(120)
+        .map(|(_, _, item)| item.clone())
+        .collect();
+    if w7.len() >= 8 {
+        return w7;
+    }
+    let w30: Vec<T> = rows
+        .iter()
+        .filter(|(t, _, _)| *t >= now_secs - 30.0 * 86_400.0)
+        .take(120)
+        .map(|(_, _, item)| item.clone())
+        .collect();
+    if w30.len() >= 8 {
+        return w30;
+    }
+    rows.iter()
+        .take(120)
+        .map(|(_, _, item)| item.clone())
+        .collect()
 }
 
 fn round2(v: f64) -> f64 {
@@ -544,7 +657,8 @@ impl WorkbuddyTelemetry {
             .map(PathBuf::from)
             .map(|p| p.join(".workbuddy"))
             .filter(|p| p.is_dir());
-        let persisted_wb_sigs = load_persisted_sigs(data_dir);
+        let (persisted_wb_sigs, persisted_wb_nominals, persisted_wb_models) =
+            load_persisted_wb_state(data_dir);
         Self {
             root,
             data_dir: Some(data_dir.to_path_buf()),
@@ -561,6 +675,8 @@ impl WorkbuddyTelemetry {
             last_wal_stamp: (0, 0),
             has_scanned: false,
             persisted_wb_sigs,
+            persisted_wb_nominals,
+            persisted_wb_models,
             updated_at: 0.0,
             cached_summary: StdMutex::new(None),
         }
@@ -570,7 +686,8 @@ impl WorkbuddyTelemetry {
     pub fn with_root(root: PathBuf) -> Self {
         let exists = root.is_dir();
         let data_dir = root.join("_data");
-        let persisted_wb_sigs = load_persisted_sigs(&data_dir);
+        let (persisted_wb_sigs, persisted_wb_nominals, persisted_wb_models) =
+            load_persisted_wb_state(&data_dir);
         Self {
             root: if exists { Some(root) } else { None },
             data_dir: Some(data_dir),
@@ -587,6 +704,8 @@ impl WorkbuddyTelemetry {
             last_wal_stamp: (0, 0),
             has_scanned: false,
             persisted_wb_sigs,
+            persisted_wb_nominals,
+            persisted_wb_models,
             updated_at: 0.0,
             cached_summary: StdMutex::new(None),
         }
@@ -611,6 +730,24 @@ impl WorkbuddyTelemetry {
         None
     }
 
+    fn resolve_base_model_meta(&self, base: &str) -> (String, String, Option<f64>) {
+        let tier_info = wb_route_tier_info(base, base);
+        let cfg = self.lookup_model_cfg(base);
+        let base_display = tier_info
+            .map(|(_, name, _)| name.to_string())
+            .or_else(|| cfg.map(|c| c.display_name.clone()))
+            .unwrap_or_else(|| base.to_string());
+        let nominal_multiplier = cfg
+            .and_then(|c| c.nominal_multiplier)
+            .or_else(|| tier_info.map(|(_, _, mult)| mult));
+        let vendor = if tier_info.is_some() {
+            "WorkBuddy 路由".to_string()
+        } else {
+            cfg.map(|c| c.vendor.clone()).unwrap_or_default()
+        };
+        (base_display, vendor, nominal_multiplier)
+    }
+
     fn resolve_model_dim(
         &self,
         raw_model: &str,
@@ -621,14 +758,15 @@ impl WorkbuddyTelemetry {
         let inline_level = raw_model
             .split_once("::")
             .and_then(|(_, lvl)| normalize_thought_level(lvl));
-        let level = req_thought_level
-            .and_then(normalize_thought_level)
-            .or_else(|| session_thought_level.and_then(normalize_thought_level))
-            .or(inline_level);
-        let cfg = self.lookup_model_cfg(base);
-        let base_display = cfg.map(|c| c.display_name.as_str()).unwrap_or(base);
-        let nominal_multiplier = cfg.and_then(|c| c.nominal_multiplier);
-        let vendor = cfg.map(|c| c.vendor.clone()).unwrap_or_default();
+        let level = if is_wb_route_tier(base) {
+            None
+        } else {
+            req_thought_level
+                .and_then(normalize_thought_level)
+                .or_else(|| session_thought_level.and_then(normalize_thought_level))
+                .or(inline_level)
+        };
+        let (base_display, vendor, nominal_multiplier) = self.resolve_base_model_meta(base);
         if let Some(lvl) = level {
             (
                 format!("{base}::{lvl}"),
@@ -639,7 +777,7 @@ impl WorkbuddyTelemetry {
         } else {
             (
                 base.to_string(),
-                base_display.to_string(),
+                base_display,
                 nominal_multiplier,
                 vendor,
             )
@@ -651,14 +789,11 @@ impl WorkbuddyTelemetry {
             Some((b, l)) => (b, normalize_thought_level(l)),
             None => (model_key, None),
         };
-        let cfg = self.lookup_model_cfg(base);
-        let base_display = cfg.map(|c| c.display_name.as_str()).unwrap_or(base);
+        let (base_display, vendor, nominal_multiplier) = self.resolve_base_model_meta(base);
         let display_name = match lvl_opt {
             Some(lvl) => format!("{base_display} ({lvl})"),
-            None => base_display.to_string(),
+            None => base_display,
         };
-        let vendor = cfg.map(|c| c.vendor.clone()).unwrap_or_default();
-        let nominal_multiplier = cfg.and_then(|c| c.nominal_multiplier);
         (display_name, vendor, nominal_multiplier)
     }
 
@@ -713,7 +848,7 @@ impl WorkbuddyTelemetry {
             return;
         };
         let mut batch: Vec<(String, UnifiedTurn)> = Vec::new();
-        let mut next_sigs: Vec<(String, String)> = Vec::new();
+        let mut next_meta: Vec<(String, String, Option<f64>, String)> = Vec::new();
         for (rid, ce) in &self.credits {
             let meta = self.requests.get(rid);
             let ts_ms = meta
@@ -733,16 +868,43 @@ impl WorkbuddyTelemetry {
                 .map(|m| m.model.clone())
                 .filter(|m| !m.is_empty())
                 .unwrap_or_else(|| "unknown".to_string());
-            let (model, display_name, k, _) = self.resolve_model_dim(
+            let (model, display_name, live_k, _) = self.resolve_model_dim(
                 &raw_model,
                 meta.map(|m| m.thought_level.as_str()),
                 sm.map(|s| s.thought_level.as_str()),
             );
+            let k = match self.persisted_wb_nominals.get(rid) {
+                Some(Some(old_k))
+                    if self
+                        .persisted_wb_models
+                        .get(rid)
+                        .map(|m| m == &model)
+                        .unwrap_or(false) =>
+                {
+                    Some(*old_k)
+                }
+                _ => live_k,
+            };
             let pi = meta.map(|m| m.prompt_tokens).unwrap_or(0);
             let ch = meta.map(|m| m.cache_hit_tokens).unwrap_or(0);
             let po = meta.map(|m| m.completion_tokens).unwrap_or(0);
             let st = meta.map(|m| m.steps).unwrap_or(0);
-            let sig = wb_record_sig(ts, &sid, &model, ce.credits, pi, ch, po, st);
+            let routed_model = if is_wb_route_tier(&model) {
+                meta.and_then(|m| m.routed_model.clone())
+            } else {
+                None
+            };
+            let sig = wb_record_sig(
+                ts,
+                &sid,
+                &model,
+                ce.credits,
+                pi,
+                ch,
+                po,
+                st,
+                routed_model.as_deref().unwrap_or(""),
+            );
             if self.persisted_wb_sigs.get(rid).map(|old| old == &sig).unwrap_or(false) {
                 continue;
             }
@@ -765,7 +927,7 @@ impl WorkbuddyTelemetry {
                     session_id: sid,
                     session_title,
                     workspace_name,
-                    model_id: model,
+                    model_id: model.clone(),
                     display_name,
                     input_tokens: pi.saturating_sub(hit),
                     cache_read_tokens: hit,
@@ -773,14 +935,17 @@ impl WorkbuddyTelemetry {
                     credits: Some(ce.credits),
                     steps: st,
                     nominal_multiplier: k,
+                    routed_model,
                 },
             ));
-            next_sigs.push((rid.clone(), sig));
+            next_meta.push((rid.clone(), sig, k, model));
         }
         if !batch.is_empty() {
             turn_log::upsert_wb_turns_with_ids(&data_dir, &batch);
-            for (rid, sig) in next_sigs {
-                self.persisted_wb_sigs.insert(rid, sig);
+            for (rid, sig, k, model) in next_meta {
+                self.persisted_wb_sigs.insert(rid.clone(), sig);
+                self.persisted_wb_nominals.insert(rid.clone(), k);
+                self.persisted_wb_models.insert(rid, model);
             }
         }
     }
@@ -1016,14 +1181,30 @@ impl WorkbuddyTelemetry {
         if req_id.is_empty() || ts_ms <= 0 {
             return;
         }
-        let model = pd
-            .and_then(|p| {
+        let req_model_id = pd
+            .and_then(|p| p.get("requestModelId"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let req_model_name = pd
+            .and_then(|p| p.get("requestModelName"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let raw_pd_model = pd
+            .and_then(|p| p.get("model"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let tier_hit = wb_route_tier_info(req_model_id, req_model_name);
+        let model = if let Some((tier_id, _, _)) = tier_hit {
+            tier_id
+        } else {
+            pd.and_then(|p| {
                 p.get("model")
                     .or_else(|| p.get("requestModelName"))
                     .or_else(|| p.get("requestModelId"))
             })
             .and_then(|x| x.as_str())
-            .unwrap_or("");
+            .unwrap_or("")
+        };
         let session_id = v.get("sessionId").and_then(|x| x.as_str()).unwrap_or("");
         let event_ws_raw = v
             .get("cwd")
@@ -1073,8 +1254,20 @@ impl WorkbuddyTelemetry {
         if ts_ms > entry.last_ts_ms {
             entry.last_ts_ms = ts_ms;
         }
-        if !model.is_empty() {
+        if tier_hit.is_some() {
             entry.model = model.to_string();
+            if let Some(rm) = normalize_routed_model_id(raw_pd_model) {
+                entry.routed_model = Some(rm);
+            }
+        } else if is_wb_route_tier(&entry.model) {
+            if entry.routed_model.is_none() {
+                if let Some(rm) = normalize_routed_model_id(raw_pd_model) {
+                    entry.routed_model = Some(rm);
+                }
+            }
+        } else if !model.is_empty() {
+            entry.model = model.to_string();
+            entry.routed_model = None;
         }
         if !req_tl.is_empty() {
             entry.thought_level = req_tl.clone();
@@ -1404,8 +1597,11 @@ impl WorkbuddyTelemetry {
         let today_ymd = Local::now().format("%Y-%m-%d").to_string();
         // (credits, requests, prompt_tokens, cache_hit_tokens, completion_tokens, steps)
         let mut models_acc: HashMap<String, (f64, u32, u64, u64, u64, u32)> = HashMap::new();
-        let mut model_obs_acc: HashMap<String, Vec<(f64, String, RawCalibObs)>> = HashMap::new();
-        let mut daily_obs_acc: HashMap<(String, String), Vec<RawCalibObs>> = HashMap::new();
+        let mut model_obs_acc: HashMap<String, Vec<(f64, String, (RawCalibObs, Option<f64>))>> =
+            HashMap::new();
+        let mut daily_obs_acc: HashMap<(String, String), Vec<(RawCalibObs, Option<f64>)>> =
+            HashMap::new();
+        let mut daily_nominals_acc: HashMap<(String, String), Vec<f64>> = HashMap::new();
         let mut req_timestamps: Vec<f64> = Vec::new();
         let mut daily_acc: HashMap<String, (f64, u32)> = HashMap::new();
         let mut daily_model_acc: HashMap<String, BTreeMap<String, f64>> = HashMap::new();
@@ -1440,6 +1636,23 @@ impl WorkbuddyTelemetry {
                 meta.map(|m| m.thought_level.as_str()),
                 sm.map(|s| s.thought_level.as_str()),
             );
+            let persisted_snap = self
+                .persisted_wb_nominals
+                .get(rid)
+                .copied()
+                .flatten()
+                .filter(|_| {
+                    self.persisted_wb_models
+                        .get(rid)
+                        .map(|m| m == &model)
+                        .unwrap_or(false)
+                });
+            let turn_nominal = persisted_snap.or(nominal_multiplier);
+            let routed_model = if is_wb_route_tier(&model) {
+                meta.and_then(|m| m.routed_model.clone())
+            } else {
+                None
+            };
             let prompt_tokens = meta.map(|m| m.prompt_tokens).unwrap_or(0);
             let cache_hit_tokens = meta.map(|m| m.cache_hit_tokens).unwrap_or(0).min(prompt_tokens);
             let completion_tokens = meta.map(|m| m.completion_tokens).unwrap_or(0);
@@ -1484,12 +1697,18 @@ impl WorkbuddyTelemetry {
                 model_obs_acc
                     .entry(model.clone())
                     .or_default()
-                    .push((ts, ymd.clone(), obs.clone()));
+                    .push((ts, ymd.clone(), (obs.clone(), persisted_snap)));
                 if !ymd.is_empty() {
                     daily_obs_acc
                         .entry((ymd.clone(), model.clone()))
                         .or_default()
-                        .push(obs);
+                        .push((obs, persisted_snap));
+                    if let Some(k_val) = turn_nominal.filter(|k| k.is_finite()) {
+                        daily_nominals_acc
+                            .entry((ymd.clone(), model.clone()))
+                            .or_default()
+                            .push(k_val);
+                    }
                 }
             }
             if !ymd.is_empty() {
@@ -1508,7 +1727,7 @@ impl WorkbuddyTelemetry {
                 model: model.clone(),
                 display_name: display_name.clone(),
                 credits: round2(ce.credits),
-                nominal_multiplier,
+                nominal_multiplier: turn_nominal,
             });
             let hit_pct = if prompt_tokens > 0 {
                 round2(cache_hit_tokens as f64 / prompt_tokens as f64 * 100.0)
@@ -1523,7 +1742,7 @@ impl WorkbuddyTelemetry {
                 ts,
                 model,
                 display_name,
-                nominal_multiplier,
+                nominal_multiplier: turn_nominal,
                 credits: round2(ce.credits),
                 prompt_tokens,
                 cache_hit_tokens,
@@ -1532,6 +1751,7 @@ impl WorkbuddyTelemetry {
                 cache_hit_pct: hit_pct,
                 steps,
                 api_equiv_usd: 0.0,
+                routed_model,
             });
         }
 
@@ -1540,63 +1760,97 @@ impl WorkbuddyTelemetry {
             .as_deref()
             .map(load_pricing)
             .unwrap_or_else(builtin_fallback_pricing);
-        let mut model_fits: HashMap<String, ThreeRateFit> = HashMap::new();
+        struct ModelFitEntry {
+            display_fit: ThreeRateFit,
+            norm_comp: f64,
+            display_nom: Option<f64>,
+            is_normalized: bool,
+        }
+        let mut model_fits: HashMap<String, ModelFitEntry> = HashMap::new();
         for (model, mut rows) in model_obs_acc {
             rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-            let today_obs: Vec<RawCalibObs> = rows
+            let prior = lookup_model_rates(&pricing, base_model_id(&model));
+            let snap_rows: Vec<(f64, String, (RawCalibObs, f64))> = rows
                 .iter()
-                .filter(|(_, y, _)| y == &today_ymd)
-                .take(120)
-                .map(|(_, _, o)| o.clone())
+                .filter_map(|(ts, y, (o, nom))| {
+                    nom.filter(|r| r.is_finite() && *r > 0.0)
+                        .map(|r| (*ts, y.clone(), (o.clone(), r)))
+                })
                 .collect();
-            let chosen_obs: Vec<RawCalibObs> = if today_obs.len() >= 8 {
-                today_obs
-            } else {
-                let w7 = rows
-                    .iter()
-                    .filter(|(t, _, _)| *t >= now_secs - 7.0 * 86_400.0)
-                    .take(120)
-                    .map(|(_, _, o)| o.clone())
-                    .collect::<Vec<_>>();
-                if w7.len() >= 8 {
-                    w7
-                } else {
-                    let w30 = rows
+            if !snap_rows.is_empty() {
+                let chosen_snaps = select_recent_window(&snap_rows, &today_ymd, now_secs);
+                if let Some((_, latest_snap_nom)) = chosen_snaps.first() {
+                    let latest_snap_nom = *latest_snap_nom;
+                    let q_obs: Vec<RawCalibObs> = chosen_snaps
                         .iter()
-                        .filter(|(t, _, _)| *t >= now_secs - 30.0 * 86_400.0)
-                        .take(120)
-                        .map(|(_, _, o)| o.clone())
-                        .collect::<Vec<_>>();
-                    if w30.len() >= 8 {
-                        w30
-                    } else {
-                        rows.into_iter().take(120).map(|(_, _, o)| o).collect()
+                        .map(|(o, r_j)| RawCalibObs {
+                            d_in: o.d_in,
+                            d_cr: o.d_cr,
+                            d_out: o.d_out,
+                            d_pct: o.d_pct / r_j,
+                            ts: o.ts,
+                        })
+                        .collect();
+                    if let Some(q_fit) = fit_three_rates_with_prior(&q_obs, prior) {
+                        let norm_comp = q_fit.composite_per_m;
+                        let mut display_fit = q_fit;
+                        display_fit.in_per_m *= latest_snap_nom;
+                        display_fit.cache_per_m *= latest_snap_nom;
+                        display_fit.out_per_m *= latest_snap_nom;
+                        display_fit.composite_per_m *= latest_snap_nom;
+                        model_fits.insert(
+                            model,
+                            ModelFitEntry {
+                                display_fit,
+                                norm_comp,
+                                display_nom: Some(latest_snap_nom),
+                                is_normalized: true,
+                            },
+                        );
                     }
                 }
-            };
-            let prior = lookup_model_rates(&pricing, base_model_id(&model));
-            if let Some(fit) = fit_three_rates_with_prior(&chosen_obs, prior) {
-                model_fits.insert(model, fit);
+            } else {
+                let legacy_rows: Vec<(f64, String, RawCalibObs)> =
+                    rows.into_iter().map(|(ts, y, (o, _))| (ts, y, o)).collect();
+                let chosen_obs = select_recent_window(&legacy_rows, &today_ymd, now_secs);
+                if let Some(fit) = fit_three_rates_with_prior(&chosen_obs, prior) {
+                    let norm_comp = fit.composite_per_m;
+                    let display_nom = self
+                        .lookup_model_cfg(base_model_id(&model))
+                        .and_then(|c| c.nominal_multiplier);
+                    model_fits.insert(
+                        model,
+                        ModelFitEntry {
+                            display_fit: fit,
+                            norm_comp,
+                            display_nom,
+                            is_normalized: false,
+                        },
+                    );
+                }
             }
         }
 
-        let mult_items: Vec<(String, f64, Option<f64>, f64, u32)> = models_acc
+        let mult_items: Vec<(String, f64, Option<f64>, f64, u32, bool)> = models_acc
             .keys()
             .filter_map(|model| {
-                let fit = model_fits.get(model)?;
-                let nom = self
-                    .lookup_model_cfg(base_model_id(model))
-                    .and_then(|c| c.nominal_multiplier);
+                if is_wb_route_tier(model) {
+                    return None;
+                }
+                let entry = model_fits.get(model)?;
                 Some((
                     model.clone(),
-                    fit.composite_per_m,
-                    nom,
-                    fit.r_squared,
-                    fit.sample_count,
+                    entry.norm_comp,
+                    entry.display_nom,
+                    entry.display_fit.r_squared,
+                    entry.display_fit.sample_count,
+                    entry.is_normalized,
                 ))
             })
             .collect();
-        let (empirical_base_credits_per_m, mult_map) = compute_wb_empirical_multipliers(&mult_items);
+        let (empirical_base_credits_per_m, mult_map) =
+            compute_wb_empirical_multipliers_normalized(&mult_items);
+        let k_dispersion_pct = compute_wb_k_dispersion_pct(&mult_map).map(round2);
 
         let mut models: Vec<WbModelStat> = models_acc
             .into_iter()
@@ -1607,7 +1861,7 @@ impl WorkbuddyTelemetry {
                 } else {
                     0.0
                 };
-                let fit = model_fits.get(&model);
+                let fit = model_fits.get(&model).map(|e| &e.display_fit);
                 let mult_entry = mult_map.get(&model);
                 WbModelStat {
                     display_name,
@@ -1665,16 +1919,57 @@ impl WorkbuddyTelemetry {
 
         let mut daily_model_rates: Vec<WbDailyModelRate> = daily_obs_acc
             .into_iter()
-            .filter_map(|((date_ymd, model), obs_vec)| {
+            .filter_map(|((date_ymd, model), obs_pairs)| {
                 if let Some(ref min_ymd) = min_daily_ymd {
                     if &date_ymd < min_ymd {
                         return None;
                     }
                 }
-                let sample_count = obs_vec.len() as u32;
-                let (comp_opt, r2, disp_r2) = if obs_vec.len() >= 6 {
-                    let prior = lookup_model_rates(&pricing, base_model_id(&model));
-                    if let Some(f) = fit_three_rates_with_prior(&obs_vec, prior) {
+                let sample_count = obs_pairs.len() as u32;
+                let prior = lookup_model_rates(&pricing, base_model_id(&model));
+                let obs_vec: Vec<RawCalibObs> = obs_pairs.iter().map(|(o, _)| o.clone()).collect();
+                let snap_vals: Vec<f64> = obs_pairs
+                    .iter()
+                    .filter_map(|(_, snap)| snap.filter(|r| r.is_finite() && *r > 0.0))
+                    .collect();
+                let day_snap_q: Vec<RawCalibObs> = obs_pairs
+                    .iter()
+                    .filter_map(|(o, snap)| {
+                        snap.filter(|r| r.is_finite() && *r > 0.0)
+                            .map(|r| RawCalibObs {
+                                d_in: o.d_in,
+                                d_cr: o.d_cr,
+                                d_out: o.d_out,
+                                d_pct: o.d_pct / r,
+                                ts: o.ts,
+                            })
+                    })
+                    .collect();
+                let day_nominal = daily_nominals_acc
+                    .get(&(date_ymd.clone(), model.clone()))
+                    .and_then(|vals| {
+                        let mut copy: Vec<f64> =
+                            vals.iter().copied().filter(|v| v.is_finite()).collect();
+                        median_f64(&mut copy)
+                    });
+                let all_have_snap = day_snap_q.len() == obs_pairs.len();
+                let snap_dn = day_nominal.filter(|dn| dn.is_finite() && *dn > 0.0);
+                let is_single_regime = all_have_snap
+                    && snap_vals
+                        .first()
+                        .map(|first| snap_vals.iter().all(|v| (v - first).abs() <= 1e-9))
+                        .unwrap_or(false);
+
+                let (comp_opt, r2, disp_r2) = if obs_pairs.len() >= 6 {
+                    if all_have_snap {
+                        if let (Some(dn), Some(f)) =
+                            (snap_dn, fit_three_rates_with_prior(&day_snap_q, prior))
+                        {
+                            (Some(f.composite_per_m * dn), f.r_squared, f.display_r_squared)
+                        } else {
+                            (None, 0.0, 0.0)
+                        }
+                    } else if let Some(f) = fit_three_rates_with_prior(&obs_vec, prior) {
                         (Some(f.composite_per_m), f.r_squared, f.display_r_squared)
                     } else {
                         (None, 0.0, 0.0)
@@ -1685,38 +1980,47 @@ impl WorkbuddyTelemetry {
                 let composite_per_m = match comp_opt {
                     Some(c) if c.is_finite() && c > 0.0 => c,
                     _ => {
-                        let sum_cr: f64 = obs_vec.iter().map(|o| o.d_pct).sum();
-                        let sum_in: f64 = obs_vec.iter().map(|o| o.d_in).sum();
-                        let sum_hit: f64 = obs_vec.iter().map(|o| o.d_cr).sum();
-                        let sum_out: f64 = obs_vec.iter().map(|o| o.d_out).sum();
-                        let fallback_total_rate = || -> Option<f64> {
-                            let total_tok = sum_in + sum_hit + sum_out;
-                            if total_tok > 0.0 {
-                                Some((sum_cr / total_tok) * 1_000_000.0)
-                            } else {
-                                None
+                        let fallback_day_est = || -> Option<f64> {
+                            if all_have_snap {
+                                if let Some(dn) = snap_dn {
+                                    return estimate_weighted_composite_per_m(&day_snap_q, prior)
+                                        .map(|q| q * dn);
+                                }
                             }
+                            estimate_weighted_composite_per_m(&obs_vec, prior)
                         };
-                        if let Some(gf) = model_fits
-                            .get(&model)
-                            .filter(|gf| gf.three_rate_reliable && gf.composite_per_m > 0.0)
-                        {
-                            let expected = (sum_in * gf.in_per_m
-                                + sum_hit * gf.cache_per_m
-                                + sum_out * gf.out_per_m)
-                                / 1_000_000.0;
-                            if expected > 0.0 {
-                                gf.composite_per_m * (sum_cr / expected)
+                        if all_have_snap && !is_single_regime {
+                            match fallback_day_est() {
+                                Some(v) => v,
+                                None => return None,
+                            }
+                        } else {
+                            let sum_cr: f64 = obs_vec.iter().map(|o| o.d_pct).sum();
+                            let sum_in: f64 = obs_vec.iter().map(|o| o.d_in).sum();
+                            let sum_hit: f64 = obs_vec.iter().map(|o| o.d_cr).sum();
+                            let sum_out: f64 = obs_vec.iter().map(|o| o.d_out).sum();
+                            if let Some(gf) = model_fits
+                                .get(&model)
+                                .map(|e| &e.display_fit)
+                                .filter(|gf| gf.three_rate_reliable && gf.composite_per_m > 0.0)
+                            {
+                                let expected = (sum_in * gf.in_per_m
+                                    + sum_hit * gf.cache_per_m
+                                    + sum_out * gf.out_per_m)
+                                    / 1_000_000.0;
+                                if expected > 0.0 {
+                                    gf.composite_per_m * (sum_cr / expected)
+                                } else {
+                                    match fallback_day_est() {
+                                        Some(v) => v,
+                                        None => return None,
+                                    }
+                                }
                             } else {
-                                match fallback_total_rate() {
+                                match fallback_day_est() {
                                     Some(v) => v,
                                     None => return None,
                                 }
-                            }
-                        } else {
-                            match fallback_total_rate() {
-                                Some(v) => v,
-                                None => return None,
                             }
                         }
                     }
@@ -1725,6 +2029,34 @@ impl WorkbuddyTelemetry {
                     return None;
                 }
                 let (display_name, _, _) = self.resolve_model_display(&model);
+                let total_credits: f64 = obs_vec.iter().map(|o| o.d_pct).sum();
+                let api_equiv_usd: f64 =
+                    if let Some((in_r, cr_r, out_r)) = prior {
+                        obs_vec
+                            .iter()
+                            .map(|o| {
+                                (o.d_in.max(0.0) * in_r
+                                    + o.d_cr.max(0.0) * cr_r
+                                    + o.d_out.max(0.0) * out_r)
+                                    / 1_000_000.0
+                            })
+                            .sum()
+                    } else {
+                        0.0
+                    };
+                let usd_per_credit = if total_credits > 1e-9 && api_equiv_usd > 0.0 {
+                    Some(round4(api_equiv_usd / total_credits))
+                } else {
+                    None
+                };
+                let rate_quality = if sample_count >= 6 && disp_r2 > 0.0 {
+                    "measured".to_string()
+                } else if (3..6).contains(&sample_count) {
+                    "prior".to_string()
+                } else {
+                    "fallback".to_string()
+                };
+                let low_sample = rate_quality != "measured";
                 Some(WbDailyModelRate {
                     date_ymd,
                     model,
@@ -1733,6 +2065,12 @@ impl WorkbuddyTelemetry {
                     r_squared: round4(r2),
                     display_r_squared: round4(disp_r2),
                     sample_count,
+                    total_credits: round2(total_credits),
+                    api_equiv_usd: round4(api_equiv_usd),
+                    usd_per_credit,
+                    nominal_multiplier: day_nominal,
+                    low_sample,
+                    rate_quality,
                 })
             })
             .collect();
@@ -2028,6 +2366,7 @@ impl WorkbuddyTelemetry {
             daily_model_rates,
             tier_presets,
             empirical_base_credits_per_m: empirical_base_credits_per_m.map(round4),
+            k_dispersion_pct,
             session_meta_map,
         }
     }
@@ -2046,6 +2385,36 @@ impl WorkbuddyTelemetry {
                 .map(|m| (m.model.clone(), m.requests, m.credits))
                 .collect::<Vec<_>>()
         )
+    }
+
+    pub fn known_models_for_pricing(&self) -> Vec<(String, String, bool)> {
+        let mut seen: HashMap<String, (String, bool)> = HashMap::new();
+        for (model_id, cfg) in &self.model_cfg {
+            let is_free = cfg.nominal_multiplier.map(|m| m <= 0.0).unwrap_or(false);
+            let disp = if cfg.display_name.trim().is_empty() {
+                model_id.clone()
+            } else {
+                cfg.display_name.clone()
+            };
+            seen.insert(model_id.clone(), (disp, is_free));
+        }
+        for req in self.requests.values() {
+            if req.model.trim().is_empty() || seen.contains_key(&req.model) {
+                continue;
+            }
+            let (disp, _, nom) = self.resolve_model_display(&req.model);
+            let is_free = nom.map(|m| m <= 0.0).unwrap_or(false);
+            seen.insert(req.model.clone(), (disp, is_free));
+        }
+        seen.into_iter()
+            .map(|(id, (disp, is_free))| (id, disp, is_free))
+            .collect()
+    }
+
+    pub fn invalidate_cache(&self) {
+        if let Ok(mut guard) = self.cached_summary.lock() {
+            *guard = None;
+        }
     }
 
     pub fn signature(&self) -> String {
@@ -2088,6 +2457,23 @@ impl WorkbuddyTelemetry {
                 meta.map(|m| m.thought_level.as_str()),
                 sm.map(|s| s.thought_level.as_str()),
             );
+            let persisted_snap = self
+                .persisted_wb_nominals
+                .get(rid)
+                .copied()
+                .flatten()
+                .filter(|_| {
+                    self.persisted_wb_models
+                        .get(rid)
+                        .map(|m| m == &model)
+                        .unwrap_or(false)
+                });
+            let turn_nominal = persisted_snap.or(nominal_multiplier);
+            let routed_model = if is_wb_route_tier(&model) {
+                meta.and_then(|m| m.routed_model.clone())
+            } else {
+                None
+            };
             let session_title = sm.map(|s| s.title.clone()).unwrap_or_default();
             let workspace_name = sm
                 .map(|s| s.workspace_name.clone())
@@ -2112,7 +2498,8 @@ impl WorkbuddyTelemetry {
                 output_tokens,
                 credits: Some(ce.credits),
                 steps,
-                nominal_multiplier,
+                nominal_multiplier: turn_nominal,
+                routed_model,
             });
         }
         out.sort_by(|a, b| a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal));
@@ -2144,7 +2531,12 @@ pub fn apply_pricing(summary: &mut WorkbuddySummary, pricing: &PricingCache) {
         }
     }
     for r in summary.requests.iter_mut() {
-        let base = base_model_id(&r.model);
+        let price_key = r
+            .routed_model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&r.model);
+        let base = base_model_id(price_key);
         let rates = *rates_cache
             .entry(base.to_string())
             .or_insert_with(|| lookup_model_rates(pricing, base));
@@ -2528,8 +2920,14 @@ mod tests {
         assert!((s.tier_presets[0].credits - 500.0).abs() < 1e-6);
         assert_eq!(s.tier_presets[3].name, "旗舰版");
         assert!((s.tier_presets[3].credits - 50000.0).abs() < 1e-6);
-        // daily_model_rates 包含 model-flash, model-mid, model-solo
-        assert!(s.daily_model_rates.iter().any(|d| d.model == "model-flash" && d.sample_count == 8));
+        // daily_model_rates 包含 model-flash（跨零点运行单测时可能分落两天，按总样本数断言）, model-mid, model-solo
+        let flash_total: u32 = s
+            .daily_model_rates
+            .iter()
+            .filter(|d| d.model == "model-flash")
+            .map(|d| d.sample_count)
+            .sum();
+        assert_eq!(flash_total, 8);
         assert!(s.daily_model_rates.iter().any(|d| d.model == "model-solo" && d.sample_count == 1 && d.composite_per_m > 0.0));
 
         let _ = fs::remove_dir_all(&root);
@@ -3092,12 +3490,348 @@ mod tests {
             .find(|r| r.model == "test-low-sample")
             .expect("daily rate should exist");
         assert_eq!(rate.sample_count, 2);
-        // 真实总 token 口径：2.0 积分 / 2.0M total_tok = 1.0 积分/M（绝非 0.9405 误当权重算出的 ~1.1745）
+        assert!(rate.low_sample);
+        // 标准 95%/1% 先验口径：1.0 / (0.1*1.0 + 0.9*0.1) = 1/0.19，再映射回 compute_composite_per_m(k, 0.1k, 4k)
+        let k_exp = 1.0 / 0.19;
+        let expected_comp =
+            round4(crate::analytics::compute_composite_per_m(k_exp, k_exp * 0.1, k_exp * 4.0));
         assert!(
-            (rate.composite_per_m - 1.0).abs() < 1e-4,
-            "expected 1.0, got {}",
+            (rate.composite_per_m - expected_comp).abs() < 1e-4,
+            "expected {}, got {}",
+            expected_comp,
             rate.composite_per_m
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn route_tier_separation_and_excluded_from_empirical_multipliers() {
+        let root = std::env::temp_dir().join(format!("wb_tel_route_tier_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        let mut jsonl = String::new();
+        let mut credit_map = serde_json::Map::new();
+        for i in 0..8 {
+            let rid = format!("rt_{i}");
+            let ts = now_ms - 800_000 + (i as i64) * 20_000;
+            let miss = 50_000 + (i % 4) * 20_000;
+            let hit = 300_000 + ((i * 3) % 5) * 100_000;
+            let out = 10_000 + (i % 3) * 5_000;
+            let prompt = miss + hit;
+            let cr = (miss as f64 * 2.0 + hit as f64 * 0.2 + out as f64 * 8.0) / 1_000_000.0;
+            jsonl.push_str(&format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{ts},"sessionId":"s1","providerData":{{"conversationRequestId":"{rid}","requestModelId":"deep-model","requestModelName":"极致","model":"hy4","rawUsage":{{"prompt_tokens":{prompt},"prompt_cache_hit_tokens":{hit},"completion_tokens":{out}}}}}}}"#
+            ));
+            jsonl.push('\n');
+            credit_map.insert(rid, serde_json::json!(cr));
+        }
+        // 再加 3 个普通模型满足 >=3 达标模型基准，确保不会因为模型数不足而返回空 map
+        for (prefix, mid, mult, base_ts) in [
+            ("a", "model-a", 0.5_f64, now_ms - 600_000),
+            ("b", "model-b", 1.0_f64, now_ms - 400_000),
+            ("c", "model-c", 2.0_f64, now_ms - 200_000),
+        ] {
+            for i in 0..8 {
+                let rid = format!("{prefix}_{i}");
+                let ts = base_ts + (i as i64) * 15_000;
+                let miss = 40_000 + (i % 4) * 20_000;
+                let hit = 200_000 + ((i * 2) % 5) * 100_000;
+                let out = 10_000 + (i % 3) * 5_000;
+                let prompt = miss + hit;
+                let cr = (miss as f64 * 2.0 * mult + hit as f64 * 0.2 * mult + out as f64 * 8.0 * mult)
+                    / 1_000_000.0;
+                jsonl.push_str(&format!(
+                    r#"{{"type":"acp-terminal-state","timestamp":{ts},"sessionId":"s1","providerData":{{"conversationRequestId":"{rid}","model":"{mid}","rawUsage":{{"prompt_tokens":{prompt},"prompt_cache_hit_tokens":{hit},"completion_tokens":{out}}}}}}}"#
+                ));
+                jsonl.push('\n');
+                credit_map.insert(rid, serde_json::json!(cr));
+            }
+        }
+        write_file(&root.join("projects").join("ws").join("rt.jsonl"), &jsonl);
+        write_file(
+            &root.join("storage").join("wb-product-config.json"),
+            r#"{"models":[
+                {"id":"model-a","name":"Model A","credits":0.5},
+                {"id":"model-b","name":"Model B","credits":1.0},
+                {"id":"model-c","name":"Model C","credits":2.0},
+                {"id":"hy4","name":"Hunyuan 4","credits":1.0}
+            ]}"#,
+        );
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('s1','completed',?1,?1,0,'deep-model')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s1',?1,?2)",
+                rusqlite::params![now_ms, serde_json::Value::Object(credit_map).to_string()],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+
+        assert!(s.models.iter().all(|m| m.model != "hy4"));
+        let deep = s
+            .models
+            .iter()
+            .find(|m| m.model == "deep-model")
+            .expect("deep-model should exist");
+        assert_eq!(deep.display_name, "极致");
+        assert_eq!(deep.vendor, "WorkBuddy 路由");
+        assert_eq!(deep.nominal_multiplier, Some(1.0));
+        assert!(deep.est_multiplier.is_none());
+        assert!(deep.multiplier_dev_pct.is_none());
+        assert!(s.empirical_base_credits_per_m.is_some());
+        assert!(s
+            .requests
+            .iter()
+            .filter(|r| r.model == "deep-model")
+            .all(|r| r.routed_model.as_deref() == Some("hy4")));
+        assert!(s
+            .requests
+            .iter()
+            .filter(|r| r.model == "model-a")
+            .all(|r| r.routed_model.is_none()));
+
+        // 验证路由挡位带 thoughtLevel 时不在数据层分裂成 balanced-model::medium
+        let mut tel_tl = WorkbuddyTelemetry::with_root(root.clone());
+        let tl_line = format!(
+            r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","thoughtLevel":"medium","providerData":{{"conversationRequestId":"rt_bal","requestModelId":"balanced-model","requestModelName":"均衡","model":"hy4","rawUsage":{{"prompt_tokens":100000,"prompt_cache_hit_tokens":50000,"completion_tokens":5000}}}}}}"#,
+            now_ms - 5_000
+        );
+        write_file(&root.join("projects").join("ws").join("rt_bal.jsonl"), &tl_line);
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s-bal',?1,?2)",
+                rusqlite::params![now_ms, r#"{"rt_bal":0.5}"#],
+            )
+            .unwrap();
+        }
+        tel_tl.scan();
+        let s_tl = tel_tl.summary();
+        assert!(s_tl.models.iter().any(|m| m.model == "balanced-model" && m.display_name == "均衡"));
+        assert!(s_tl.models.iter().all(|m| !m.model.starts_with("balanced-model::")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snapshot_normalized_fit_stays_stable_across_multiplier_change() {
+        let root = std::env::temp_dir().join(format!("wb_tel_snap_norm_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+        let data_dir = root.join("_data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let mut jsonl = String::new();
+        let mut credit_map = serde_json::Map::new();
+        let mut seed_turns: Vec<(String, UnifiedTurn)> = Vec::new();
+        for i in 0..10 {
+            let mult = if i < 5 { 0.11_f64 } else { 0.03_f64 };
+            let rid = format!("sn_{i}");
+            let ts_ms = now_ms - 500_000 + (i as i64) * 20_000;
+            let miss = 60_000 + (i % 4) * 25_000;
+            let hit = 300_000 + ((i * 3) % 5) * 120_000;
+            let out = 10_000 + (i % 3) * 8_000;
+            let prompt = miss + hit;
+            // 基础 1.0x 单价: in=2.0, cr=0.2, out=8.0
+            let cr = (miss as f64 * 2.0 + hit as f64 * 0.2 + out as f64 * 8.0) * mult / 1_000_000.0;
+            jsonl.push_str(&format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{ts_ms},"sessionId":"s1","providerData":{{"conversationRequestId":"{rid}","model":"model-shift","rawUsage":{{"prompt_tokens":{prompt},"prompt_cache_hit_tokens":{hit},"completion_tokens":{out}}}}}}}"#
+            ));
+            jsonl.push('\n');
+            credit_map.insert(rid.clone(), serde_json::json!(cr));
+            seed_turns.push((
+                rid,
+                UnifiedTurn {
+                    ts: ts_ms as f64 / 1000.0,
+                    source: "workbuddy".to_string(),
+                    pool: "workbuddy".to_string(),
+                    session_id: "s1".to_string(),
+                    session_title: String::new(),
+                    workspace_name: String::new(),
+                    model_id: "model-shift".to_string(),
+                    display_name: "Model Shift".to_string(),
+                    input_tokens: miss as u64,
+                    cache_read_tokens: hit as u64,
+                    output_tokens: out as u64,
+                    credits: Some(cr),
+                    steps: 1,
+                    nominal_multiplier: Some(mult),
+                    routed_model: None,
+                },
+            ));
+        }
+        turn_log::upsert_wb_turns_with_ids(&data_dir, &seed_turns);
+
+        write_file(&root.join("projects").join("ws").join("snap.jsonl"), &jsonl);
+        write_file(
+            &root.join("storage").join("wb-product-config.json"),
+            r#"{"models":[{"id":"model-shift","name":"Model Shift","credits":0.03}]}"#,
+        );
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('s1','completed',?1,?1,0,'model-shift')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s1',?1,?2)",
+                rusqlite::params![now_ms, serde_json::Value::Object(credit_map).to_string()],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+        let ms = s
+            .models
+            .iter()
+            .find(|m| m.model == "model-shift")
+            .expect("model-shift should exist");
+        assert!(ms.r_squared.unwrap() > 0.95, "r2={:?}", ms.r_squared);
+        // 归一化后按最新快照 0.03x 缩回当前尺度
+        let expected_base_comp = crate::analytics::compute_composite_per_m(2.0, 0.2, 8.0);
+        let expected_scaled = round4(expected_base_comp * 0.03);
+        assert!(
+            (ms.composite_per_m.unwrap() - expected_scaled).abs() < 1e-3,
+            "expected {}, got {:?}",
+            expected_scaled,
+            ms.composite_per_m
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cold_start_one_turn_zero_cache_uses_prior_weighted_composite_without_spike() {
+        let root = std::env::temp_dir().join(format!("wb_tel_cold_1turn_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        // claude-sonnet-4 内置单价先验: in=3.0, cache=0.3, out=15.0 (归一化 [1.0, 0.1, 5.0])
+        // 1 条 0% 缓存冷启动请求：1M miss + 0 hit + 0 out，按标准 1.0x 基准扣 3.0 积分
+        // 旧逻辑 sum_cr/total_tok 会给出 3.0 积分/M（对比 95% 缓存下的真实综合单价 ~0.5835 产生 +400% 假尖刺）；
+        // 新逻辑 estimate_weighted_composite_per_m 应直接映射回标准 95%/1% 综合维度 (~0.5835)。
+        let jsonl = format!(
+            r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r1","model":"claude-sonnet-4","rawUsage":{{"prompt_tokens":1000000,"prompt_cache_hit_tokens":0,"completion_tokens":0}}}}}}"#,
+            now_ms - 10_000
+        );
+        write_file(&root.join("projects").join("ws").join("cold.jsonl"), &jsonl);
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('s1','completed',?1,?1,0,'claude-sonnet-4')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s1',?1,?2)",
+                rusqlite::params![now_ms, r#"{"r1":3.0}"#],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+        let rate = s
+            .daily_model_rates
+            .iter()
+            .find(|r| r.model == "claude-sonnet-4")
+            .expect("cold-start daily rate should exist");
+        assert_eq!(rate.sample_count, 1);
+        assert!(rate.low_sample);
+        let expected_comp =
+            round4(crate::analytics::compute_composite_per_m(3.0, 0.3, 15.0));
+        assert!(
+            (rate.composite_per_m - expected_comp).abs() < 1e-4,
+            "expected {}, got {}",
+            expected_comp,
+            rate.composite_per_m
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_daily_usd_per_credit_and_zero_credit_guard() {
+        let root = std::env::temp_dir().join(format!("wb_tel_usd_per_cr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        // claude-sonnet-4 内置单价: in=3.0/M, cr=0.3/M, out=15.0/M -> 1M in + 0 cr + 0 out = $3.00, 扣 10 积分 => $0.30/积分
+        // hy4-flash-free (免费模型): 0 积分 => usd_per_credit 必须为 None
+        let jsonl = format!(
+            "{}\n{}\n",
+            format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r1","model":"claude-sonnet-4","rawUsage":{{"prompt_tokens":1000000,"prompt_cache_hit_tokens":0,"completion_tokens":0}}}}}}"#,
+                now_ms - 20_000
+            ),
+            format!(
+                r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r2","model":"hy4-flash-free","rawUsage":{{"prompt_tokens":500000,"prompt_cache_hit_tokens":0,"completion_tokens":0}}}}}}"#,
+                now_ms - 10_000
+            ),
+        );
+        write_file(&root.join("projects").join("ws").join("val.jsonl"), &jsonl);
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('s1','completed',?1,?1,0,'claude-sonnet-4')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s1',?1,?2)",
+                rusqlite::params![now_ms, r#"{"r1":10.0,"r2":0.0}"#],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+        let claude_rate = s
+            .daily_model_rates
+            .iter()
+            .find(|r| r.model == "claude-sonnet-4")
+            .expect("claude daily rate");
+        assert!((claude_rate.total_credits - 10.0).abs() < 1e-6);
+        assert!((claude_rate.api_equiv_usd - 3.0).abs() < 1e-4);
+        assert!((claude_rate.usd_per_credit.unwrap() - 0.3).abs() < 1e-4);
+
+        let free_rate = s.daily_model_rates.iter().find(|r| r.model == "hy4-flash-free");
+        assert!(free_rate.and_then(|r| r.usd_per_credit).is_none());
 
         let _ = fs::remove_dir_all(&root);
     }

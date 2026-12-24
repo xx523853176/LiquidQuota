@@ -61,7 +61,9 @@ function renderFlowTab(d) {
       const rem = billOk ? Number(bill.remaining || 0) : 0;
       const tot = billOk ? Number(bill.total || 0) : 0;
       const remPct = tot > 0 ? Math.max(0, Math.min(100, (rem / tot) * 100)) : 0;
-      const expStr = billOk && bill.nearest_expire_at ? `${wbBillingDate(bill.nearest_expire_at)} 到期` : "";
+      const expStr = billOk && bill.nearest_expire_at
+        ? `${wbBillingDate(bill.nearest_expire_at)} ${bill.nearest_is_reset ? "刷新" : "到期"}`
+        : "";
       const wbReqsCnt = pTasks.reduce((sum, s) => sum + Number(s.turns || 0), 0);
       const wbRunCnt = pTasks.filter((s) => (s.work_state || (s.is_active ? "running" : "idle")) === "running").length;
       const sortedPkgs = billOk ? sortWbPackagesByExpire(bill.packages) : [];
@@ -72,8 +74,10 @@ function renderFlowTab(d) {
               const pTot = Number(pkg.total || 0);
               const pUsed = pkg.used != null ? Number(pkg.used) : Math.max(0, pTot - Number(pkg.remaining || 0));
               const pRem = pkg.remaining != null ? Number(pkg.remaining) : Math.max(0, pTot - pUsed);
-              const expTxt = pkg.expire_at
-                ? `${wbBillingDate(pkg.expire_at)} 到期（${wbBillingDaysLeft(pkg.expire_at)}）`
+              const pkgTs = pkg.reset_at || pkg.expire_at;
+              const pkgVerb = pkg.reset_at ? "刷新" : "到期";
+              const expTxt = pkgTs
+                ? `${wbBillingDate(pkgTs)} ${pkgVerb}（${wbBillingDaysLeft(pkgTs, Boolean(pkg.reset_at))}）`
                 : "长期有效";
               return `${pkg.name || "积分包"} · 已用 ${pUsed.toFixed(1)} / ${pTot.toFixed(1)}（余 ${pRem.toFixed(1)}）· ${expTxt}`;
             }),
@@ -84,7 +88,9 @@ function renderFlowTab(d) {
         const pUsed = pkg.used != null ? Number(pkg.used) : Math.max(0, pTot - Number(pkg.remaining || 0));
         const usedPct = pTot > 0 ? Math.max(0, Math.min(100, (pUsed / pTot) * 100)) : 0;
         const barCol = usedPct >= 90 ? "var(--c-bar-crit)" : (usedPct >= 80 ? "var(--c-bar-warn)" : "var(--c-wb)");
-        const expShort = pkg.expire_at ? `${wbBillingMd(pkg.expire_at)} 到期` : "长期";
+        const pkgTs = pkg.reset_at || pkg.expire_at;
+        const pkgVerb = pkg.reset_at ? "刷新" : "到期";
+        const expShort = pkgTs ? `${wbBillingMd(pkgTs)} ${pkgVerb}` : "长期";
         const slotLbl = `${expShort} · ${pkg.name || "积分包"}`;
         const slotVal = `已用 ${fmtWbShort(pUsed)} / ${fmtWbShort(pTot)}`;
         return `

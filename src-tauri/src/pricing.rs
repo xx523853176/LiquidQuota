@@ -12,7 +12,47 @@ use std::time::Duration;
 
 pub const LITELLM_PRICING_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
+pub const OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
+pub const FX_RATES_URL: &str = "https://open.er-api.com/v6/latest/USD";
 pub const PRICING_REFRESH_SECS: f64 = 86_400.0;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CreditPackRef {
+    pub platform: String,
+    pub name: String,
+    pub credits: f64,
+    pub price_cny: f64,
+    pub unit_price_cny: f64,
+    pub is_default_ruler: bool,
+    pub note: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+pub fn default_fx_rates() -> HashMap<String, f64> {
+    let mut m = HashMap::new();
+    m.insert("USD".to_string(), 1.0);
+    m.insert("CNY".to_string(), 7.25);
+    m.insert("JPY".to_string(), 155.0);
+    m
+}
+
+pub fn default_credit_packs() -> Vec<CreditPackRef> {
+    vec![CreditPackRef {
+        platform: "WorkBuddy".to_string(),
+        name: "标准加量包".to_string(),
+        credits: 2000.0,
+        price_cny: 100.0,
+        unit_price_cny: 0.05,
+        is_default_ruler: true,
+        note: "20 积分 = ¥1".to_string(),
+        source_url: "https://www.workbuddy.ai/".to_string(),
+        updated_at: "2026-12-23".to_string(),
+    }]
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -34,6 +74,83 @@ pub struct PricingCache {
     pub updated_at: f64,
     pub is_fallback: bool,
     pub prices: Vec<ModelPriceEntry>,
+    #[serde(default = "default_fx_rates")]
+    pub fx_rates: HashMap<String, f64>,
+    #[serde(default)]
+    pub fx_updated_at: f64,
+    #[serde(default)]
+    pub fx_source: String,
+    #[serde(default = "default_credit_packs")]
+    pub credit_packs: Vec<CreditPackRef>,
+}
+
+impl PricingCache {
+    pub fn ensure_fx_and_packs(&mut self) {
+        let defaults = default_fx_rates();
+        for (k, v) in defaults {
+            self.fx_rates
+                .entry(k)
+                .and_modify(|cur| {
+                    if !cur.is_finite() || *cur <= 0.0 {
+                        *cur = v;
+                    }
+                })
+                .or_insert(v);
+        }
+        if self.fx_source.trim().is_empty() {
+            self.fx_source = "内置参考汇率".to_string();
+        }
+        if self.credit_packs.is_empty()
+            || self.credit_packs.iter().any(|p| {
+                (p.platform == "WorkBuddy" && p.name != "标准加量包")
+                    || p.source_url.trim().is_empty()
+                    || p.updated_at.trim().is_empty()
+                    || p.note.contains("官方标准加量包")
+            })
+        {
+            self.credit_packs = default_credit_packs();
+        }
+    }
+
+    pub fn merge_external_models(&mut self, models: &[(String, String, bool)]) {
+        for (model_id, display_name, is_free) in models {
+            let trimmed = model_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            let exists = self
+                .prices
+                .iter()
+                .any(|p| p.model_key.eq_ignore_ascii_case(trimmed) || lower == p.model_key.to_ascii_lowercase());
+            if exists {
+                continue;
+            }
+            let (inp, cr, out) = if *is_free {
+                (0.0, 0.0, 0.0)
+            } else {
+                lookup_model_rates(self, trimmed).unwrap_or((0.0, 0.0, 0.0))
+            };
+            let disp = if display_name.trim().is_empty() {
+                trimmed.to_string()
+            } else {
+                display_name.clone()
+            };
+            self.prices.push(ModelPriceEntry {
+                model_key: trimmed.to_string(),
+                display_name: disp,
+                pool: if *is_free {
+                    "free".to_string()
+                } else {
+                    classify_model_pool(trimmed).to_string()
+                },
+                input_per_m: inp,
+                cache_read_per_m: cr,
+                output_per_m: out,
+                max_input_tokens: None,
+            });
+        }
+    }
 }
 
 pub fn classify_model_pool(model: &str) -> &'static str {
@@ -84,6 +201,10 @@ pub fn builtin_fallback_pricing() -> PricingCache {
         source_url: LITELLM_PRICING_URL.to_string(),
         updated_at: 0.0,
         is_fallback: true,
+        fx_rates: default_fx_rates(),
+        fx_updated_at: 0.0,
+        fx_source: "内置参考汇率".to_string(),
+        credit_packs: default_credit_packs(),
         prices: vec![
             ModelPriceEntry {
                 model_key: "gemini-4-neon".to_string(),
@@ -364,6 +485,24 @@ pub fn builtin_fallback_pricing() -> PricingCache {
                 output_per_m: 1.50,
                 max_input_tokens: Some(128_000),
             },
+            ModelPriceEntry {
+                model_key: "minimax-m4".to_string(),
+                display_name: "MiniMax-M4".to_string(),
+                pool: "ag_gem".to_string(),
+                input_per_m: 0.80,
+                cache_read_per_m: 0.05,
+                output_per_m: 3.10,
+                max_input_tokens: Some(1_000_000),
+            },
+            ModelPriceEntry {
+                model_key: "minimax-m4-highspeed".to_string(),
+                display_name: "MiniMax-M4-Highspeed".to_string(),
+                pool: "ag_gem".to_string(),
+                input_per_m: 1.60,
+                cache_read_per_m: 0.10,
+                output_per_m: 6.20,
+                max_input_tokens: Some(1_000_000),
+            },
         ],
     }
 }
@@ -371,28 +510,47 @@ pub fn builtin_fallback_pricing() -> PricingCache {
 #[allow(dead_code)]
 pub fn classify_vendor(model_key: &str, display_name: &str) -> &'static str {
     let combined = format!("{} {}", model_key, display_name).to_ascii_lowercase();
-    if combined.contains("gemini")
-        || combined.contains("neon")
-        || combined.contains("carbon")
-        || combined.contains("helium")
-        || combined.contains("hydrogen")
-    {
-        "Gemini"
-    } else if combined.contains("claude")
+    if combined.contains("claude")
         || combined.contains("sonnet")
         || combined.contains("opus")
         || combined.contains("haiku")
     {
-        "Claude"
+        "Anthropic"
     } else if combined.contains("gpt")
         || combined.contains("o1")
         || combined.contains("o3")
         || combined.contains("o4")
         || combined.contains("openai")
     {
-        "GPT"
+        "OpenAI"
+    } else if combined.contains("gemini")
+        || combined.contains("neon")
+        || combined.contains("carbon")
+        || combined.contains("helium")
+        || combined.contains("hydrogen")
+    {
+        "Google"
     } else if combined.contains("deepseek") {
         "DeepSeek"
+    } else if combined.contains("glm") || combined.contains("zhipu") {
+        "GLM"
+    } else if combined.contains("minimax") {
+        "MiniMax"
+    } else if combined.contains("kimi") || combined.contains("moonshot") {
+        "Kimi"
+    } else if combined.contains("hunyuan")
+        || combined.contains("hy4")
+        || combined.contains("hy-")
+    {
+        "混元"
+    } else if combined.contains("qwen") || combined.contains("tongyi") {
+        "Qwen"
+    } else if combined.contains("grok") || combined.contains("xai") {
+        "xAI"
+    } else if combined.contains("llama") || combined.contains("meta-") {
+        "Meta"
+    } else if combined.contains("mistral") || combined.contains("mixtral") {
+        "Mistral"
     } else {
         "其他"
     }
@@ -489,11 +647,12 @@ pub fn load_pricing(data_dir: &Path) -> PricingCache {
     let Ok(text) = fs::read_to_string(&path) else {
         return builtin_fallback_pricing();
     };
-    let parsed =
+    let mut parsed =
         serde_json::from_str::<PricingCache>(&text).unwrap_or_else(|_| builtin_fallback_pricing());
     if parsed.is_fallback || parsed.prices.is_empty() {
         builtin_fallback_pricing()
     } else {
+        parsed.ensure_fx_and_packs();
         parsed
     }
 }
@@ -555,7 +714,187 @@ pub(crate) fn is_dated_snapshot_suffix(key: &str) -> bool {
     false
 }
 
-pub async fn sync_pricing_from_litellm(client: &Client) -> Result<PricingCache, String> {
+fn wanted_pricing_prefixes() -> &'static [&'static str] {
+    &[
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-3",
+        "gemini-4",
+        "claude-sonnet-4",
+        "claude-opus-4",
+        "claude-3-7-sonnet",
+        "claude-3-5-sonnet",
+        "claude-3-5-haiku",
+        "gpt-4o",
+        "gpt-4.1",
+        "gpt-5",
+        "o3",
+        "o4-mini",
+        "deepseek",
+        "qwen",
+        "kimi",
+        "moonshot",
+        "glm",
+        "minimax",
+        "hunyuan",
+        "hy4",
+        "grok",
+        "llama",
+        "mistral",
+    ]
+}
+
+/// 按 3 级优先级解析 LiteLLM 模型价格（3=裸键或原厂，2=主流云厂商如 tencent/，1=其他单层前缀）
+pub(crate) fn parse_litellm_pricing_map(
+    obj: &serde_json::Map<String, Value>,
+) -> HashMap<String, (u8, ModelPriceEntry)> {
+    const FIRST_PARTY: &[&str] = &[
+        "gemini", "anthropic", "openai", "deepseek", "minimax", "moonshot", "zai", "zhipu",
+        "qwen", "xai",
+    ];
+    const MAJOR_CLOUD: &[&str] = &[
+        "tencent", "dashscope", "volcengine", "vertex_ai", "bedrock", "azure",
+    ];
+    let wanted_prefixes = wanted_pricing_prefixes();
+    let mut by_key: HashMap<String, (u8, ModelPriceEntry)> = HashMap::new();
+
+    for (k, v) in obj {
+        if k.contains(':') {
+            continue;
+        }
+        if let Some(mode) = v.get("mode").and_then(|x| x.as_str()) {
+            if !mode.is_empty() && !mode.eq_ignore_ascii_case("chat") {
+                continue;
+            }
+        }
+        let (prio, clean_key) = if let Some((provider, rest)) = k.split_once('/') {
+            if rest.is_empty() || rest.contains('/') {
+                continue;
+            }
+            let pl = provider.to_ascii_lowercase();
+            let p = if FIRST_PARTY.contains(&pl.as_str()) {
+                3u8
+            } else if MAJOR_CLOUD.contains(&pl.as_str()) {
+                2u8
+            } else {
+                1u8
+            };
+            (p, rest)
+        } else {
+            (3u8, k.as_str())
+        };
+        let kl = clean_key.to_ascii_lowercase();
+        if !wanted_prefixes.iter().any(|p| kl.starts_with(p)) || is_dated_snapshot_suffix(&kl) {
+            continue;
+        }
+        let Some(in_tok) = v.get("input_cost_per_token").and_then(|x| x.as_f64()) else {
+            continue;
+        };
+        let Some(out_tok) = v.get("output_cost_per_token").and_then(|x| x.as_f64()) else {
+            continue;
+        };
+        if in_tok <= 0.0 || out_tok <= 0.0 {
+            continue;
+        }
+        let cr_tok = v
+            .get("cache_read_input_token_cost")
+            .or_else(|| v.get("input_cost_per_token_cache_hit"))
+            .and_then(|x| x.as_f64())
+            .unwrap_or(in_tok * 0.1);
+        let max_inp = v
+            .get("max_input_tokens")
+            .or_else(|| v.get("max_tokens"))
+            .and_then(|x| x.as_u64());
+        let entry = ModelPriceEntry {
+            display_name: clean_key.to_string(),
+            pool: classify_model_pool(clean_key).to_string(),
+            model_key: clean_key.to_string(),
+            input_per_m: in_tok * 1_000_000.0,
+            cache_read_per_m: cr_tok * 1_000_000.0,
+            output_per_m: out_tok * 1_000_000.0,
+            max_input_tokens: max_inp,
+        };
+        let should_insert = match by_key.get(&kl) {
+            Some((prev_prio, _)) => prio > *prev_prio,
+            None => true,
+        };
+        if should_insert {
+            by_key.insert(kl, (prio, entry));
+        }
+    }
+    by_key
+}
+
+async fn fetch_openrouter_models(client: &Client) -> Vec<ModelPriceEntry> {
+    let Ok(resp) = client
+        .get(OPENROUTER_MODELS_URL)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(root) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(arr) = root.get("data").and_then(|d| d.as_array()) else {
+        return Vec::new();
+    };
+    let wanted_prefixes = wanted_pricing_prefixes();
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(raw_id) = item.get("id").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        if raw_id.contains(':') {
+            continue;
+        }
+        let clean_key = raw_id
+            .split_once('/')
+            .map(|(_, rest)| rest)
+            .unwrap_or(raw_id);
+        let kl = clean_key.to_ascii_lowercase();
+        if !wanted_prefixes.iter().any(|p| kl.starts_with(p)) || is_dated_snapshot_suffix(&kl) {
+            continue;
+        }
+        let Some(pricing) = item.get("pricing") else {
+            continue;
+        };
+        let parse_cost = |k: &str| -> Option<f64> {
+            pricing.get(k).and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+            })
+        };
+        let (Some(in_tok), Some(out_tok)) = (parse_cost("prompt"), parse_cost("completion")) else {
+            continue;
+        };
+        if in_tok <= 0.0 || out_tok <= 0.0 {
+            continue;
+        }
+        let cr_tok = parse_cost("input_cache_read").unwrap_or(in_tok * 0.1);
+        let max_inp = item.get("context_length").and_then(|x| x.as_u64());
+        out.push(ModelPriceEntry {
+            display_name: clean_key.to_string(),
+            pool: classify_model_pool(clean_key).to_string(),
+            model_key: clean_key.to_string(),
+            input_per_m: in_tok * 1_000_000.0,
+            cache_read_per_m: cr_tok * 1_000_000.0,
+            output_per_m: out_tok * 1_000_000.0,
+            max_input_tokens: max_inp,
+        });
+    }
+    out
+}
+
+pub async fn sync_pricing_with_prev(
+    client: &Client,
+    prev: Option<&PricingCache>,
+) -> Result<PricingCache, String> {
     let resp = client
         .get(LITELLM_PRICING_URL)
         .timeout(Duration::from_secs(10))
@@ -573,120 +912,75 @@ pub async fn sync_pricing_from_litellm(client: &Client) -> Result<PricingCache, 
         return Err("LiteLLM 费率格式异常".to_string());
     };
 
-    let wanted_prefixes = [
-        "gemini-2.5-pro",
-        "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-3",
-        "gemini-4",
-        "claude-sonnet-4",
-        "claude-opus-4",
-        "claude-3-7-sonnet",
-        "claude-3-5-sonnet",
-        "claude-3-5-haiku",
-        "gpt-4o",
-        "gpt-4.1",
-        "o3",
-        "o4-mini",
-        "deepseek",
-        "qwen",
-        "kimi",
-        "moonshot",
-        "glm",
-        "minimax",
-        "grok",
-        "llama",
-        "mistral",
-    ];
-
-    let mut by_key: HashMap<String, (bool, ModelPriceEntry)> = HashMap::new();
-    for (k, v) in obj {
-        let (is_gemini_official, clean_key) = if let Some(stripped) = k.strip_prefix("gemini/") {
-            if stripped.contains('/') || stripped.contains(':') {
-                continue;
-            }
-            (true, stripped)
-        } else {
-            if k.contains('/') || k.contains(':') {
-                continue;
-            }
-            (false, k.as_str())
-        };
-        let kl = clean_key.to_ascii_lowercase();
-        if !wanted_prefixes.iter().any(|p| kl.starts_with(p)) || is_dated_snapshot_suffix(&kl) {
-            continue;
-        }
-        let Some(in_tok) = v.get("input_cost_per_token").and_then(|x| x.as_f64()) else {
-            continue;
-        };
-        let Some(out_tok) = v.get("output_cost_per_token").and_then(|x| x.as_f64()) else {
-            continue;
-        };
-        if in_tok <= 0.0 || out_tok <= 0.0 {
-            continue;
-        }
-        let cr_tok = v
-            .get("cache_read_input_token_cost")
-            .and_then(|x| x.as_f64())
-            .unwrap_or(in_tok * 0.1);
-        let max_inp = v
-            .get("max_input_tokens")
-            .or_else(|| v.get("max_tokens"))
-            .and_then(|x| x.as_u64());
-        let entry = ModelPriceEntry {
-            display_name: clean_key.to_string(),
-            pool: classify_model_pool(clean_key).to_string(),
-            model_key: clean_key.to_string(),
-            input_per_m: in_tok * 1_000_000.0,
-            cache_read_per_m: cr_tok * 1_000_000.0,
-            output_per_m: out_tok * 1_000_000.0,
-            max_input_tokens: max_inp,
-        };
-        let should_insert = match by_key.get(&kl) {
-            Some((prev_gem_pref, _)) => is_gemini_official && !*prev_gem_pref,
-            None => true,
-        };
-        if should_insert {
-            by_key.insert(kl, (is_gemini_official, entry));
-        }
+    let mut by_key = parse_litellm_pricing_map(obj);
+    let or_models = fetch_openrouter_models(client).await;
+    let or_added = !or_models.is_empty();
+    for entry in or_models {
+        let kl = entry.model_key.to_ascii_lowercase();
+        by_key.entry(kl).or_insert((0, entry));
     }
 
     for fallback in builtin_fallback_pricing().prices {
         let fl = fallback.model_key.to_ascii_lowercase();
-        by_key.entry(fl).or_insert((false, fallback));
+        by_key.entry(fl).or_insert((0, fallback));
     }
 
-    let mut gem_prices: Vec<ModelPriceEntry> = Vec::new();
-    let mut cg_prices: Vec<ModelPriceEntry> = Vec::new();
-    for (_, (_, e)) in by_key {
-        if e.pool == "ag_cg" {
-            cg_prices.push(e);
-        } else {
-            gem_prices.push(e);
-        }
-    }
-    gem_prices.sort_by(|a, b| a.model_key.cmp(&b.model_key));
-    gem_prices.dedup_by(|a, b| a.model_key.eq_ignore_ascii_case(&b.model_key));
-    gem_prices.truncate(24);
-
-    cg_prices.sort_by(|a, b| a.model_key.cmp(&b.model_key));
-    cg_prices.dedup_by(|a, b| a.model_key.eq_ignore_ascii_case(&b.model_key));
-    cg_prices.truncate(24);
-
-    let mut prices = Vec::with_capacity(cg_prices.len() + gem_prices.len());
-    prices.extend(cg_prices);
-    prices.extend(gem_prices);
+    let mut prices: Vec<ModelPriceEntry> = by_key.into_values().map(|(_, e)| e).collect();
+    prices.sort_by(|a, b| a.model_key.cmp(&b.model_key));
+    prices.dedup_by(|a, b| a.model_key.eq_ignore_ascii_case(&b.model_key));
     if prices.is_empty() {
         return Err("未从 LiteLLM 匹配到有效模型单价".to_string());
     }
 
+    let (fx_rates, fx_updated_at, fx_source) = match fetch_fx_rates(client).await {
+        Some(fresh) => fresh,
+        None => {
+            if let Some(p) = prev.filter(|p| p.fx_updated_at > 0.0 && !p.fx_rates.is_empty()) {
+                (p.fx_rates.clone(), p.fx_updated_at, p.fx_source.clone())
+            } else {
+                (default_fx_rates(), 0.0, "内置参考汇率".to_string())
+            }
+        }
+    };
+
     Ok(PricingCache {
-        source: "LiteLLM 公开单价库".to_string(),
+        source: if or_added {
+            "LiteLLM + OpenRouter 公开单价库".to_string()
+        } else {
+            "LiteLLM 公开单价库".to_string()
+        },
         source_url: LITELLM_PRICING_URL.to_string(),
         updated_at: now_unix_secs(),
         is_fallback: false,
         prices,
+        fx_rates,
+        fx_updated_at,
+        fx_source,
+        credit_packs: default_credit_packs(),
     })
+}
+
+pub async fn fetch_fx_rates(client: &Client) -> Option<(HashMap<String, f64>, f64, String)> {
+    let resp = client
+        .get(FX_RATES_URL)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let root: Value = resp.json().await.ok()?;
+    let rates_obj = root.get("rates")?.as_object()?;
+    let cny = rates_obj.get("CNY").and_then(|v| v.as_f64())?;
+    let jpy = rates_obj.get("JPY").and_then(|v| v.as_f64())?;
+    if !cny.is_finite() || cny <= 0.0 || !jpy.is_finite() || jpy <= 0.0 {
+        return None;
+    }
+    let mut rates = default_fx_rates();
+    rates.insert("CNY".to_string(), cny);
+    rates.insert("JPY".to_string(), jpy);
+    Some((rates, now_unix_secs(), "open.er-api.com 实时汇率".to_string()))
 }
 
 #[cfg(test)]
@@ -718,11 +1012,59 @@ mod tests {
         let usd = estimate_event_usd_with_pricing(&fallback, "claude-sonnet-4", 1_000_000, 0, 0);
         assert!((usd - 3.0).abs() < 1e-9);
 
-        assert_eq!(classify_vendor("gemini-4-neon-high", ""), "Gemini");
-        assert_eq!(classify_vendor("claude-sonnet-4-5", ""), "Claude");
-        assert_eq!(classify_vendor("gpt-5", ""), "GPT");
+        assert_eq!(classify_vendor("gemini-4-neon-high", ""), "Google");
+        assert_eq!(classify_vendor("claude-sonnet-4-5", ""), "Anthropic");
+        assert_eq!(classify_vendor("gpt-5", ""), "OpenAI");
         assert_eq!(classify_vendor("deepseek-v4", ""), "DeepSeek");
-        assert_eq!(classify_vendor("glm-4", ""), "其他");
+        assert_eq!(classify_vendor("glm-4", ""), "GLM");
+        assert_eq!(classify_vendor("minimax-m3", ""), "MiniMax");
+        assert_eq!(classify_vendor("kimi-k3", ""), "Kimi");
+        assert_eq!(classify_vendor("hy4-flash-free", ""), "混元");
+        assert_eq!(classify_vendor("qwen3", ""), "Qwen");
+        assert_eq!(classify_vendor("grok-3", ""), "xAI");
+        assert_eq!(classify_vendor("llama-3.3-70b", ""), "Meta");
+        assert_eq!(classify_vendor("mistral-large", ""), "Mistral");
+        assert_eq!(classify_vendor("unknown-custom-x", ""), "其他");
+
+        let sample_litellm: Value = serde_json::json!({
+            "tencent/minimax-m4": {
+                "input_cost_per_token": 8e-7,
+                "output_cost_per_token": 3.1e-6,
+                "input_cost_per_token_cache_hit": 5e-8,
+                "mode": "chat",
+                "max_input_tokens": 1000000
+            },
+            "minimax/minimax-m4": {
+                "input_cost_per_token": 8e-7,
+                "output_cost_per_token": 3.1e-6,
+                "cache_read_input_token_cost": 5e-8,
+                "mode": "chat"
+            },
+            "other/minimax-m4": {
+                "input_cost_per_token": 9e-6,
+                "output_cost_per_token": 9e-5,
+                "mode": "chat"
+            }
+        });
+        let parsed = parse_litellm_pricing_map(sample_litellm.as_object().unwrap());
+        let (prio, entry) = parsed.get("minimax-m4").expect("minimax-m4 parsed");
+        assert_eq!(*prio, 3);
+        assert!((entry.input_per_m - 0.80).abs() < 1e-6);
+        assert!((entry.cache_read_per_m - 0.05).abs() < 1e-6);
+        assert!((entry.output_per_m - 3.10).abs() < 1e-6);
+
+        let tencent_only: Value = serde_json::json!({
+            "tencent/minimax-m4-highspeed": {
+                "input_cost_per_token": 1.6e-6,
+                "output_cost_per_token": 6.2e-6,
+                "input_cost_per_token_cache_hit": 1e-7,
+                "mode": "chat"
+            }
+        });
+        let parsed_tc = parse_litellm_pricing_map(tencent_only.as_object().unwrap());
+        let (prio_tc, entry_tc) = parsed_tc.get("minimax-m4-highspeed").expect("tencent fallback parsed");
+        assert_eq!(*prio_tc, 2);
+        assert!((entry_tc.cache_read_per_m - 0.10).abs() < 1e-6);
         assert!(lookup_model_rates(&fallback, "deepseek-v4.1-flash").is_some());
         assert!(lookup_model_rates(&fallback, "qwen3").is_some());
         assert!(lookup_model_rates(&fallback, "gemini-4-carbon").is_some());
@@ -745,6 +1087,18 @@ mod tests {
         let loaded = load_pricing(&dir);
         assert!(!loaded.is_fallback);
         assert_eq!(loaded.prices.len(), custom.prices.len());
+        assert!((loaded.fx_rates.get("CNY").copied().unwrap_or(0.0) - 7.25).abs() < 1e-6);
+        assert!(loaded.credit_packs.iter().any(|p| p.is_default_ruler && (p.unit_price_cny - 0.05).abs() < 1e-6));
+
+        let mut merged = loaded.clone();
+        merged.merge_external_models(&[
+            ("hy4-flash-free".to_string(), "Hunyuan 4 Flash".to_string(), true),
+            ("minimax-m3".to_string(), "MiniMax M3".to_string(), false),
+        ]);
+        let hy4 = merged.prices.iter().find(|p| p.model_key == "hy4-flash-free").unwrap();
+        assert_eq!(hy4.pool, "free");
+        assert_eq!(hy4.input_per_m, 0.0);
+        assert!(merged.prices.iter().any(|p| p.model_key == "minimax-m3"));
 
         let _ = fs::remove_dir_all(&dir);
     }

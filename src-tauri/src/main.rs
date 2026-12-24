@@ -712,11 +712,11 @@ fn set_dock_height(
     if !matches!(cur_mode.as_str(), "dock-right" | "dock-left") {
         return;
     }
-    let cur_h = window
+    let (cur_w, cur_h) = window
         .outer_size()
-        .map(|s| s.height as f64 / scale)
-        .unwrap_or(0.0);
-    if (new_h - cur_h).abs() <= 1.5 {
+        .map(|s| (s.width as f64 / scale, s.height as f64 / scale))
+        .unwrap_or((0.0, 0.0));
+    if (new_h - cur_h).abs() <= 1.5 && (DOCK_W - cur_w).abs() <= 1.5 {
         return;
     }
     let sy = window
@@ -2038,111 +2038,134 @@ fn get_telemetry_badges(
 }
 
 #[tauri::command]
-fn get_live_work_summary(
+async fn get_live_work_summary(
     state: tauri::State<'_, Arc<AppState>>,
-) -> local_telemetry::LiveWorkSummary {
-    if let Ok(g) = state.debug_work_override.lock() {
-        if let Some(ref ov) = *g {
-            return ov.clone();
+) -> Result<local_telemetry::LiveWorkSummary, String> {
+    let state_arc = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(g) = state_arc.debug_work_override.lock() {
+            if let Some(ref ov) = *g {
+                return ov.clone();
+            }
         }
-    }
-    state
-        .telemetry
-        .lock()
-        .map(|tel| tel.live_work_summary())
-        .unwrap_or_default()
+        state_arc
+            .telemetry
+            .lock()
+            .map(|tel| tel.live_work_summary())
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_insights_data(
+async fn get_insights_data(
     state: tauri::State<'_, Arc<AppState>>,
     pool: Option<String>,
     window: Option<String>,
     granularity: Option<String>,
-) -> local_telemetry::InsightsPayload {
+) -> Result<local_telemetry::InsightsPayload, String> {
+    let state_arc = Arc::clone(&*state);
     let p = pool.unwrap_or_else(|| "all".to_string());
     let w = window.unwrap_or_else(|| "5h".to_string());
     let g = granularity.unwrap_or_else(|| "auto".to_string());
-    let pool_resets = state
-        .cache
-        .lock()
-        .map(|c| {
-            HashMap::from([
-                ("ag_gem", (c.agy.gem_cur_reset_ts, c.agy.gem_wk_reset_ts)),
-                ("ag_cg", (c.agy.cg_cur_reset_ts, c.agy.cg_wk_reset_ts)),
-            ])
-        })
-        .unwrap_or_default();
-    let mut payload = state
-        .telemetry
-        .lock()
-        .map(|tel| tel.build_insights_payload(&p, &w, &g, &pool_resets))
-        .unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let pool_resets = state_arc
+            .cache
+            .lock()
+            .map(|c| {
+                HashMap::from([
+                    ("ag_gem", (c.agy.gem_cur_reset_ts, c.agy.gem_wk_reset_ts)),
+                    ("ag_cg", (c.agy.cg_cur_reset_ts, c.agy.cg_wk_reset_ts)),
+                ])
+            })
+            .unwrap_or_default();
+        let mut payload = state_arc
+            .telemetry
+            .lock()
+            .map(|tel| tel.build_insights_payload(&p, &w, &g, &pool_resets))
+            .unwrap_or_default();
 
-    let ov_opt = state
-        .debug_work_override
-        .lock()
-        .ok()
-        .and_then(|ov| ov.clone());
-    if let Some(ov) = ov_opt {
-        for (pid, p_live) in &ov.by_source {
-            if let Some(badge) = payload.pool_badges.get_mut(pid) {
-                badge.running_count = p_live.running_count;
-                badge.attention_count = p_live.waiting_count.saturating_add(p_live.stalled_count);
-                badge.burn_rate_tpm = p_live.burn_rate_tpm;
-            }
-        }
-        if let Some(gem_live) = ov.by_source.get("ag_gem") {
-            let target_idx = payload
-                .sessions
-                .iter()
-                .position(|s| s.pool == "ag_gem")
-                .or_else(|| (!payload.sessions.is_empty()).then_some(0));
-            if let Some(idx) = target_idx {
-                let s = &mut payload.sessions[idx];
-                let is_run = gem_live.top_state == "running";
-                s.work_state = gem_live.top_state.clone();
-                s.action_label = gem_live.top_action.clone();
-                s.state_secs = gem_live.top_state_secs;
-                s.burn_rate_tpm = gem_live.burn_rate_tpm;
-                s.is_active = is_run;
-                if is_run {
-                    s.last_output_tps = Some(86.0);
-                    if s.context_pct <= 0.0 || s.context_limit == 0 {
-                        s.context_tokens = 184_000;
-                        s.context_limit = 512_000;
-                        s.context_pct = 36.0;
-                    }
+        let ov_opt = state_arc
+            .debug_work_override
+            .lock()
+            .ok()
+            .and_then(|ov| ov.clone());
+        if let Some(ov) = ov_opt {
+            for (pid, p_live) in &ov.by_source {
+                if let Some(badge) = payload.pool_badges.get_mut(pid) {
+                    badge.running_count = p_live.running_count;
+                    badge.attention_count = p_live.waiting_count.saturating_add(p_live.stalled_count);
+                    badge.burn_rate_tpm = p_live.burn_rate_tpm;
                 }
-                if let Some(inst) = s.instances.first_mut() {
-                    inst.work_state = gem_live.top_state.clone();
-                    inst.action_label = gem_live.top_action.clone();
-                    inst.state_secs = gem_live.top_state_secs;
-                    inst.burn_rate_tpm = gem_live.burn_rate_tpm;
-                    inst.is_active = is_run;
+            }
+            if let Some(gem_live) = ov.by_source.get("ag_gem") {
+                let target_idx = payload
+                    .sessions
+                    .iter()
+                    .position(|s| s.pool == "ag_gem")
+                    .or_else(|| (!payload.sessions.is_empty()).then_some(0));
+                if let Some(idx) = target_idx {
+                    let s = &mut payload.sessions[idx];
+                    let is_run = gem_live.top_state == "running";
+                    s.work_state = gem_live.top_state.clone();
+                    s.action_label = gem_live.top_action.clone();
+                    s.state_secs = gem_live.top_state_secs;
+                    s.burn_rate_tpm = gem_live.burn_rate_tpm;
+                    s.is_active = is_run;
                     if is_run {
-                        inst.last_output_tps = Some(86.0);
-                        if inst.context_pct <= 0.0 || inst.context_limit == 0 {
-                            inst.context_tokens = 184_000;
-                            inst.context_limit = 512_000;
-                            inst.context_pct = 36.0;
+                        s.last_output_tps = Some(86.0);
+                        if s.context_pct <= 0.0 || s.context_limit == 0 {
+                            s.context_tokens = 184_000;
+                            s.context_limit = 512_000;
+                            s.context_pct = 36.0;
+                        }
+                    }
+                    if let Some(inst) = s.instances.first_mut() {
+                        inst.work_state = gem_live.top_state.clone();
+                        inst.action_label = gem_live.top_action.clone();
+                        inst.state_secs = gem_live.top_state_secs;
+                        inst.burn_rate_tpm = gem_live.burn_rate_tpm;
+                        inst.is_active = is_run;
+                        if is_run {
+                            inst.last_output_tps = Some(86.0);
+                            if inst.context_pct <= 0.0 || inst.context_limit == 0 {
+                                inst.context_tokens = 184_000;
+                                inst.context_limit = 512_000;
+                                inst.context_pct = 36.0;
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    payload
+        payload
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_pricing_info(state: tauri::State<'_, Arc<AppState>>) -> pricing::PricingCache {
-    state
-        .telemetry
-        .lock()
-        .map(|tel| tel.get_pricing_info())
-        .unwrap_or_default()
+async fn get_pricing_info(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<pricing::PricingCache, String> {
+    let state_arc = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cache = state_arc
+            .telemetry
+            .lock()
+            .map(|tel| tel.get_pricing_info())
+            .unwrap_or_default();
+        cache.ensure_fx_and_packs();
+        if let Ok(wb) = state_arc.workbuddy.lock() {
+            let extra = wb.known_models_for_pricing();
+            cache.merge_external_models(&extra);
+        }
+        cache
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2154,11 +2177,26 @@ async fn sync_pricing_now(
         let guard = state.http_client.lock().await;
         guard.clone()
     };
-    let pricing = pricing::sync_pricing_from_litellm(&client).await?;
+    let prev = state.telemetry.lock().ok().map(|t| t.get_pricing_info());
+    let mut pricing = pricing::sync_pricing_with_prev(&client, prev.as_ref()).await?;
+    pricing.ensure_fx_and_packs();
     let badges = state.telemetry.lock().ok().map(|mut tel| {
         tel.set_pricing(pricing.clone());
         tel.build_pool_badges()
     });
+    let wb_updated = state.workbuddy.lock().ok().map(|wb| {
+        wb.invalidate_cache();
+        let mut s = wb.summary();
+        workbuddy_telemetry::apply_pricing(&mut s, &pricing);
+        s
+    });
+    if let Some(s) = wb_updated {
+        let _ = app.emit("workbuddy-updated", &s);
+    }
+    if let Ok(wb) = state.workbuddy.lock() {
+        let extra = wb.known_models_for_pricing();
+        pricing.merge_external_models(&extra);
+    }
     if let Some(b) = badges {
         let _ = app.emit("telemetry-updated", &b);
     }
@@ -2182,12 +2220,22 @@ pub(crate) async fn try_sync_pricing(app: &AppHandle, state: &Arc<AppState>) -> 
     }
     state.last_pricing_try_secs.store(now, Ordering::SeqCst);
     let client = { state.http_client.lock().await.clone() };
-    match pricing::sync_pricing_from_litellm(&client).await {
+    let prev = state.telemetry.lock().ok().map(|t| t.get_pricing_info());
+    match pricing::sync_pricing_with_prev(&client, prev.as_ref()).await {
         Ok(pricing) => {
             let badges = state.telemetry.lock().ok().map(|mut tel| {
                 tel.set_pricing(pricing.clone());
                 tel.build_pool_badges()
             });
+            let wb_updated = state.workbuddy.lock().ok().map(|wb| {
+                wb.invalidate_cache();
+                let mut s = wb.summary();
+                workbuddy_telemetry::apply_pricing(&mut s, &pricing);
+                s
+            });
+            if let Some(s) = wb_updated {
+                let _ = app.emit("workbuddy-updated", &s);
+            }
             if let Some(b) = badges {
                 let _ = app.emit("telemetry-updated", &b);
             }
@@ -2211,8 +2259,11 @@ fn export_telemetry_data(
 }
 
 #[tauri::command]
-fn get_quota_snapshot(state: tauri::State<'_, Arc<AppState>>) -> QuotaSnapshot {
-    current_snapshot(&state, Vec::new())
+async fn get_quota_snapshot(state: tauri::State<'_, Arc<AppState>>) -> Result<QuotaSnapshot, String> {
+    let state_arc = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || current_snapshot(&state_arc, Vec::new()))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Serialize)]
@@ -2309,41 +2360,53 @@ fn get_refresh_sched_status(state: tauri::State<'_, Arc<AppState>>) -> RefreshSc
 }
 
 #[tauri::command]
-fn get_workbuddy_summary(
+async fn get_workbuddy_summary(
     state: tauri::State<'_, Arc<AppState>>,
-) -> workbuddy_telemetry::WorkbuddySummary {
-    let enabled = state
-        .config
-        .lock()
-        .map(|c| c.show_workbuddy)
-        .unwrap_or(false);
-    if !enabled {
-        return workbuddy_telemetry::WorkbuddySummary::default();
-    }
-    let pricing = state
-        .telemetry
-        .lock()
-        .map(|t| t.get_pricing_info())
-        .unwrap_or_default();
-    if let Ok(mut wb) = state.workbuddy.lock() {
-        let mut s = wb.summary();
-        if s.updated_at <= 0.0 {
-            wb.scan();
-            s = wb.summary();
+) -> Result<workbuddy_telemetry::WorkbuddySummary, String> {
+    let state_arc = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let enabled = state_arc
+            .config
+            .lock()
+            .map(|c| c.show_workbuddy)
+            .unwrap_or(false);
+        if !enabled {
+            return workbuddy_telemetry::WorkbuddySummary::default();
         }
-        workbuddy_telemetry::apply_pricing(&mut s, &pricing);
-        return s;
-    }
-    workbuddy_telemetry::WorkbuddySummary::default()
+        let pricing = state_arc
+            .telemetry
+            .lock()
+            .map(|t| t.get_pricing_info())
+            .unwrap_or_default();
+        if let Ok(mut wb) = state_arc.workbuddy.lock() {
+            let mut s = wb.summary();
+            if s.updated_at <= 0.0 {
+                wb.scan();
+                s = wb.summary();
+            }
+            workbuddy_telemetry::apply_pricing(&mut s, &pricing);
+            return s;
+        }
+        workbuddy_telemetry::WorkbuddySummary::default()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_wb_billing(state: tauri::State<'_, Arc<AppState>>) -> workbuddy_billing::WbBilling {
-    state
-        .wb_billing
-        .lock()
-        .map(|b| b.clone())
-        .unwrap_or_default()
+async fn get_wb_billing(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<workbuddy_billing::WbBilling, String> {
+    let state_arc = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state_arc
+            .wb_billing
+            .lock()
+            .map(|b| b.clone())
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -3034,6 +3097,19 @@ fn save_config(
     }
     if !matches!(new_config.color_scheme.as_str(), "system" | "dark" | "light") {
         new_config.color_scheme = "system".to_string();
+    }
+    if !matches!(new_config.currency.as_str(), "USD" | "CNY" | "JPY") {
+        new_config.currency = "USD".to_string();
+    }
+    if !matches!(new_config.currency_mode.as_str(), "auto" | "unified") {
+        new_config.currency_mode = "auto".to_string();
+    }
+    let def_src = config::default_source_currencies();
+    for (k, v) in def_src {
+        let entry = new_config.source_currencies.entry(k).or_insert(v.clone());
+        if !matches!(entry.as_str(), "USD" | "CNY" | "JPY") {
+            *entry = v;
+        }
     }
     if new_config.screenshot_hotkey.trim().is_empty() {
         new_config.screenshot_hotkey = "Ctrl+Shift+S".to_string();

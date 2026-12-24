@@ -1,4 +1,6 @@
 /* ==================== 概览占比与趋势折线 + 模型日志明细（insights-tab-overview.js） ==================== */
+let mainChartPinnedState = null; // { key: string, scope: string, lastHtml: string }
+
 function renderRatioAndLineChart(d) {
   const tot = Math.max(1, Number(d?.total_tokens || 0));
   const has = Boolean(d?.has_data);
@@ -24,7 +26,13 @@ function renderRatioAndLineChart(d) {
   // 清理 WB 积分视图遗留在 svg 上的事件处理器（否则回到额度池后悬停提示会被旧处理器立刻隐藏）
   svg.onmousemove = null;
   svg.onmouseleave = null;
-  tooltip.classList.remove("show");
+  const scope = `${activePool}|${activeWin}|${activeGran}`;
+  if (mainChartPinnedState && mainChartPinnedState.scope !== scope) {
+    mainChartPinnedState = null;
+  }
+  if (!mainChartPinnedState) {
+    tooltip.classList.remove("show", "pinned");
+  }
 
   const series = Array.isArray(d?.series) ? d.series : [];
   const W = Math.max(240, Math.round(wrap.clientWidth || 840));
@@ -34,6 +42,8 @@ function renderRatioAndLineChart(d) {
   const plotW = W - padL - padR, plotH = H - padT - padB;
 
   if (series.length === 0) {
+    mainChartPinnedState = null;
+    tooltip.classList.remove("show", "pinned");
     svg.innerHTML = `
       <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--grid-line)" stroke-width="1"/>
       <text x="${W / 2}" y="${padT + plotH / 2 + 3}" text-anchor="middle" class="chart-grid-txt">该时间范围暂无数据</text>
@@ -127,8 +137,11 @@ function renderRatioAndLineChart(d) {
   const hitEl = document.getElementById("chartHitOverlay");
   const crossEl = document.getElementById("hoverCross");
   const dotEl = document.getElementById("hoverDot");
-
-  hitEl.addEventListener("mousemove", (e) => {
+  if (typeof window.__mainChartDocClick === "function") {
+    document.removeEventListener("click", window.__mainChartDocClick);
+  }
+  const bucketKey = (b) => String(b?.full_label || b?.label || "");
+  const pickIdx = (e) => {
     const svgRect = svg.getBoundingClientRect();
     const relX = ((e.clientX - svgRect.left) / Math.max(1, svgRect.width)) * W;
     let bestIdx = 0;
@@ -140,6 +153,22 @@ function renderRatioAndLineChart(d) {
         bestIdx = i;
       }
     });
+    return { bestIdx, svgRect };
+  };
+  const hideMainTooltip = () => {
+    mainChartPinnedState = null;
+    crossEl.style.display = "none";
+    dotEl.style.display = "none";
+    tooltip.classList.remove("show", "pinned");
+  };
+  window.__unpinMainChartTooltip = hideMainTooltip;
+  const bindMainUnpinBtn = () => {
+    document.getElementById("btnMainTtUnpin")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      hideMainTooltip();
+    });
+  };
+  const renderMainPoint = (bestIdx, svgRect, isPinned, isRefreshRestore = false) => {
     const pt = pts[bestIdx];
     if (!pt) return;
     crossEl.setAttribute("x1", pt.x.toFixed(1));
@@ -150,29 +179,88 @@ function renderRatioAndLineChart(d) {
     dotEl.style.display = "";
 
     const b = pt.b;
-    tooltip.innerHTML = `
+    const rightHead = isPinned
+      ? `<span style="display:inline-flex;align-items:center;gap:6px;"><span style="color:var(--c-ok-txt);font-family:var(--mono-font)">${fmtTok(b.total_tokens)}</span><button type="button" class="tt-pin-close" id="btnMainTtUnpin" title="解除锁定 (Esc)" aria-label="关闭">×</button></span>`
+      : `<span style="color:var(--c-ok-txt);font-family:var(--mono-font)">${fmtTok(b.total_tokens)}</span>`;
+    const nextHtml = `
       <div class="tt-head">
         <span>${b.full_label || b.label}</span>
-        <span style="color:var(--c-ok-txt);font-family:var(--mono-font)">${fmtTok(b.total_tokens)}</span>
+        ${rightHead}
       </div>
       <div class="tt-row"><span>缓存命中</span><b>${fmtTok(b.cache_read_tokens)} (${Number(b.cache_hit_pct || 0).toFixed(2)}%)</b></div>
       <div class="tt-row"><span>未命中</span><b>${fmtTok(b.input_tokens)}</b></div>
       <div class="tt-row"><span>输出</span><b>${fmtTok(b.output_tokens)}</b></div>
-      <div class="tt-row"><span>估算价值</span><b>$${Number(b.equiv_usd || 0).toFixed(2)}</b></div>
+      <div class="tt-row"><span>估算价值</span><b>${formatMoney(b.equiv_usd || 0)}</b></div>
       ${Number(b.wb_credits || 0) > 0 ? `<div class="tt-row"><span>WB 积分</span><b>${fmtWbCredits(b.wb_credits)} 积分</b></div>` : ""}
     `;
-    const wrapRect = wrap.getBoundingClientRect();
-    const px = (pt.x / W) * svgRect.width;
-    const py = (pt.y / H) * svgRect.height;
-    positionTooltipAvoidCursor(tooltip, px, py, wrapRect.width || W, wrapRect.height || H);
-    tooltip.classList.add("show");
+    const sameContent = isRefreshRestore
+      && mainChartPinnedState
+      && mainChartPinnedState.lastHtml === nextHtml
+      && tooltip.classList.contains("pinned");
+    if (!sameContent) {
+      const prevScroll = tooltip.scrollTop || 0;
+      tooltip.innerHTML = nextHtml;
+      const wrapRect = wrap.getBoundingClientRect();
+      const px = (pt.x / W) * svgRect.width;
+      const py = (pt.y / H) * svgRect.height;
+      positionTooltipAvoidCursor(tooltip, px, py, wrapRect.width || W, wrapRect.height || H);
+      tooltip.classList.add("show");
+      tooltip.classList.toggle("pinned", Boolean(isPinned));
+      if (isRefreshRestore) tooltip.scrollTop = prevScroll;
+      if (isPinned) bindMainUnpinBtn();
+    } else {
+      tooltip.classList.add("show", "pinned");
+    }
+    if (isPinned) {
+      mainChartPinnedState = { key: bucketKey(b), scope, lastHtml: nextHtml };
+    }
+  };
+
+  hitEl.addEventListener("mousedown", (e) => {
+    e.stopPropagation();
+  });
+
+  hitEl.addEventListener("mousemove", (e) => {
+    if (mainChartPinnedState) return;
+    const hit = pickIdx(e);
+    renderMainPoint(hit.bestIdx, hit.svgRect, false);
+  });
+
+  hitEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const hit = pickIdx(e);
+    const clickedKey = bucketKey(pts[hit.bestIdx]?.b);
+    if (mainChartPinnedState && mainChartPinnedState.key === clickedKey) {
+      hideMainTooltip();
+    } else {
+      renderMainPoint(hit.bestIdx, hit.svgRect, true);
+    }
   });
 
   hitEl.addEventListener("mouseleave", () => {
-    crossEl.style.display = "none";
-    dotEl.style.display = "none";
-    tooltip.classList.remove("show");
+    if (mainChartPinnedState) return;
+    hideMainTooltip();
   });
+
+  const mainDocClick = (e) => {
+    if (!mainChartPinnedState) return;
+    if (e.target && (tooltip.contains?.(e.target) || hitEl.contains?.(e.target))) return;
+    hideMainTooltip();
+  };
+  window.__mainChartDocClick = mainDocClick;
+  document.addEventListener("click", mainDocClick);
+
+  if (mainChartPinnedState && mainChartPinnedState.scope === scope) {
+    const matchIdx = pts.findIndex((p) => bucketKey(p.b) === mainChartPinnedState.key);
+    if (matchIdx >= 0) {
+      renderMainPoint(matchIdx, svg.getBoundingClientRect(), true, true);
+    } else {
+      crossEl.style.display = "none";
+      dotEl.style.display = "none";
+      tooltip.classList.add("show", "pinned");
+      bindMainUnpinBtn();
+    }
+  }
 }
 
 /* ==================== Tab 2: 模型日志（统一 8 列主表 + 8 列严格对齐逐轮明细） ==================== */
@@ -188,15 +276,6 @@ const MODEL_LOG_COLGROUP_HTML = `
     <col style="width:20%;">
   </colgroup>
 `;
-
-function classifyModelVendor(modelId, displayName) {
-  const hay = `${modelId || ""} ${displayName || ""}`.toLowerCase();
-  if (hay.includes("gemini") || hay.includes("gemma")) return "Gemini";
-  if (hay.includes("claude")) return "Claude";
-  if (/\bgpt\b|gpt-|openai|\bo1\b|\bo3\b|\bo4\b|codex/.test(hay)) return "GPT";
-  if (hay.includes("deepseek")) return "DeepSeek";
-  return "其他";
-}
 
 function renderTurnExpandHtml(m, d, expKey) {
   const allTurns = Array.isArray(d?.turn_details) ? d.turn_details : [];
@@ -217,12 +296,54 @@ function renderTurnExpandHtml(m, d, expKey) {
   const remainingCount = Math.max(0, turns.length - shown.length);
   const isWb = m.source === "wb" || m.pool === "wb";
   const avgHit = Number(m.cache_hit_pct || 0);
+  const defaultRulerPack = (Array.isArray(latestPricing?.credit_packs) ? latestPricing.credit_packs : [])
+    .find((p) => p.is_default_ruler) || { unit_price_cny: 0.05 };
+  const wbPackUsdPerCredit = cnyToUsd(Number(defaultRulerPack.unit_price_cny || 0.05));
+  const fmtRoutedModelName = (raw) => {
+    let s = String(raw || "").trim();
+    if (!s) return "";
+    s = s.split("::")[0].trim();
+    if (s.includes("/")) s = s.split("/").pop().trim();
+    const low = s.toLowerCase();
+    const wbMatch = (Array.isArray(latestWbSummary?.models) ? latestWbSummary.models : [])
+      .find((wm) => String(wm?.model || "").split("::")[0].trim().toLowerCase() === low);
+    if (wbMatch?.display_name && wbMatch.display_name.trim() && wbMatch.display_name.trim().toLowerCase() !== low) {
+      return wbMatch.display_name.trim();
+    }
+    if (low === "hy4-flash-free") return "Hy4 flash";
+    if (low === "hy4") return "Hy4";
+    if (low.startsWith("hy4-")) return `Hy4 ${s.slice(4).replace(/-free$/i, "").replace(/-/g, " ").trim()}`;
+    if (low.startsWith("glm-")) return `GLM-${s.slice(4)}`;
+    if (low.startsWith("minimax-")) return `MiniMax-${s.slice(8)}`;
+    if (low.startsWith("deepseek-")) return `DeepSeek-${s.slice(9)}`;
+    if (low.startsWith("kimi-")) return `Kimi-${s.slice(5)}`;
+    if (low.startsWith("qwen")) return `Qwen${s.slice(4)}`;
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  };
+  const routedDotColor = (key) => {
+    const str = String(key || "").toLowerCase();
+    let h = 0;
+    for (let i = 0; i < str.length; i += 1) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+    return getModelColor(h % 16);
+  };
+  const hasRoutedTurns = isWb && turns.some((t) => Boolean(String(t.routed_model || "").trim()));
+  let routeAggHtml = "";
+  if (hasRoutedTurns && wbPackUsdPerCredit > 0) {
+    const pricedTurns = turns.filter((t) => Number(t.equiv_usd || 0) > 0 && Number(t.credits || 0) > 0);
+    const sumCreditsUsd = pricedTurns.reduce((acc, t) => acc + Number(t.credits || 0) * wbPackUsdPerCredit, 0);
+    const sumEquivUsd = pricedTurns.reduce((acc, t) => acc + Number(t.equiv_usd || 0), 0);
+    if (pricedTurns.length > 0 && sumEquivUsd > 0) {
+      const aggRatio = sumCreditsUsd / sumEquivUsd;
+      const aggTag = aggRatio > 1.02 ? "更贵" : (aggRatio < 0.98 ? "更省" : "同价");
+      routeAggHtml = ` · 相对底层 API ${aggRatio.toFixed(2)}×（${aggTag}）· 覆盖 ${pricedTurns.length}/${turns.length} 轮有价样本`;
+    }
+  }
   const summaryCost = isWb
-    ? `累计 ${fmtWbCredits(m.credits || 0)} 积分${Number(m.equiv_usd || 0) > 0 ? ` · 估算 $${Number(m.equiv_usd).toFixed(2)}` : ""}`
-    : `累计估算 $${Number(m.equiv_usd || 0).toFixed(2)}`;
+    ? `累计 ${fmtWbCredits(m.credits || 0)} 积分${Number(m.equiv_usd || 0) > 0 ? ` · 估算 ${formatMoney(m.equiv_usd, { pool: "wb" })}` : ""}`
+    : `累计估算 ${formatMoney(m.equiv_usd || 0, { pool: m.pool })}`;
   const summaryBar = `
     <div class="turn-summary-bar">
-      <span>${esc(m.display_name || m.model_id)} · 近 ${shown.length} 轮明细（共 ${turns.length} 轮 · 平均命中率 ${avgHit.toFixed(1)}% · ${summaryCost}）</span>
+      <span>${esc(m.display_name || m.model_id)} · 近 ${shown.length} 轮明细（共 ${turns.length} 轮 · 平均命中率 ${avgHit.toFixed(1)}% · ${summaryCost}${esc(routeAggHtml)}）</span>
     </div>
   `;
 
@@ -233,23 +354,46 @@ function renderTurnExpandHtml(m, d, expKey) {
     const hasDistinctTitle = Boolean(title && title !== rawShort && title !== `会话 ${rawShort}`);
     const taskLabel = (hideTitles || !hasDistinctTitle) ? rawShort : `${rawShort} ${title}`.trim();
     const stepTag = Number(t.steps || 0) > 1 ? ` · ${Number(t.steps)}步` : "";
+    const rmRaw = isWb ? String(t.routed_model || "").trim() : "";
+    const rmPretty = rmRaw ? fmtRoutedModelName(rmRaw) : "";
+    const routeSubHtml = rmPretty
+      ? `<div class="turn-sub-route" title="实际路由模型: ${esc(rmPretty)} (${esc(rmRaw)})"><span class="turn-route-dot" style="background:${routedDotColor(rmRaw)}"></span>${esc(rmPretty)}</div>`
+      : "";
     const turnIn = Number(t.input_tokens || 0);
     const turnCr = Number(t.cache_read_tokens || 0);
     const turnOut = Number(t.output_tokens || 0);
     const turnTot = Number(t.total_tokens || (turnIn + turnCr + turnOut));
     const hitHtml = `${Number(t.cache_hit_pct || 0).toFixed(1)}%${t.is_cache_drop ? '<span class="drop-tag">掉缓存</span>' : ""}`;
-    const costHtml = isWb
-      ? `${fmtWbCredits(t.credits || 0)} 积分${Number(t.equiv_usd || 0) > 0 ? ` (≈${getActiveModelCostStr(t.equiv_usd)})` : ""}`
-      : `≈ ${getActiveModelCostStr(t.equiv_usd)}`;
+    let costHtml;
+    let costTitle;
+    if (isWb && rmPretty) {
+      const creditsStr = `${fmtWbCredits(t.credits || 0)} 积分`;
+      const eqUsd = Number(t.equiv_usd || 0);
+      const crVal = Number(t.credits || 0);
+      let ratioStr = "—";
+      if (eqUsd > 0 && crVal > 0 && wbPackUsdPerCredit > 0) {
+        const ratio = (crVal * wbPackUsdPerCredit) / eqUsd;
+        const tag = ratio > 1.02 ? "更贵" : (ratio < 0.98 ? "更省" : "同价");
+        ratioStr = `${formatMoney(eqUsd, { pool: "wb" })} · ${ratio.toFixed(2)}×${tag}`;
+      }
+      costHtml = `${creditsStr}<div class="turn-sub-ratio" title="相对底层 API 折率 = (积分×加量包单价) / 底层模型公开 API 价">${esc(ratioStr)}</div>`;
+      costTitle = `${creditsStr} · ${ratioStr}`;
+    } else if (isWb) {
+      costHtml = `${fmtWbCredits(t.credits || 0)} 积分${Number(t.equiv_usd || 0) > 0 ? ` (≈${getActiveModelCostStr(t.equiv_usd)})` : ""}`;
+      costTitle = costHtml;
+    } else {
+      costHtml = `≈ ${getActiveModelCostStr(t.equiv_usd)}`;
+      costTitle = costHtml;
+    }
     return `<tr>
-      <td title="${esc(taskLabel)}">${esc(fmtWbClock(t.ts))}${esc(stepTag)} · ${esc(taskLabel)}</td>
+      <td title="${esc(rmRaw ? `${taskLabel} · 路由: ${rmPretty} (${rmRaw})` : taskLabel)}">${esc(fmtWbClock(t.ts))}${esc(stepTag)} · ${esc(taskLabel)}${routeSubHtml}</td>
       <td></td>
       <td>${fmtTok(turnIn)}</td>
       <td>${fmtTok(turnCr)}</td>
       <td>${fmtTok(turnOut)}</td>
       <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;">${hitHtml}</td>
       <td>${fmtTok(turnTot)}</td>
-      <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;" title="${esc(costHtml)}">${costHtml}</td>
+      <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;" title="${esc(costTitle)}">${costHtml}</td>
     </tr>`;
   }).join("");
 
@@ -295,7 +439,7 @@ function renderModelsTab(d) {
   stopFlowFiberAnim();
   saveMountedScrollPositions();
   const rawModels = Array.isArray(d?.models) ? d.models : [];
-  const vendorOrder = ["Gemini", "Claude", "GPT", "DeepSeek", "其他"];
+  const vendorOrder = window.LQCommon.VENDOR_ORDER;
   const vendorCounts = new Map();
   rawModels.forEach((m) => {
     const v = classifyModelVendor(m.model_id, m.display_name);
@@ -336,9 +480,9 @@ function renderModelsTab(d) {
         const avgCr = Number(m.turns || 0) > 0 ? Number(m.credits || 0) / Number(m.turns) : 0;
         const costHtml = isWb
           ? (usdVal > 0
-              ? `<span title="均次 ${fmtWbCredits(avgCr)} 积分">$${usdVal.toFixed(2)} · ${fmtWbCredits(m.credits || 0)} 积分</span>`
+              ? `<span title="均次 ${fmtWbCredits(avgCr)} 积分">${formatMoney(usdVal, { pool: "wb" })} · ${fmtWbCredits(m.credits || 0)} 积分</span>`
               : `<span title="均次 ${fmtWbCredits(avgCr)} 积分">${fmtWbCredits(m.credits || 0)} 积分</span>`)
-          : `$${usdVal.toFixed(2)}`;
+          : formatMoney(usdVal, { pool: m.pool });
 
         const expKey = `${m.pool}:${m.model_id}`;
         const isOpen = expandedModels.has(expKey);

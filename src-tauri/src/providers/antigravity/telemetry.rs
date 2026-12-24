@@ -980,6 +980,7 @@ impl super::LocalTelemetry {
                     credits: None,
                     steps: 1,
                     nominal_multiplier: None,
+                    routed_model: None,
                 });
 
                 if ts >= cutoff_14d {
@@ -1077,6 +1078,7 @@ impl super::LocalTelemetry {
                     credits: None,
                     steps: 1,
                     nominal_multiplier: None,
+                    routed_model: None,
                 }
             })
             .collect();

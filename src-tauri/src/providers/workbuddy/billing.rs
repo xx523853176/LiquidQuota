@@ -61,6 +61,8 @@ pub struct WbPackage {
     pub used: f64,
     pub remaining: f64,
     pub expire_at: Option<f64>,
+    /// 周期基础包的本周期下次刷新时间（如月度刷新 CycleEndTime + 1s），非周期包为 None
+    pub reset_at: Option<f64>,
     pub auto_renew: bool,
 }
 
@@ -77,6 +79,8 @@ pub struct WbBilling {
     pub used: f64,
     pub packages: Vec<WbPackage>,
     pub nearest_expire_at: Option<f64>,
+    /// nearest_expire_at 对应的是否为周期刷新时间（true=刷新，false=到期）
+    pub nearest_is_reset: bool,
     pub error: Option<String>,
 }
 
@@ -412,9 +416,9 @@ fn parse_expire_at(p: &Value) -> Option<f64> {
     for key in [
         "DeductionEndTime",
         "ExpiredTime",
-        "CycleEndTime",
         "ExpireTime",
         "EndTime",
+        "CycleEndTime",
     ] {
         if let Some(v) = p.get(key) {
             if let Some(t) = parse_time_value(v) {
@@ -423,6 +427,73 @@ fn parse_expire_at(p: &Value) -> Option<f64> {
         }
     }
     None
+}
+
+fn is_cycle_package(p: &Value) -> bool {
+    let cap_type = field_num_zero(p, &["CapacityType"]);
+    if (cap_type - 4.0).abs() < 0.5 {
+        return true;
+    }
+    let cycle_total = field_num(
+        p,
+        &[
+            "CycleCapacitySizePrecise",
+            "CycleCapacitySize",
+            "CycleTotalCapacity",
+        ],
+    )
+    .unwrap_or(0.0);
+    cycle_total > 0.0
+}
+
+fn normalize_cycle_end_to_reset(raw: &Value, ts: f64) -> f64 {
+    if let Some(s) = raw.as_str() {
+        let trimmed = s.trim();
+        if trimmed.ends_with("23:59:59") {
+            return ts + 1.0;
+        }
+    }
+    ts
+}
+
+fn parse_reset_at(p: &Value) -> Option<f64> {
+    if !is_cycle_package(p) {
+        return None;
+    }
+    if let Some(v) = p.get("CycleEndTime") {
+        if let Some(t) = parse_time_value(v) {
+            return Some(normalize_cycle_end_to_reset(v, t));
+        }
+    }
+    if let Some(slice) = p
+        .get("SlicePeriodUsageDetails")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+    {
+        for key in ["SlicePeriodEndTime", "EndTime", "CycleEndTime"] {
+            if let Some(v) = slice.get(key) {
+                if let Some(t) = parse_time_value(v) {
+                    return Some(normalize_cycle_end_to_reset(v, t));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn effective_deadline(p: &WbPackage) -> Option<(f64, bool)> {
+    match (p.reset_at, p.expire_at) {
+        (Some(r), Some(e)) => {
+            if r <= e {
+                Some((r, true))
+            } else {
+                Some((e, false))
+            }
+        }
+        (Some(r), None) => Some((r, true)),
+        (None, Some(e)) => Some((e, false)),
+        (None, None) => None,
+    }
 }
 
 /// 返回 (total, used, remaining)，与 WorkBuddy 前端 resolveResourceCapacity 语义一致。
@@ -524,6 +595,7 @@ fn parse_summary_packages(data: &Value) -> Vec<WbPackage> {
                 used: used.min(total.max(remain)),
                 remaining: remain,
                 expire_at: parse_expire_at(p),
+                reset_at: parse_reset_at(p),
                 auto_renew: false,
             })
         })
@@ -557,6 +629,7 @@ fn parse_accounts(data: &Value, source: &str) -> Vec<WbPackage> {
                 used,
                 remaining,
                 expire_at: parse_expire_at(p),
+                reset_at: parse_reset_at(p),
                 auto_renew,
             })
         })
@@ -586,6 +659,7 @@ fn build_billing(
             e.package_code == p.package_code
                 && e.name == p.name
                 && e.expire_at.map(|x| x.round() as i64) == p.expire_at.map(|x| x.round() as i64)
+                && e.reset_at.map(|x| x.round() as i64) == p.reset_at.map(|x| x.round() as i64)
         }) {
             if existing.source != "paid" && p.source == "paid" {
                 existing.source = p.source;
@@ -630,8 +704,8 @@ fn build_billing(
         }
     }
     display_pkgs.sort_by(|a, b| {
-        let ta = a.expire_at.unwrap_or(f64::MAX);
-        let tb = b.expire_at.unwrap_or(f64::MAX);
+        let ta = effective_deadline(a).map(|(t, _)| t).unwrap_or(f64::MAX);
+        let tb = effective_deadline(b).map(|(t, _)| t).unwrap_or(f64::MAX);
         ta.partial_cmp(&tb)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| {
@@ -641,12 +715,18 @@ fn build_billing(
             })
     });
 
-    let nearest_expire_at = display_pkgs
+    let nearest_pair = display_pkgs
         .iter()
         .filter(|p| p.remaining > 0.01)
-        .filter_map(|p| p.expire_at)
-        .filter(|t| *t > now - 300.0)
-        .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |a| a.min(t))));
+        .filter_map(effective_deadline)
+        .filter(|(t, _)| *t > now - 300.0)
+        .fold(None::<(f64, bool)>, |acc, item| match acc {
+            None => Some(item),
+            Some(cur) if item.0 < cur.0 => Some(item),
+            Some(cur) => Some(cur),
+        });
+    let nearest_expire_at = nearest_pair.map(|(t, _)| t);
+    let nearest_is_reset = nearest_pair.map(|(_, is_rst)| is_rst).unwrap_or(false);
 
     WbBilling {
         updated_at: now,
@@ -670,6 +750,7 @@ fn build_billing(
         used: (total - remaining).max(0.0),
         packages: display_pkgs,
         nearest_expire_at,
+        nearest_is_reset,
         error: None,
     }
 }
@@ -1574,6 +1655,42 @@ mod tests {
         let gift = b.packages.iter().find(|p| p.package_code.ends_with("006_DbXS0lrypC")).unwrap();
         assert_eq!(gift.name, "赠送额度");
         assert!((gift.used - 150.0).abs() < 1e-6);
+
+        // 体验版周期刷新时间（CycleEndTime="2026-12-31 23:59:59" -> 2027-01-01 00:00:00）
+        // 应独立于 8 年总有效期 DeductionEndTime，且排序优先于 01-19 奖励包
+        let now_dec24 = parse_time_value(&json!("2026-12-24 22:00:00")).unwrap();
+        let reward_exp = parse_time_value(&json!("2027-01-19 10:24:41")).unwrap();
+        let expected_reset = parse_time_value(&json!("2027-01-01 00:00:00")).unwrap();
+        let free_exp = json!({
+            "Accounts": [
+                {
+                    "PackageName": "Buddy AI个人国内运营裂变包",
+                    "PackageCode": "TCACA_code_007_nzdH5h4Nl0",
+                    "CapacityType": 0,
+                    "CapacitySizePrecise": "100",
+                    "CapacityRemainPrecise": "100",
+                    "DeductionEndTime": (reward_exp * 1000.0) as i64
+                },
+                {
+                    "PackageName": "Buddy AI个人体验版",
+                    "PackageCode": "TCACA_code_008_cfWoLwvjU4",
+                    "CapacityType": 4,
+                    "CycleStartTime": "2026-12-01 00:00:00",
+                    "CycleEndTime": "2026-12-31 23:59:59",
+                    "DeductionEndTime": 2055717231000_i64,
+                    "CycleCapacitySizePrecise": "500",
+                    "CycleCapacityRemainPrecise": "467.8"
+                }
+            ]
+        });
+        let b2 = build_billing(&summary, &Value::Null, &free_exp, now_dec24);
+        assert_eq!(b2.packages.len(), 2);
+        assert_eq!(b2.packages[0].name, "Buddy AI个人体验版");
+        assert!((b2.packages[0].reset_at.unwrap() - expected_reset).abs() < 1.5);
+        assert!(b2.packages[0].expire_at.unwrap() > 2_000_000_000.0);
+        assert!(b2.packages[1].reset_at.is_none());
+        assert!(b2.nearest_is_reset);
+        assert!((b2.nearest_expire_at.unwrap() - expected_reset).abs() < 1.5);
     }
 
     #[test]

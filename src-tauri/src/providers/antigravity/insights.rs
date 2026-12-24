@@ -848,6 +848,13 @@ impl super::LocalTelemetry {
                     cap_7d_usd,
                     cap_7d_source,
                     cap_7d_samples,
+                    latest_obs_ts: calib_entry.and_then(|c| {
+                        c.raw_obs
+                            .iter()
+                            .filter(|o| o.d_pct > 0.0 && o.ts > 0.0)
+                            .map(|o| o.ts)
+                            .fold(None, |acc: Option<f64>, t| Some(acc.map_or(t, |m| m.max(t))))
+                    }),
                 }
             })
             .collect();
@@ -1024,6 +1031,9 @@ impl super::LocalTelemetry {
             let mut rows: Vec<InsightTurnRow> =
                 dedup.into_values().map(|(_, row)| row).collect();
             rows.sort_by(|a, b| b.ts.partial_cmp(&a.ts).unwrap_or(std::cmp::Ordering::Equal));
+            if rows.len() > 1000 {
+                rows.truncate(1000);
+            }
             rows
         };
 

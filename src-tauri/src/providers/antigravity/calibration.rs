@@ -15,8 +15,14 @@ pub(super) fn estimate_trimmed_pool_cap(
         return (None, None);
     }
     let use_usd_rank = samples.iter().all(|s| s.delta_usd > 0.0);
+    let latest_ts = samples.iter().map(|s| s.ts).fold(0.0_f64, f64::max);
+    let tau_days = 5.0_f64;
+    let sample_weight = |s: &PoolCapSample| -> f64 {
+        let age_days = ((latest_ts - s.ts).max(0.0)) / 86_400.0;
+        (-age_days / tau_days).exp()
+    };
     let trimmed_refs: Vec<&PoolCapSample> = if samples.len() >= 4 {
-        let mut scored: Vec<(f64, &PoolCapSample)> = samples
+        let mut scored: Vec<(f64, &PoolCapSample, f64)> = samples
             .iter()
             .map(|&s| {
                 let metric = if use_usd_rank {
@@ -24,17 +30,34 @@ pub(super) fn estimate_trimmed_pool_cap(
                 } else {
                     (s.delta_weighted / s.delta_pct) * 100.0
                 };
-                (metric, s)
+                (metric, s, sample_weight(s))
             })
             .collect();
         scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let trim = ((scored.len() as f64) * 0.15).floor().max(1.0) as usize;
-        let slice = if trim * 2 < scored.len() {
-            &scored[trim..(scored.len() - trim)]
+        let total_w: f64 = scored.iter().map(|(_, _, w)| *w).sum();
+        if total_w > 0.0 {
+            let trim_w = total_w * 0.15;
+            let mut left = 0usize;
+            let mut acc_left = 0.0_f64;
+            while left < scored.len() && acc_left + scored[left].2 <= trim_w {
+                acc_left += scored[left].2;
+                left += 1;
+            }
+            let mut right = scored.len();
+            let mut acc_right = 0.0_f64;
+            while right > left && acc_right + scored[right - 1].2 <= trim_w {
+                acc_right += scored[right - 1].2;
+                right -= 1;
+            }
+            let slice = if left < right {
+                &scored[left..right]
+            } else {
+                &scored[..]
+            };
+            slice.iter().map(|(_, s, _)| *s).collect()
         } else {
-            &scored[..]
-        };
-        slice.iter().map(|(_, s)| *s).collect()
+            samples.to_vec()
+        }
     } else {
         samples.to_vec()
     };
@@ -43,7 +66,6 @@ pub(super) fn estimate_trimmed_pool_cap(
         .iter()
         .map(|s| s.ts)
         .fold(0.0_f64, f64::max);
-    let tau_days = 5.0_f64;
     let mut w_pct = 0.0_f64;
     let mut w_usd = 0.0_f64;
     let mut w_tok = 0.0_f64;
@@ -247,8 +269,11 @@ impl super::LocalTelemetry {
                 .insert(base_pool.to_string(), (a5.pct, a7.pct, r5, r7));
             return;
         };
+        let crossed_prev_reset = matches!(anc_r5, Some(x) if now_ts > x + 120.0)
+            || matches!(anc_r7, Some(x) if now_ts > x + 120.0);
         if reset_diff(anc_r5, r5)
             || reset_diff(anc_r7, r7)
+            || crossed_prev_reset
             || a5.pct < start_5h - 2.0
             || a7.pct < start_7d - 2.0
         {
@@ -413,7 +438,8 @@ impl super::LocalTelemetry {
             (Some(a), Some(b)) => (a - b).abs() > 120.0,
             _ => false,
         };
-        if reset_changed {
+        let crossed_prev_reset = matches!(prev.reset_ts, Some(prev_rst) if now_ts > prev_rst + 120.0);
+        if reset_changed || crossed_prev_reset {
             self.calib.pool_anchors.insert(
                 obs_pool.to_string(),
                 PoolObsAnchor {
@@ -1406,6 +1432,17 @@ impl super::LocalTelemetry {
                     plan_history: plan_state.history.clone(),
                     ratio_5h_7d_k,
                     window_start_ymd,
+                    latest_sample_ts: recent_all.and_then(|rs| {
+                        rs.iter()
+                            .filter(|s| {
+                                s.ts > 0.0
+                                    && s.delta_pct > 0.0
+                                    && (s.delta_usd > 0.0 || s.delta_weighted > 0.0)
+                                    && sample_in_plan(s)
+                            })
+                            .map(|s| s.ts)
+                            .fold(None, |acc: Option<f64>, t| Some(acc.map_or(t, |m| m.max(t))))
+                    }),
                 },
             );
         }

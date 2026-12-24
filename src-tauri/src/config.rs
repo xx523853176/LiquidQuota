@@ -103,6 +103,23 @@ fn default_color_scheme() -> String {
     "system".to_string()
 }
 
+fn default_currency() -> String {
+    "USD".to_string()
+}
+
+fn default_currency_mode() -> String {
+    "auto".to_string()
+}
+
+pub fn default_source_currencies() -> std::collections::HashMap<String, String> {
+    let mut m = std::collections::HashMap::new();
+    m.insert("ag_gem".to_string(), "USD".to_string());
+    m.insert("ag_cg".to_string(), "USD".to_string());
+    m.insert("gem".to_string(), "USD".to_string());
+    m.insert("wb".to_string(), "CNY".to_string());
+    m
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -117,6 +134,12 @@ pub struct AppConfig {
     pub window_material: String,
     #[serde(default = "default_color_scheme")]
     pub color_scheme: String,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    #[serde(default = "default_currency_mode")]
+    pub currency_mode: String,
+    #[serde(default = "default_source_currencies")]
+    pub source_currencies: std::collections::HashMap<String, String>,
     pub keep_warm: bool,
     pub locked: bool,
     pub always_on_top: bool,
@@ -151,6 +174,9 @@ impl Default for AppConfig {
             theme: "charcoal".to_string(),
             window_material: default_window_material(),
             color_scheme: default_color_scheme(),
+            currency: default_currency(),
+            currency_mode: default_currency_mode(),
+            source_currencies: default_source_currencies(),
             keep_warm: true,
             locked: false,
             always_on_top: true,

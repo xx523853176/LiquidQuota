@@ -967,6 +967,8 @@
     color: var(--text-3);
   }
   .hk-btn {
+    flex: 0 0 auto;
+    width: auto;
     min-width: 122px;
     height: 28px;
     padding: 0 10px;
@@ -989,6 +991,26 @@
     padding: 3px;
     border-radius: 9px;
     background: rgba(255, 255, 255, 0.04);
+  }
+  .mat-seg.cols-2 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .mat-seg.cols-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .cur-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .cur-select {
+    width: 148px;
+    flex: 0 0 auto;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
     border: 1px solid rgba(255, 255, 255, 0.09);
   }
   .scheme-seg {
@@ -1333,69 +1355,16 @@
 
   <div class="tab-bar-wrap">
     <div class="tab-bar" id="tabBar">
-      <button type="button" class="tab-btn active" data-tab="general">外观与通用</button>
-      <button type="button" class="tab-btn" data-tab="sources">数据源与账号</button>
-      <button type="button" class="tab-btn" data-tab="bubbles">提醒与语录</button>
+      <button type="button" class="tab-btn active" data-tab="sources">数据源与账号</button>
+      <button type="button" class="tab-btn" data-tab="general">外观与系统</button>
+      <button type="button" class="tab-btn" data-tab="bubbles">提醒与偏好</button>
       <button type="button" class="tab-btn" id="tabBtnDebug" data-tab="debug" style="display:none;">调试</button>
     </div>
   </div>
 
   <main class="tab-body">
-    <!-- Tab 1：外观与通用 -->
-    <div class="tab-panel active" id="tab-general">
-      <section class="card">
-        <div class="card-title">窗口与系统</div>
-        <div class="src-grid">
-          <label class="src-tile">
-            <span class="src-meta">
-              <span class="src-name">始终置顶</span>
-            </span>
-            <span class="switch"><input type="checkbox" id="swAlwaysOnTop"><span class="slider"></span></span>
-          </label>
-          <label class="src-tile">
-            <span class="src-meta">
-              <span class="src-name">开机自启</span>
-            </span>
-            <span class="switch"><input type="checkbox" id="swAutoStart"><span class="slider"></span></span>
-          </label>
-        </div>
-        <div class="mat-section">
-          <span class="field-label">窗口材质</span>
-          <div class="mat-seg" id="matSeg">
-            <button type="button" class="mat-btn active" data-mat="liquid_glass">液态玻璃</button>
-            <button type="button" class="mat-btn" data-mat="acrylic">亚克力</button>
-            <button type="button" class="mat-btn" data-mat="mica">云母</button>
-            <button type="button" class="mat-btn" data-mat="blur">磨砂玻璃</button>
-          </div>
-        </div>
-        <div class="mat-section">
-          <span class="field-label">配色方案</span>
-          <div class="mat-seg scheme-seg disabled" id="schemeSeg">
-            <button type="button" class="mat-btn active" data-scheme="system">跟随系统</button>
-            <button type="button" class="mat-btn" data-scheme="dark">深色</button>
-            <button type="button" class="mat-btn" data-scheme="light">浅色</button>
-          </div>
-          <div class="scheme-hint show" id="schemeHint">液态玻璃采用统一光学配色</div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-title">截图与边界</div>
-        <div class="hk-row">
-          <div class="hk-info">
-            <span class="hk-name">内置截图快捷键</span>
-            <span class="hk-sub">一键将挂件画面复制到剪贴板</span>
-          </div>
-          <button class="btn hk-btn" id="btnHotkey">Ctrl+Shift+S</button>
-        </div>
-        <div class="shot-note" id="shotNote">
-          液态折射模式下请按下方快捷键截屏（主窗自动连带气泡/详情窗，详情与设置窗也可单独按键截取）
-        </div>
-      </section>
-    </div>
-
-    <!-- Tab 2：数据源与账号 -->
-    <div class="tab-panel" id="tab-sources">
+    <!-- Tab 1：数据源与账号 -->
+    <div class="tab-panel active" id="tab-sources">
       <section class="card">
         <div class="card-title">数据源</div>
         <div class="field-label">Google AI</div>
@@ -1511,8 +1480,86 @@
       </section>
     </div>
 
-    <!-- Tab 3：提醒与语录 -->
+    <!-- Tab 2：外观与系统 -->
+    <div class="tab-panel" id="tab-general">
+      <section class="card">
+        <div class="card-title">外观与材质</div>
+        <div class="mat-section">
+          <span class="field-label">窗口材质</span>
+          <div class="mat-seg" id="matSeg">
+            <button type="button" class="mat-btn active" data-mat="liquid_glass">液态玻璃</button>
+            <button type="button" class="mat-btn" data-mat="acrylic">亚克力</button>
+            <button type="button" class="mat-btn" data-mat="mica">云母</button>
+            <button type="button" class="mat-btn" data-mat="blur">磨砂玻璃</button>
+          </div>
+        </div>
+        <div class="mat-section">
+          <span class="field-label">配色方案</span>
+          <div class="mat-seg cols-3 scheme-seg disabled" id="schemeSeg">
+            <button type="button" class="mat-btn active" data-scheme="system">跟随系统</button>
+            <button type="button" class="mat-btn" data-scheme="dark">深色</button>
+            <button type="button" class="mat-btn" data-scheme="light">浅色</button>
+          </div>
+          <div class="scheme-hint show" id="schemeHint">液态玻璃采用统一光学配色</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">窗口与快捷键</div>
+        <div class="src-grid" style="margin-bottom:8px;">
+          <label class="src-tile">
+            <span class="src-meta">
+              <span class="src-name">始终置顶</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="swAlwaysOnTop"><span class="slider"></span></span>
+          </label>
+          <label class="src-tile">
+            <span class="src-meta">
+              <span class="src-name">开机自启</span>
+            </span>
+            <span class="switch"><input type="checkbox" id="swAutoStart"><span class="slider"></span></span>
+          </label>
+        </div>
+        <div class="hk-row">
+          <div class="hk-info">
+            <span class="hk-name">内置截图快捷键</span>
+            <span class="hk-sub">一键将挂件画面复制到剪贴板</span>
+          </div>
+          <button class="btn hk-btn" id="btnHotkey">Ctrl+Shift+S</button>
+        </div>
+        <div class="shot-note" id="shotNote">
+          原生材质下，全部窗口均支持 Win+Shift+S / 微信 / QQ 等外部截图工具直接截取
+        </div>
+      </section>
+    </div>
+
+    <!-- Tab 3：提醒与偏好（币种在上，梦话在下） -->
     <div class="tab-panel" id="tab-bubbles">
+      <section class="card">
+        <div class="card-title">显示币种</div>
+        <div class="mat-seg cols-2" id="currencyModeSeg" style="margin-bottom:8px;">
+          <button type="button" class="mat-btn active" data-curmode="auto">按平台原币种</button>
+          <button type="button" class="mat-btn" data-curmode="unified">全站统一</button>
+        </div>
+        <div id="currencyUnifiedBox" style="display:none;">
+          <div class="cur-row">
+            <span style="font-size:11px;color:var(--text-2);">全局主币种</span>
+            <select class="select cur-select" id="selGlobalCurrency"></select>
+          </div>
+        </div>
+        <div id="currencyAutoBox" style="display:flex;flex-direction:column;gap:6px;">
+          <div class="cur-row">
+            <span style="font-size:11px;color:var(--text-2);">AGY / Gemini</span>
+            <select class="select cur-select" data-srccur-sel="ag_gem"></select>
+          </div>
+          <div class="cur-row">
+            <span style="font-size:11px;color:var(--text-2);">WorkBuddy</span>
+            <select class="select cur-select" data-srccur-sel="wb"></select>
+          </div>
+          <div class="scheme-hint show">「全部」汇总卡片自动折算为主币种后相加</div>
+        </div>
+      </section>
+
       <section class="card">
         <div class="card-title">梦话提醒</div>
         <div class="bubble-bar">
@@ -1805,6 +1852,9 @@ let currentConfig = {
   theme: "charcoal",
   window_material: "liquid_glass",
   color_scheme: "system",
+  currency: "USD",
+  currency_mode: "auto",
+  source_currencies: { ag_gem: "USD", ag_cg: "USD", gem: "USD", wb: "CNY" },
   keep_warm: true,
   locked: false,
   always_on_top: true,
@@ -2118,11 +2168,11 @@ function fmtWbDate(ts) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function wbExpireDayText(ts) {
+function wbExpireDayText(ts, isReset = false) {
   if (!ts) return "";
   const days = Math.ceil((ts * 1000 - Date.now()) / 86400000);
-  if (days < 0) return "已过期";
-  if (days === 0) return "今天到期";
+  if (days < 0) return isReset ? "即将刷新" : "已过期";
+  if (days === 0) return isReset ? "今天刷新" : "今天到期";
   return `还剩 ${days} 天`;
 }
 
@@ -2185,11 +2235,11 @@ function renderWbBilling() {
     return;
   }
   const rem = Number(b.remaining || 0);
-  const near = b.nearest_expire_at ? `${fmtWbDate(b.nearest_expire_at)} ${wbExpireDayText(b.nearest_expire_at)}` : "";
+  const near = b.nearest_expire_at ? `${fmtWbDate(b.nearest_expire_at)} ${wbExpireDayText(b.nearest_expire_at, Boolean(b.nearest_is_reset))}` : "";
   applyWbBadge("已直连", "live");
   const parts = [`余额 ${rem.toFixed(1)} 积分`];
   if (b.plan_name) parts.push(`套餐 ${b.plan_name}`);
-  if (b.nearest_expire_at) parts.push(`最近到期 ${near}`);
+  if (b.nearest_expire_at) parts.push(`${b.nearest_is_reset ? "最近刷新" : "最近到期"} ${near}`);
   if (b.updated_at) parts.push(`更新于 ${fmtWbDate(b.updated_at).slice(6)}`);
   setWbHint(parts.join(" · "), "ok");
   if (btnLogin) {
@@ -2404,6 +2454,34 @@ function syncConfigControls(cfg) {
   document.getElementById("swAutoStart").checked = Boolean(currentConfig.auto_start);
   applyMaterialUI(currentConfig.window_material);
   applyColorSchemeUI(currentConfig.color_scheme, currentConfig.window_material);
+  const curList = (window.LQCommon?.SUPPORTED_CURRENCIES || [
+    { code: "USD", label: "美元 ($)" },
+    { code: "CNY", label: "人民币 (¥)" },
+    { code: "JPY", label: "日元 (JP¥)" },
+  ]);
+  const optionsHtml = curList.map((c) => `<option value="${c.code}">${c.label}</option>`).join("");
+  const curCode = curList.some((c) => c.code === String(currentConfig.currency || "USD").toUpperCase())
+    ? String(currentConfig.currency || "USD").toUpperCase()
+    : "USD";
+  const curMode = String(currentConfig.currency_mode || "auto").toLowerCase() === "unified" ? "unified" : "auto";
+  const srcCur = { ag_gem: "USD", ag_cg: "USD", gem: "USD", wb: "CNY", ...(currentConfig.source_currencies || {}) };
+  document.querySelectorAll("#currencyModeSeg .mat-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.curmode === curMode);
+  });
+  const uniBox = document.getElementById("currencyUnifiedBox");
+  const autoBox = document.getElementById("currencyAutoBox");
+  if (uniBox) uniBox.style.display = curMode === "unified" ? "" : "none";
+  if (autoBox) autoBox.style.display = curMode === "auto" ? "flex" : "none";
+  const selGlobal = document.getElementById("selGlobalCurrency");
+  if (selGlobal) {
+    if (!selGlobal.innerHTML) selGlobal.innerHTML = optionsHtml;
+    selGlobal.value = curCode;
+  }
+  document.querySelectorAll("[data-srccur-sel]").forEach((sel) => {
+    if (!sel.innerHTML) sel.innerHTML = optionsHtml;
+    const key = sel.dataset.srccurSel;
+    sel.value = String(srcCur[key] || "USD").toUpperCase();
+  });
   const bEnabled = Boolean(currentConfig.bubble_enabled);
   document.getElementById("swBubbleEnabled").checked = bEnabled;
   bubblePillsEl.classList.toggle("disabled", !bEnabled);
@@ -2470,6 +2548,36 @@ document.querySelectorAll("#schemeSeg .mat-btn").forEach((btn) => {
     if (sc === (currentConfig.color_scheme || "system")) return;
     applyColorSchemeUI(sc, currentConfig.window_material);
     persistConfigPatch({ color_scheme: sc });
+  });
+});
+document.querySelectorAll("#currencyModeSeg .mat-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const mode = btn.dataset.curmode === "unified" ? "unified" : "auto";
+    if (mode === (currentConfig.currency_mode || "auto")) return;
+    currentConfig.currency_mode = mode;
+    syncConfigControls(currentConfig);
+    persistConfigPatch({ currency_mode: mode });
+  });
+});
+document.getElementById("selGlobalCurrency")?.addEventListener("change", (e) => {
+  const cur = e.target.value || "USD";
+  if (cur === (currentConfig.currency || "USD")) return;
+  persistConfigPatch({ currency: cur });
+});
+document.querySelectorAll("[data-srccur-sel]").forEach((sel) => {
+  sel.addEventListener("change", (e) => {
+    const key = sel.dataset.srccurSel;
+    const val = e.target.value || "USD";
+    const nextSrc = { ag_gem: "USD", ag_cg: "USD", gem: "USD", wb: "CNY", ...(currentConfig.source_currencies || {}) };
+    if (key === "ag_gem") {
+      nextSrc.ag_gem = val;
+      nextSrc.ag_cg = val;
+      nextSrc.gem = val;
+    } else {
+      nextSrc[key] = val;
+    }
+    currentConfig.source_currencies = nextSrc;
+    persistConfigPatch({ source_currencies: nextSrc });
   });
 });
 document.getElementById("swBubbleEnabled").addEventListener("change", (e) => {

@@ -31,6 +31,8 @@ pub struct UnifiedTurn {
     pub credits: Option<f64>,
     pub steps: u32,
     pub nominal_multiplier: Option<f64>,
+    #[serde(default)]
+    pub routed_model: Option<String>,
 }
 
 /// 跨源归一化的额度池当前状态

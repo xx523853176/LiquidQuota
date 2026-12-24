@@ -376,6 +376,8 @@ pub struct InsightModelRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cap_7d_source: Option<String>,
     pub cap_7d_samples: u32,
+    #[serde(default)]
+    pub latest_obs_ts: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -410,6 +412,8 @@ pub struct PoolCapacitySummary {
     pub plan_history: Vec<PlanChangePoint>,
     pub ratio_5h_7d_k: Option<f64>,
     pub window_start_ymd: Option<String>,
+    #[serde(default)]
+    pub latest_sample_ts: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

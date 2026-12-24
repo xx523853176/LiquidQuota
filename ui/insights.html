@@ -427,6 +427,31 @@
     border-color: rgba(217, 119, 6, 0.34);
     color: #B45309;
   }
+  .turn-sub-route {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 9.6px;
+    color: var(--text-3);
+    line-height: 1.3;
+    margin-top: 1px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .turn-route-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .turn-sub-ratio {
+    font-size: 9px;
+    color: var(--text-muted);
+    line-height: 1.3;
+    margin-top: 1px;
+  }
   .src-badge {
     display: inline-flex;
     align-items: center;
@@ -662,6 +687,40 @@
     box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
   }
   .chart-tooltip.show { opacity: 1; }
+  .chart-tooltip.pinned {
+    pointer-events: auto;
+    max-height: 240px;
+    overflow-y: auto;
+    border-color: rgba(147, 197, 253, 0.42);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  }
+  body.native-backdrop.native-light .chart-tooltip.pinned,
+  body:not(.native-backdrop).lg-light .chart-tooltip.pinned {
+    border-color: rgba(37, 99, 235, 0.36);
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16);
+  }
+  .tt-pin-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    margin: -1px -2px -1px 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-3);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .tt-pin-close:hover {
+    color: var(--text-1);
+    background: var(--pill-bg);
+  }
   .tt-head {
     display: flex;
     justify-content: space-between;
@@ -1436,7 +1495,7 @@
     position: sticky;
     top: 0;
     z-index: 3;
-    background-color: rgba(255, 255, 255, 0.045);
+    background-color: rgba(16, 20, 30, 0.95);
     background-image:
       linear-gradient(90deg, rgba(0, 0, 0, 0.34), rgba(0, 0, 0, 0.34)),
       linear-gradient(90deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.12));
@@ -1453,17 +1512,17 @@
     white-space: nowrap;
   }
   body.native-backdrop .data-table thead th {
-    background-color: rgba(18, 25, 40, 0.86);
+    background-color: rgba(18, 25, 40, 0.95);
   }
   body.native-backdrop.native-light .data-table thead th {
-    background-color: rgba(244, 247, 252, 0.88);
+    background-color: rgba(244, 247, 252, 0.96);
     color: rgba(20, 24, 33, 0.68);
     background-image:
       linear-gradient(90deg, rgba(15, 23, 42, 0.10), rgba(15, 23, 42, 0.10)),
       linear-gradient(90deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.72));
   }
   body:not(.native-backdrop).lg-light .data-table thead th {
-    background-color: rgba(255, 255, 255, 0.28);
+    background-color: rgba(242, 245, 251, 0.95);
     color: rgba(20, 24, 33, 0.72);
     background-image:
       linear-gradient(90deg, rgba(15, 23, 42, 0.10), rgba(15, 23, 42, 0.10)),
@@ -1508,10 +1567,10 @@
     border-color: rgba(15, 23, 42, 0.10);
   }
   body:not(.native-backdrop).lg-light .modal-card .data-table thead th {
-    background-color: rgba(255, 255, 255, 0.28);
+    background-color: rgba(242, 245, 251, 0.95);
   }
   body.native-backdrop.native-light .modal-card .data-table thead th {
-    background-color: rgba(244, 247, 252, 0.92);
+    background-color: rgba(244, 247, 252, 0.96);
   }
   .data-table tbody td:first-child {
     text-align: left;
@@ -1862,10 +1921,28 @@
   }
   .rate-toolbar {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .rate-toolbar #rateVendorTabs {
+    display: flex;
     flex-wrap: wrap;
+    gap: 4px;
+    border-radius: 10px;
+    padding: 3px;
+    max-width: 100%;
+    white-space: normal;
+  }
+  .rate-toolbar #rateVendorTabs .seg-btn {
+    padding: 0 8px;
+    font-size: 9.8px;
+    height: 20px;
+  }
+  .rate-search-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
   }
 
   .empty-box {
@@ -1894,9 +1971,9 @@
   }
   .modal-mask.open { display: flex; }
   .modal-card {
-    width: 600px;
-    max-width: 100%;
-    max-height: 460px;
+    width: 650px;
+    max-width: calc(100vw - 28px);
+    max-height: 490px;
     border-radius: 12px;
     background: var(--pop-bg);
     border: 1px solid var(--pop-bd);
@@ -2108,46 +2185,118 @@
   <div class="modal-mask" id="rateModal">
     <div class="modal-card">
       <div class="modal-head">
-        <span class="modal-title">LiteLLM 公开参考单价明细（$/1M Tokens）</span>
-        <button type="button" class="close-btn" id="btnCloseModal">
-          <svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg>
-        </button>
+        <span class="modal-title">参考费率与汇率</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          <div class="seg-group" id="rateCurrencyTabs" title="统一切换全站显示币种（自动 = 按平台原币种）">
+            <button type="button" class="seg-btn active" data-ratecur="AUTO">自动</button>
+            <button type="button" class="seg-btn" data-ratecur="USD">$</button>
+            <button type="button" class="seg-btn" data-ratecur="CNY">¥</button>
+            <button type="button" class="seg-btn" data-ratecur="JPY">JP¥</button>
+          </div>
+          <button type="button" class="close-btn" id="btnCloseModal">
+            <svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg>
+          </button>
+        </div>
       </div>
-      <div class="modal-meta-row">
-        <span id="rateMetaTxt">加载中...</span>
+      <div class="modal-meta-row" style="gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+          <div class="seg-group" id="rateModalSubTabs">
+            <button type="button" class="seg-btn active" data-ratesub="api">模型 API 费率</button>
+            <button type="button" class="seg-btn" data-ratesub="packs">积分包参考价</button>
+            <button type="button" class="seg-btn" data-ratesub="fx">汇率</button>
+          </div>
+          <span id="rateMetaTxt">加载中...</span>
+        </div>
         <button type="button" class="tool-btn" id="btnSyncPricing">同步最新费率</button>
       </div>
-      <div class="rate-toolbar">
-        <div class="seg-group" id="rateVendorTabs"></div>
-        <input type="text" class="search-input" id="rateSearchInp" placeholder="搜索模型..." style="width:156px;" />
+      <div id="rateApiPane">
+        <div class="rate-toolbar">
+          <div class="seg-group" id="rateVendorTabs"></div>
+          <div class="rate-search-row">
+            <input type="text" class="search-input" id="rateSearchInp" placeholder="搜索模型..." style="width:176px;" />
+          </div>
+        </div>
+        <div class="table-box scroll-y" style="max-height:240px;margin-top:6px;">
+          <table class="data-table">
+            <colgroup>
+              <col style="width:40%;">
+              <col style="width:15%;">
+              <col style="width:15%;">
+              <col style="width:15%;">
+              <col style="width:15%;">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>模型</th>
+                <th>厂商</th>
+                <th>未命中 /1M</th>
+                <th>缓存命中 /1M</th>
+                <th>输出 /1M</th>
+              </tr>
+            </thead>
+            <tbody id="rateTbody"></tbody>
+          </table>
+        </div>
       </div>
-      <div class="table-box scroll-y" style="max-height:240px;">
-        <table class="data-table">
-          <colgroup>
-            <col style="width:40%;">
-            <col style="width:14%;">
-            <col style="width:16%;">
-            <col style="width:15%;">
-            <col style="width:15%;">
-          </colgroup>
-          <thead>
-            <tr>
-              <th>模型</th>
-              <th>池子</th>
-              <th>未命中</th>
-              <th>缓存命中</th>
-              <th>输出</th>
-            </tr>
-          </thead>
-          <tbody id="rateTbody"></tbody>
-        </table>
+      <div id="ratePackPane" style="display:none;">
+        <div class="table-box scroll-y" style="max-height:240px;">
+          <table class="data-table">
+            <colgroup>
+              <col style="width:16%;">
+              <col style="width:24%;">
+              <col style="width:12%;">
+              <col style="width:12%;">
+              <col style="width:18%;">
+              <col style="width:18%;">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>平台</th>
+                <th>标准加量包</th>
+                <th>积分数</th>
+                <th>官方标价</th>
+                <th>折合 1 积分</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody id="ratePackTbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div id="rateFxPane" style="display:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <span style="font-size:10.4px;color:var(--text-2);">基准币种（1 单位折算其他币种）</span>
+          <div class="seg-group" id="rateFxBaseTabs">
+            <button type="button" class="seg-btn active" data-fxbase="USD">1 美元 ($)</button>
+            <button type="button" class="seg-btn" data-fxbase="CNY">1 人民币 (¥)</button>
+            <button type="button" class="seg-btn" data-fxbase="JPY">1 日元 (JP¥)</button>
+          </div>
+        </div>
+        <div class="table-box">
+          <table class="data-table">
+            <colgroup>
+              <col style="width:30%;">
+              <col style="width:38%;">
+              <col style="width:32%;">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>目标币种</th>
+                <th>当前换算</th>
+                <th>反向换算</th>
+              </tr>
+            </thead>
+            <tbody id="rateFxTbody"></tbody>
+          </table>
+        </div>
+        <div id="fxMetaNote" style="margin-top:6px;font-size:9.6px;color:var(--text-muted);"></div>
       </div>
       <div class="modal-foot">
-        <div class="link-row">
-          <button type="button" class="tool-btn" data-ext-url="https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json">LiteLLM 公开费率源 (GitHub)</button>
-          <button type="button" class="tool-btn" data-ext-url="https://ai.google.dev/gemini-api/docs/pricing">Gemini API 官方定价</button>
+        <div class="link-row" id="rateFootLinks">
+          <button type="button" class="tool-btn" data-ext-url="https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json">LiteLLM 费率库</button>
+          <button type="button" class="tool-btn" data-ext-url="https://openrouter.ai/models">OpenRouter 模型定价</button>
         </div>
-        <span style="font-size:9.6px;color:var(--text-muted);">仅供 API 等效折算参考</span>
+        <span style="font-size:9.6px;color:var(--text-muted);" id="rateFootHint">仅供 API 等效折算参考</span>
       </div>
     </div>
   </div>
@@ -2173,6 +2322,15 @@ const {
   bindThemeSync,
   isLightTheme,
   getModelColor,
+  resolveCurrencyForPool,
+  setCurrencyState,
+  getCurrencyState,
+  currencySymbol,
+  convertUsd,
+  cnyToUsd,
+  formatMoney,
+  classifyModelVendor,
+  VENDOR_ORDER,
 } = window.LQCommon;
 
 const isPrewarmBoot = new URLSearchParams(location.search).has("prewarm")
@@ -2190,7 +2348,7 @@ const glass = window.LiquidGlass.create({
   autoStart: false,
   tintRange: [0.16, 0.46],
   getModeInt: () => 0,
-  shouldStartDrag: (e) => !e.target.closest("button, input, select, label, a, .scroll-y, .task-card, .pool-card, .inst-card, .task-group-hdr, .modal-card"),
+  shouldStartDrag: (e) => !e.target.closest("button, input, select, label, a, .scroll-y, .task-card, .pool-card, .inst-card, .task-group-hdr, .modal-card, .cap-chart-svg-wrap, .chart-wrap, .chart-tooltip"),
 });
 
 let screenshotHotkey = "Ctrl+Shift+S";
@@ -2218,6 +2376,10 @@ let estFocusPool = "ag_gem";
 let wbBatchesDrawerOpen = false;
 let rateVendorFilter = "all";
 let rateFilterText = "";
+let rateModalSubTab = "api";
+let rateFxBaseCur = "USD";
+let wbHistorySubTab = "mult";
+let latestConfig = null;
 let flowFiberRaf = 0;
 let refreshDebounceTimer = 0;
 const tabScrollCache = { flow_task: 0, flow_dc: 0, models: 0, estimate: 0, history: 0 };
@@ -2486,9 +2648,8 @@ function normalizeProjectFolder(raw) {
 
 function getActiveModelCostStr(usd, digits = 3) {
   const v = Number(usd || 0);
-  if (!Number.isFinite(v) || v <= 0) return "$0.000";
-  if (v < 0.01) return `$${v.toFixed(4)}`;
-  return `$${v.toFixed(digits)}`;
+  if (!Number.isFinite(v) || v <= 0) return formatMoney(0, { zeroDecimals: digits });
+  return formatMoney(v, { decimals: digits });
 }
 
 function renderKPIs(d) {
@@ -2520,7 +2681,7 @@ function renderKPIs(d) {
     },
     {
       lbl: "估算 API 价值",
-      val: `$${Number(d?.equiv_usd || 0).toFixed(2)}`,
+      val: formatMoney(d?.equiv_usd || 0, activePool !== "all" ? { pool: activePool } : {}),
       cls: "",
       sub: costSub,
     },
@@ -2667,8 +2828,7 @@ function fmtWbCredits(v) {
 function fmtUsdPerCredit(v) {
   const n = Number(v || 0);
   if (!Number.isFinite(n) || n <= 0) return "—";
-  if (n >= 0.01) return `$${n.toFixed(4)}`;
-  return `$${n.toFixed(6)}`;
+  return formatMoney(n, { decimals: n >= 0.01 ? 4 : 6, jpyDecimals: n >= 0.01 ? 2 : 3 });
 }
 
 function fmtWbClock(ts) {
@@ -2969,6 +3129,7 @@ function adaptWbSlice(summary, winKey, granKey) {
       equiv_usd: usd,
       credits: cr,
       steps,
+      routed_model: r.routed_model || null,
       is_cache_drop: isDrop,
     });
   }
@@ -3217,8 +3378,8 @@ function sortWbPackagesByExpire(packages) {
     .filter((p) => Number(p?.total || 0) > 0)
     .slice()
     .sort((a, b) => {
-      const ea = Number(a?.expire_at || 0);
-      const eb = Number(b?.expire_at || 0);
+      const ea = Number(a?.reset_at || a?.expire_at || 0);
+      const eb = Number(b?.reset_at || b?.expire_at || 0);
       if (ea > 0 && eb > 0) return ea - eb;
       if (ea > 0) return -1;
       if (eb > 0) return 1;
@@ -3234,11 +3395,11 @@ function wbBillingDate(ts) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function wbBillingDaysLeft(ts) {
+function wbBillingDaysLeft(ts, isReset = false) {
   if (!ts) return "";
   const days = Math.ceil((ts * 1000 - Date.now()) / 86400000);
-  if (days < 0) return "已过期";
-  if (days === 0) return "今天到期";
+  if (days < 0) return isReset ? "即将刷新" : "已过期";
+  if (days === 0) return isReset ? "今天刷新" : "今天到期";
   return `还剩 ${days} 天`;
 }
 
@@ -3308,59 +3469,127 @@ function scheduleRefreshInsights(delayMs = 400) {
   }, delayMs);
 }
 
+let insightsInFlight = false;
+let insightsPending = false;
+let insightsReqSeq = 0;
+
 async function refreshInsights() {
   if (!window.__TAURI__) return;
+  if (insightsInFlight) {
+    insightsPending = true;
+    return;
+  }
+  insightsInFlight = true;
+  const seq = ++insightsReqSeq;
   const reqPool = activePool;
-  if (reqPool === "wb") {
-    try {
+  try {
+    if (reqPool === "wb") {
       const [summary, billing] = await Promise.all([
         invoke("get_workbuddy_summary"),
         invoke("get_wb_billing").catch(() => null),
       ]);
-      if (activePool !== "wb") return;
+      if (seq !== insightsReqSeq || activePool !== "wb") return;
       latestWbSummary = summary;
       if (billing) latestWbBilling = billing;
       applyUnifiedRender();
-    } catch (_) {}
-    return;
-  }
-  if (reqPool === "all" && wbTabEnabled) {
-    try {
+      return;
+    }
+    if (reqPool === "all" && wbTabEnabled) {
       const [insRes, wbRes, billRes] = await Promise.allSettled([
         invoke("get_insights_data", { pool: reqPool, window: activeWin, granularity: activeGran }),
         invoke("get_workbuddy_summary"),
         invoke("get_wb_billing"),
       ]);
-      if (activePool !== reqPool) return;
+      if (seq !== insightsReqSeq || activePool !== reqPool) return;
       if (insRes.status === "fulfilled" && insRes.value) latestInsights = insRes.value;
       if (wbRes.status === "fulfilled" && wbRes.value) latestWbSummary = wbRes.value;
       if (billRes.status === "fulfilled" && billRes.value) latestWbBilling = billRes.value;
       applyUnifiedRender();
-    } catch (_) {}
-    return;
-  }
-  try {
+      return;
+    }
     const data = await invoke("get_insights_data", {
       pool: reqPool,
       window: activeWin,
       granularity: activeGran,
     });
-    if (activePool !== reqPool) return;
+    if (seq !== insightsReqSeq || activePool !== reqPool) return;
     latestInsights = data;
     applyUnifiedRender();
-  } catch (_) {}
+  } catch (_) {
+  } finally {
+    insightsInFlight = false;
+    if (insightsPending) {
+      insightsPending = false;
+      refreshInsights();
+    }
+  }
 }
 
 function renderPricingModal(pricing) {
   if (!pricing) return;
   latestPricing = pricing;
-  const upd = pricing.updated_at > 0
-    ? new Date(pricing.updated_at * 1000).toLocaleString()
-    : "内置参考单价";
-  document.getElementById("rateMetaTxt").textContent = `${pricing.source || "LiteLLM"} · 更新于 ${upd}`;
+  if (pricing.fx_rates) {
+    setCurrencyState(undefined, pricing.fx_rates);
+  }
+  const curState = getCurrencyState();
+  const activeRatePill = curState.currencyMode === "auto" ? "AUTO" : curState.currency;
+  document.querySelectorAll("#rateCurrencyTabs .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.ratecur === activeRatePill);
+  });
+  document.querySelectorAll("#rateModalSubTabs .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.ratesub === rateModalSubTab);
+  });
+  document.querySelectorAll("#rateFxBaseTabs .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.fxbase === rateFxBaseCur);
+  });
+  const apiPane = document.getElementById("rateApiPane");
+  const packPane = document.getElementById("ratePackPane");
+  const fxPane = document.getElementById("rateFxPane");
+  if (apiPane) apiPane.style.display = rateModalSubTab === "api" ? "" : "none";
+  if (packPane) packPane.style.display = rateModalSubTab === "packs" ? "" : "none";
+  if (fxPane) fxPane.style.display = rateModalSubTab === "fx" ? "" : "none";
+
+  const metaEl = document.getElementById("rateMetaTxt");
+  if (metaEl) {
+    if (rateModalSubTab === "fx") {
+      const fxUpd = pricing.fx_updated_at > 0
+        ? new Date(pricing.fx_updated_at * 1000).toLocaleString()
+        : "内置兜底";
+      metaEl.textContent = `${pricing.fx_source || "内置参考汇率"} · 更新于 ${fxUpd}`;
+    } else if (rateModalSubTab === "packs") {
+      const packsList = Array.isArray(pricing.credit_packs) ? pricing.credit_packs : [];
+      const firstDate = packsList.map((p) => String(p.updated_at || "").trim()).find(Boolean) || "内置基准";
+      metaEl.textContent = `平台官方积分包基准 · 核对于 ${firstDate}`;
+    } else {
+      const upd = pricing.updated_at > 0
+        ? new Date(pricing.updated_at * 1000).toLocaleString()
+        : "内置参考单价";
+      metaEl.textContent = `${pricing.source || "LiteLLM"} · 更新于 ${upd}`;
+    }
+  }
+  const footLinks = document.getElementById("rateFootLinks");
+  const footHint = document.getElementById("rateFootHint");
+  if (footLinks) {
+    if (rateModalSubTab === "packs") {
+      const firstUrl = (Array.isArray(pricing.credit_packs) ? pricing.credit_packs : [])
+        .map((p) => String(p.source_url || "").trim())
+        .find(Boolean) || "https://www.workbuddy.ai/";
+      footLinks.innerHTML = `<button type="button" class="tool-btn" data-ext-url="${esc(firstUrl)}">WorkBuddy 官方计费说明</button>`;
+      if (footHint) footHint.textContent = "每平台仅列 1 行标准加量包";
+    } else if (rateModalSubTab === "fx") {
+      footLinks.innerHTML = `<button type="button" class="tool-btn" data-ext-url="https://www.exchangerate-api.com/">ExchangeRate-API (open.er-api.com)</button>`;
+      if (footHint) footHint.textContent = "实时汇率失败时保留上次成功值";
+    } else {
+      footLinks.innerHTML = [
+        `<button type="button" class="tool-btn" data-ext-url="https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json">LiteLLM 费率库</button>`,
+        `<button type="button" class="tool-btn" data-ext-url="https://openrouter.ai/models">OpenRouter 模型定价</button>`,
+      ].join("");
+      if (footHint) footHint.textContent = "单位：每 1M Tokens（仅供折算参考）";
+    }
+  }
 
   const rawList = Array.isArray(pricing.prices) ? pricing.prices : [];
-  const vendorOrder = ["Gemini", "Claude", "GPT", "DeepSeek", "其他"];
+  const vendorOrder = VENDOR_ORDER;
   const vendorCounts = new Map();
   rawList.forEach((p) => {
     const v = classifyModelVendor(p.model_key, p.display_name);
@@ -3375,7 +3604,7 @@ function renderPricingModal(pricing) {
   if (vendorTabsEl) {
     vendorTabsEl.innerHTML = [
       `<button type="button" class="seg-btn ${rateVendorFilter === "all" ? "active" : ""}" data-ratevendor="all">全部 (${rawList.length})</button>`,
-      ...vendorOrder.map((v) => `<button type="button" class="seg-btn ${rateVendorFilter === v ? "active" : ""}" data-ratevendor="${esc(v)}">${esc(v)} (${vendorCounts.get(v) || 0})</button>`),
+      ...presentVendors.map((v) => `<button type="button" class="seg-btn ${rateVendorFilter === v ? "active" : ""}" data-ratevendor="${esc(v)}">${esc(v)} (${vendorCounts.get(v) || 0})</button>`),
     ].join("");
   }
 
@@ -3389,15 +3618,79 @@ function renderPricingModal(pricing) {
   const tbody = document.getElementById("rateTbody");
   tbody.innerHTML = list.length === 0
     ? `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;">暂无匹配的模型费率</td></tr>`
-    : list.map((p) => `
+    : list.map((p) => {
+      const vendor = classifyModelVendor(p.model_key, p.display_name);
+      const isFree = p.pool === "free";
+      const inp = Number(p.input_per_m || 0);
+      const cr = Number(p.cache_read_per_m || 0);
+      const out = Number(p.output_per_m || 0);
+      const hasPrice = inp > 0 || out > 0;
+      const cellOrEmpty = (val, dec) => {
+        if (isFree) return `<span style="color:var(--c-ok-txt);">免费</span>`;
+        if (!hasPrice) return `<span style="color:var(--text-muted);">暂无公开价</span>`;
+        return formatMoney(val, { decimals: dec, jpyDecimals: dec >= 3 ? 2 : 1 });
+      };
+      return `
       <tr>
         <td title="${esc(p.model_key)}">${esc(p.display_name || p.model_key)}</td>
-        <td>${p.pool === "ag_cg" ? "AGY·C&G" : "AGY·Gem"}</td>
-        <td>$${Number(p.input_per_m || 0).toFixed(2)}</td>
-        <td>$${Number(p.cache_read_per_m || 0).toFixed(3)}</td>
-        <td>$${Number(p.output_per_m || 0).toFixed(2)}</td>
+        <td>${esc(vendor)}</td>
+        <td>${cellOrEmpty(inp, 2)}</td>
+        <td>${cellOrEmpty(cr, 3)}</td>
+        <td>${cellOrEmpty(out, 2)}</td>
       </tr>
-    `).join("");
+    `;
+    }).join("");
+
+  const packTbody = document.getElementById("ratePackTbody");
+  const packs = Array.isArray(pricing.credit_packs) ? pricing.credit_packs : [];
+  if (packTbody) {
+    packTbody.innerHTML = packs.length === 0
+      ? `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:18px;">暂无积分包参考价</td></tr>`
+      : packs.map((pk) => {
+        const unitUsd = cnyToUsd(pk.unit_price_cny);
+        const rulerTag = pk.is_default_ruler ? ` <span class="fit-badge high">默认标尺</span>` : "";
+        return `
+          <tr>
+            <td>${esc(pk.platform || "WorkBuddy")}</td>
+            <td>${esc(pk.name || "")}${rulerTag}</td>
+            <td>${Number(pk.credits || 0).toLocaleString()}</td>
+            <td>¥${Number(pk.price_cny || 0).toFixed(0)}</td>
+            <td><b>${formatMoney(unitUsd, { decimals: 4, jpyDecimals: 2 })}</b>/积分</td>
+            <td style="color:var(--text-muted);white-space:nowrap;" title="${esc(`${pk.note || ""}${pk.updated_at ? ` · 核对于 ${pk.updated_at}` : ""}`)}">${esc(pk.note || "")}</td>
+          </tr>
+        `;
+      }).join("");
+  }
+  const fxTbody = document.getElementById("rateFxTbody");
+  if (fxTbody) {
+    const names = { USD: "美元 (USD)", CNY: "人民币 (CNY)", JPY: "日元 (JPY)" };
+    const syms = { USD: "$", CNY: "¥", JPY: "JP¥" };
+    const baseRate = Number(curState.fxRates[rateFxBaseCur] || (rateFxBaseCur === "CNY" ? 7.25 : rateFxBaseCur === "JPY" ? 155 : 1));
+    const fmtFx = (code, val) => {
+      const d = code === "JPY" ? (val < 1 ? 4 : 2) : (val < 0.05 ? 5 : 4);
+      return `${syms[code]}${val.toFixed(d)}`;
+    };
+    const targets = ["USD", "CNY", "JPY"].filter((c) => c !== rateFxBaseCur);
+    fxTbody.innerHTML = targets.map((t) => {
+      const tRate = Number(curState.fxRates[t] || (t === "CNY" ? 7.25 : t === "JPY" ? 155 : 1));
+      const fwd = tRate / baseRate;
+      const rev = baseRate / tRate;
+      return `
+        <tr>
+          <td>${names[t]}</td>
+          <td><b>1 ${syms[rateFxBaseCur]} = ${fmtFx(t, fwd)}</b></td>
+          <td style="color:var(--text-muted);">1 ${syms[t]} = ${fmtFx(rateFxBaseCur, rev)}</td>
+        </tr>
+      `;
+    }).join("");
+  }
+  const fxNote = document.getElementById("fxMetaNote");
+  if (fxNote) {
+    const fxUpd = pricing.fx_updated_at > 0
+      ? new Date(pricing.fx_updated_at * 1000).toLocaleString()
+      : "内置兜底";
+    fxNote.textContent = `汇率来源：${pricing.fx_source || "内置参考汇率"} · 最后成功获取：${fxUpd}（若同步失败将保留上次成功汇率）`;
+  }
 }
 
 /* ==================== 事件绑定 ==================== */
@@ -3483,9 +3776,18 @@ document.addEventListener("click", () => exportPop.classList.remove("open"));
 const rateModal = document.getElementById("rateModal");
 document.getElementById("btnRates").addEventListener("click", async () => {
   rateModal.classList.add("open");
-  if (!latestPricing && window.__TAURI__) {
+  if (latestPricing) {
+    renderPricingModal(latestPricing);
+  }
+  if (window.__TAURI__) {
     try {
-      renderPricingModal(await invoke("get_pricing_info"));
+      const fresh = await invoke("get_pricing_info");
+      if (fresh) {
+        latestPricing = fresh;
+        if (rateModal.classList.contains("open")) {
+          renderPricingModal(fresh);
+        }
+      }
     } catch (_) {}
   }
 });
@@ -3498,6 +3800,42 @@ document.getElementById("rateVendorTabs")?.addEventListener("click", (e) => {
   if (!btn) return;
   rateVendorFilter = btn.dataset.ratevendor || "all";
   if (latestPricing) renderPricingModal(latestPricing);
+});
+document.getElementById("rateModalSubTabs")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-ratesub]");
+  if (!btn) return;
+  rateModalSubTab = btn.dataset.ratesub || "api";
+  if (latestPricing) renderPricingModal(latestPricing);
+});
+document.getElementById("rateCurrencyTabs")?.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-ratecur]");
+  if (!btn) return;
+  const pick = btn.dataset.ratecur || "AUTO";
+  let patch;
+  if (pick === "AUTO") {
+    setCurrencyState(undefined, undefined, { currencyMode: "auto" });
+    patch = { currency_mode: "auto" };
+  } else {
+    setCurrencyState(pick, undefined, { currencyMode: "unified" });
+    patch = { currency: pick, currency_mode: "unified" };
+  }
+  if (latestPricing) renderPricingModal(latestPricing);
+  if (latestUnified) applyUnifiedRender();
+  if (window.__TAURI__ && latestConfig) {
+    try {
+      latestConfig = await invoke("save_config", { newConfig: { ...latestConfig, ...patch } });
+    } catch (_) {}
+  }
+});
+document.getElementById("rateFxBaseTabs")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-fxbase]");
+  if (!btn) return;
+  rateFxBaseCur = btn.dataset.fxbase || "USD";
+  if (latestPricing) renderPricingModal(latestPricing);
+});
+window.addEventListener("lq-currency-changed", () => {
+  if (latestPricing && rateModal?.classList.contains("open")) renderPricingModal(latestPricing);
+  if (latestUnified) applyUnifiedRender();
 });
 document.getElementById("rateSearchInp")?.addEventListener("input", (e) => {
   rateFilterText = e.target.value || "";
@@ -3521,15 +3859,15 @@ document.getElementById("btnSyncPricing").addEventListener("click", async () => 
   }
 });
 
-document.querySelectorAll("[data-ext-url]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const url = btn.dataset.extUrl;
-    if (url && window.__TAURI__) {
-      invoke("open_external_url", { url }).catch((err) => {
-        showToast(typeof err === "string" ? err : "打开链接失败");
-      });
-    }
-  });
+document.getElementById("rateModal")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-ext-url]");
+  if (!btn) return;
+  const url = btn.dataset.extUrl;
+  if (url && window.__TAURI__) {
+    invoke("open_external_url", { url }).catch((err) => {
+      showToast(typeof err === "string" ? err : "打开链接失败");
+    });
+  }
 });
 
 function hideInsightsWindow() {
@@ -3549,6 +3887,11 @@ document.getElementById("btnClose").addEventListener("click", (e) => {
   hideInsightsWindow();
 });
 
+window.unpinAllChartTooltips = () => {
+  if (typeof window.__unpinMainChartTooltip === "function") window.__unpinMainChartTooltip();
+  if (typeof window.__unpinCapChartTooltip === "function") window.__unpinCapChartTooltip();
+};
+
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (rateModal.classList.contains("open")) {
@@ -3557,6 +3900,10 @@ window.addEventListener("keydown", (e) => {
     }
     if (exportPop.classList.contains("open")) {
       exportPop.classList.remove("open");
+      return;
+    }
+    if (document.querySelector(".chart-tooltip.pinned")) {
+      window.unpinAllChartTooltips();
       return;
     }
     e.preventDefault();
@@ -3656,7 +4003,12 @@ if (window.__TAURI__) {
     if (!isWindowHidden) scheduleRefreshInsights(250);
   });
   listen("pricing-updated", (e) => {
-    if (e.payload) renderPricingModal(e.payload);
+    if (e.payload) {
+      latestPricing = e.payload;
+      if (e.payload.fx_rates) setCurrencyState(undefined, e.payload.fx_rates);
+      if (rateModal?.classList.contains("open")) renderPricingModal(e.payload);
+      if (latestUnified) applyUnifiedRender();
+    }
   });
   listen("workbuddy-updated", (e) => {
     if (!e.payload) return;
@@ -3675,7 +4027,7 @@ if (window.__TAURI__) {
 
   async function loadInsightsBootData() {
     const reqPool = activePool;
-    const [cfgRes, snapRes, insRes, workRes, wbRes, wbBillRes] = await Promise.allSettled([
+    const [cfgRes, snapRes, insRes, workRes, wbRes, wbBillRes, priceRes] = await Promise.allSettled([
       invoke("get_config"),
       invoke("get_quota_snapshot"),
       reqPool === "wb"
@@ -3684,7 +4036,12 @@ if (window.__TAURI__) {
       invoke("get_live_work_summary"),
       invoke("get_workbuddy_summary"),
       invoke("get_wb_billing"),
+      latestPricing ? Promise.resolve(latestPricing) : invoke("get_pricing_info"),
     ]);
+    if (priceRes.status === "fulfilled" && priceRes.value) {
+      latestPricing = priceRes.value;
+      if (priceRes.value.fx_rates) setCurrencyState(undefined, priceRes.value.fx_rates);
+    }
     if (wbRes.status === "fulfilled" && wbRes.value) {
       latestWbSummary = wbRes.value;
     }
@@ -3695,6 +4052,11 @@ if (window.__TAURI__) {
       latestWorkSummary = workRes.value;
     }
     if (cfgRes.status === "fulfilled" && cfgRes.value) {
+      latestConfig = cfgRes.value;
+      setCurrencyState(cfgRes.value.currency || "USD", undefined, {
+        currencyMode: cfgRes.value.currency_mode || "auto",
+        sourceCurrencies: cfgRes.value.source_currencies,
+      });
       if (cfgRes.value.screenshot_hotkey?.trim()) {
         screenshotHotkey = cfgRes.value.screenshot_hotkey.trim();
       }
@@ -3720,6 +4082,7 @@ if (window.__TAURI__) {
     reopenSeq++;
     rateModal?.classList.remove("open");
     exportPop?.classList.remove("open");
+    unpinAllChartTooltips?.();
     stopInsightsTimers();
     glass?.pause();
   });

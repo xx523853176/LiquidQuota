@@ -2108,3 +2108,53 @@ fn test_live_user_input_session_enters_session_flows_immediately() {
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn test_crossed_prev_reset_and_time_weighted_trim() {
+    let tmp_root =
+        std::env::temp_dir().join(format!("gem_quota_cross_rst_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let data_dir = tmp_root.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+
+    let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+    let t0 = 1_750_000_000.0;
+    // 上一周期锚点在 t0 + 1000.0 到期
+    tel.record_quota_observation(&data_dir, "ag_gem", 20.0, Some(t0 + 1000.0), t0);
+    // 跨过 prev.reset_ts + 120s 后才收到新观测，且新接口恰好没给 reset_ts (None) 且 pct 更高 (25%)
+    // 必须识别 crossed_prev_reset 并重建冷锚点，不能产生跨周期样本
+    let recorded = tel.record_quota_observation(&data_dir, "ag_gem", 25.0, None, t0 + 1200.0);
+    assert!(!recorded);
+    let caps = tel.build_pool_caps_map(false);
+    assert_eq!(caps.get("ag_gem").map(|c| c.total_samples).unwrap_or(0), 0);
+
+    // 验证时间加权 15% 修剪：10 条 100 天前的低容量旧样本 + 2 条当前高容量新样本
+    // 新样本权重=1.0 远超总权重的 15%，绝不会被旧样本挤出修剪边界
+    let old_ts = t0 - 100.0 * 86_400.0;
+    let mut owned: Vec<PoolCapSample> = (0..10)
+        .map(|i| PoolCapSample {
+            ts: old_ts + (i as f64) * 10.0,
+            date_ymd: "2025-01-01".to_string(),
+            delta_pct: 2.0,
+            delta_weighted: 200_000.0,
+            delta_usd: 2.0, // 100%/cap = $100
+            plan: "PRO".to_string(),
+        })
+        .collect();
+    for i in 0..2 {
+        owned.push(PoolCapSample {
+            ts: t0 + (i as f64) * 10.0,
+            date_ymd: "2025-04-11".to_string(),
+            delta_pct: 2.0,
+            delta_weighted: 600_000.0,
+            delta_usd: 6.0, // 100%/cap = $300
+            plan: "PRO".to_string(),
+        });
+    }
+    let refs: Vec<&PoolCapSample> = owned.iter().collect();
+    let (est_tok, est_usd) = calibration::estimate_trimmed_pool_cap(&refs, false);
+    assert!(est_tok.unwrap_or(0.0) > 25_000_000.0, "est_tok={:?}", est_tok);
+    assert!(est_usd.unwrap_or(0.0) > 280.0, "est_usd={:?}", est_usd);
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}

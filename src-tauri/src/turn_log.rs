@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS turns (
   credits REAL,
   steps INTEGER NOT NULL DEFAULT 1,
   nominal_multiplier REAL,
+  routed_model TEXT,
   PRIMARY KEY (source, turn_id)
 );
 CREATE INDEX IF NOT EXISTS idx_turns_ts_pool ON turns(ts, pool);
@@ -44,8 +45,8 @@ const UPSERT_TURN_SQL: &str = "
 INSERT OR REPLACE INTO turns (
   source, turn_id, ts, pool, session_id, session_title, workspace_name,
   model_id, display_name, input_tokens, cache_read_tokens, output_tokens,
-  credits, steps, nominal_multiplier
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+  credits, steps, nominal_multiplier, routed_model
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
 ";
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -91,6 +92,9 @@ pub struct WbTurnRecord {
     /// 标称倍率
     #[serde(default)]
     pub k: Option<f64>,
+    /// 路由挡位实际使用的底层模型 ID
+    #[serde(default)]
+    pub rm: Option<String>,
 }
 
 impl From<&AgTurnRecord> for UnifiedTurn {
@@ -110,6 +114,7 @@ impl From<&AgTurnRecord> for UnifiedTurn {
             credits: None,
             steps: 1,
             nominal_multiplier: None,
+            routed_model: None,
         }
     }
 }
@@ -132,6 +137,7 @@ impl From<&WbTurnRecord> for UnifiedTurn {
             credits: Some(rec.cr),
             steps: rec.st,
             nominal_multiplier: rec.k,
+            routed_model: rec.rm.clone(),
         }
     }
 }
@@ -267,6 +273,7 @@ fn import_legacy_jsonl_if_empty(con: &mut Connection, data_dir: &Path) {
                         t.credits,
                         t.steps as i64,
                         t.nominal_multiplier,
+                        t.routed_model,
                     ]);
                 }
             }
@@ -300,6 +307,17 @@ fn open_turns_db(data_dir: &Path) -> Option<Arc<Mutex<Connection>>> {
     let _ = con.busy_timeout(Duration::from_millis(500));
     let _ = con.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
     con.execute_batch(CREATE_TURNS_SQL).ok()?;
+    let has_routed_model = con
+        .prepare("PRAGMA table_info(turns)")
+        .ok()
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1)).ok()?;
+            Some(rows.flatten().any(|name| name == "routed_model"))
+        })
+        .unwrap_or(false);
+    if !has_routed_model {
+        let _ = con.execute_batch("ALTER TABLE turns ADD COLUMN routed_model TEXT;");
+    }
     import_legacy_jsonl_if_empty(&mut con, data_dir);
     let arc = Arc::new(Mutex::new(con));
     map.insert(key, Arc::clone(&arc));
@@ -363,6 +381,7 @@ fn upsert_items_with_ids(data_dir: &Path, items: &[(String, UnifiedTurn)]) {
                 t.credits,
                 t.steps as i64,
                 t.nominal_multiplier,
+                t.routed_model,
             ]);
         }
     }
@@ -407,19 +426,19 @@ pub fn query_unified_turns(
         .filter(|p| !p.is_empty() && *p != "all");
     let sql = match (since_ts, norm_pool) {
         (Some(_), Some(_)) => {
-            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier
+            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier, routed_model
              FROM turns WHERE ts >= ?1 AND pool = ?2 ORDER BY ts ASC"
         }
         (Some(_), None) => {
-            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier
+            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier, routed_model
              FROM turns WHERE ts >= ?1 ORDER BY ts ASC"
         }
         (None, Some(_)) => {
-            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier
+            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier, routed_model
              FROM turns WHERE pool = ?1 ORDER BY ts ASC"
         }
         (None, None) => {
-            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier
+            "SELECT ts, source, pool, session_id, session_title, workspace_name, model_id, display_name, input_tokens, cache_read_tokens, output_tokens, credits, steps, nominal_multiplier, routed_model
              FROM turns ORDER BY ts ASC"
         }
     };
@@ -443,6 +462,7 @@ pub fn query_unified_turns(
             credits: r.get(11)?,
             steps: r.get::<_, i64>(12)?.max(0) as u32,
             nominal_multiplier: r.get(13)?,
+            routed_model: r.get(14)?,
         })
     };
 
@@ -570,7 +590,7 @@ pub fn load_wb_latest(data_dir: &Path) -> HashMap<String, WbTurnRecord> {
     };
     let con = con_arc.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(mut stmt) = con.prepare(
-        "SELECT turn_id, ts, session_id, model_id, credits, input_tokens, cache_read_tokens, output_tokens, steps, nominal_multiplier
+        "SELECT turn_id, ts, session_id, model_id, credits, input_tokens, cache_read_tokens, output_tokens, steps, nominal_multiplier, routed_model
          FROM turns WHERE source = 'workbuddy'",
     ) else {
         return HashMap::new();
@@ -587,6 +607,7 @@ pub fn load_wb_latest(data_dir: &Path) -> HashMap<String, WbTurnRecord> {
         let po = r.get::<_, i64>(7)?.max(0) as u64;
         let st = r.get::<_, i64>(8)?.max(0) as u32;
         let k: Option<f64> = r.get(9)?;
+        let rm: Option<String> = r.get(10)?;
         Ok(WbTurnRecord {
             ts,
             rid,
@@ -598,6 +619,7 @@ pub fn load_wb_latest(data_dir: &Path) -> HashMap<String, WbTurnRecord> {
             po,
             st,
             k,
+            rm,
         })
     }) {
         for rec in rows.flatten() {
@@ -673,6 +695,7 @@ mod tests {
             po: 20,
             st: 2,
             k: Some(0.11),
+            rm: None,
         };
         append_wb_turn(&dir, &w1);
         let w2 = WbTurnRecord { cr: 1.5, ..w1.clone() };
@@ -731,6 +754,7 @@ mod tests {
             po: 50,
             st: 1,
             k: Some(0.11),
+            rm: None,
         };
         let wb2 = WbTurnRecord {
             cr: 1.65,
@@ -767,6 +791,7 @@ mod tests {
             credits: Some(2.4),
             steps: 3,
             nominal_multiplier: Some(1.0),
+            routed_model: None,
         };
         write_legacy_jsonl_line(
             &dir,
@@ -847,6 +872,7 @@ mod tests {
             credits: None,
             steps: 1,
             nominal_multiplier: None,
+            routed_model: None,
         };
         upsert_unified_turns(&dir, &[upgraded_ag.clone(), upgraded_ag]);
         let after_upgrade = query_unified_turns(&dir, None, Some("ag_gem"));
