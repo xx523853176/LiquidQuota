@@ -39,6 +39,13 @@ CREATE TABLE IF NOT EXISTS turns (
 );
 CREATE INDEX IF NOT EXISTS idx_turns_ts_pool ON turns(ts, pool);
 CREATE INDEX IF NOT EXISTS idx_turns_pool_model ON turns(pool, model_id, ts);
+CREATE TABLE IF NOT EXISTS gemini_sync_state (
+  conversation_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '',
+  synced_updated_at REAL NOT NULL,
+  turn_count INTEGER NOT NULL DEFAULT 0,
+  synced_at REAL NOT NULL
+);
 ";
 
 const UPSERT_TURN_SQL: &str = "
@@ -636,6 +643,132 @@ pub fn load_unified_turns(data_dir: &Path, since_ts: Option<f64>) -> Vec<Unified
     query_unified_turns(data_dir, since_ts, None)
 }
 
+pub fn load_gemini_sync_states(data_dir: &Path) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    let Some(db) = open_turns_db(data_dir) else {
+        return out;
+    };
+    let Ok(con) = db.lock() else {
+        return out;
+    };
+    let Ok(mut stmt) = con.prepare("SELECT conversation_id, synced_updated_at FROM gemini_sync_state")
+    else {
+        return out;
+    };
+    let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))) else {
+        return out;
+    };
+    for (cid, upd) in rows.flatten() {
+        if !cid.is_empty() {
+            out.insert(cid, upd);
+        }
+    }
+    out
+}
+
+pub fn commit_gemini_conversation_atomic(
+    data_dir: &Path,
+    conv_id: &str,
+    title: &str,
+    conv_updated_at: f64,
+    turns: &[(String, UnifiedTurn)],
+    synced_at: f64,
+) -> Result<usize, String> {
+    let Some(db) = open_turns_db(data_dir) else {
+        return Err("无法打开 turns.db".to_string());
+    };
+    let mut con = db.lock().map_err(|_| "turns.db 锁已损坏".to_string())?;
+    let tx = con
+        .transaction()
+        .map_err(|e| format!("开启事务失败: {e}"))?;
+    tx.execute(
+        "DELETE FROM turns WHERE source = 'gemini' AND session_id = ?1",
+        params![conv_id],
+    )
+    .map_err(|e| format!("清理旧 Gemini 轮次失败: {e}"))?;
+    let mut count = 0usize;
+    {
+        let mut stmt = tx
+            .prepare(UPSERT_TURN_SQL)
+            .map_err(|e| format!("准备 turns 写入失败: {e}"))?;
+        for (turn_id, t) in turns {
+            stmt.execute(params![
+                "gemini",
+                turn_id,
+                t.ts,
+                "gem",
+                t.session_id,
+                t.session_title,
+                t.workspace_name,
+                t.model_id,
+                t.display_name,
+                t.input_tokens as i64,
+                t.cache_read_tokens as i64,
+                t.output_tokens as i64,
+                t.credits,
+                t.steps as i64,
+                t.nominal_multiplier,
+                t.routed_model,
+            ])
+            .map_err(|e| format!("写入 Gemini turn 失败: {e}"))?;
+            count += 1;
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO gemini_sync_state (conversation_id, title, synced_updated_at, turn_count, synced_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![conv_id, title, conv_updated_at, count as i64, synced_at],
+    )
+    .map_err(|e| format!("写入 gemini_sync_state 失败: {e}"))?;
+    tx.commit().map_err(|e| format!("提交事务失败: {e}"))?;
+    Ok(count)
+}
+
+pub fn load_gemini_sync_db_stats(data_dir: &Path) -> (u32, u32, u64, u64) {
+    let Some(db) = open_turns_db(data_dir) else {
+        return (0, 0, 0, 0);
+    };
+    let Ok(con) = db.lock() else {
+        return (0, 0, 0, 0);
+    };
+    let synced_convs: u32 = con
+        .query_row("SELECT COUNT(*) FROM gemini_sync_state", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map(|v| v.max(0) as u32)
+        .unwrap_or(0);
+    let (total_turns, total_in, total_out): (u32, u64, u64) = con
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+             FROM turns WHERE source = 'gemini' AND pool = 'gem'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.max(0) as u32,
+                    r.get::<_, i64>(1)?.max(0) as u64,
+                    r.get::<_, i64>(2)?.max(0) as u64,
+                ))
+            },
+        )
+        .unwrap_or((0, 0, 0));
+    (synced_convs, total_turns, total_in, total_out)
+}
+
+pub fn has_legacy_gemini_rc_turns(data_dir: &Path) -> bool {
+    let Some(db) = open_turns_db(data_dir) else {
+        return false;
+    };
+    let Ok(con) = db.lock() else {
+        return false;
+    };
+    con.query_row(
+        "SELECT 1 FROM turns WHERE source = 'gemini' AND turn_id LIKE '%:rc_%' LIMIT 1",
+        [],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,5 +1075,117 @@ mod tests {
         assert_eq!(rows_b[0].model_id, "model-b");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gemini_sync_atomic_commit_and_isolation() {
+        let dir = std::env::temp_dir().join(format!("turn_log_gem_sync_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let now = Local::now().timestamp() as f64;
+
+        let ag = AgTurnRecord {
+            ts: now - 20.0,
+            m: "gemini-3-pro".to_string(),
+            p: "ag_gem".to_string(),
+            s: "ag1".to_string(),
+            i: 50,
+            c: 100,
+            o: 25,
+            d: false,
+        };
+        let wb = WbTurnRecord {
+            ts: now - 15.0,
+            rid: "wb-r1".to_string(),
+            sid: "wb-s1".to_string(),
+            m: "deepseek-v4".to_string(),
+            cr: 1.2,
+            pi: 200,
+            ch: 50,
+            po: 30,
+            st: 1,
+            k: None,
+            rm: None,
+        };
+        append_ag_turn(&dir, &ag);
+        append_wb_turn(&dir, &wb);
+
+        let gem_turns = vec![
+            (
+                "gem:c_123:0".to_string(),
+                UnifiedTurn {
+                    ts: now - 10.0,
+                    source: "gemini".to_string(),
+                    pool: "gem".to_string(),
+                    session_id: "c_123".to_string(),
+                    session_title: "测试对话".to_string(),
+                    workspace_name: String::new(),
+                    model_id: "gemini-web".to_string(),
+                    display_name: "Gemini Web".to_string(),
+                    input_tokens: 42,
+                    cache_read_tokens: 0,
+                    output_tokens: 128,
+                    credits: None,
+                    steps: 1,
+                    nominal_multiplier: None,
+                    routed_model: None,
+                },
+            ),
+            (
+                "gem:c_123:1".to_string(),
+                UnifiedTurn {
+                    ts: now - 5.0,
+                    source: "gemini".to_string(),
+                    pool: "gem".to_string(),
+                    session_id: "c_123".to_string(),
+                    session_title: "测试对话".to_string(),
+                    workspace_name: String::new(),
+                    model_id: "gemini-web".to_string(),
+                    display_name: "Gemini Web".to_string(),
+                    input_tokens: 18,
+                    cache_read_tokens: 0,
+                    output_tokens: 64,
+                    credits: None,
+                    steps: 1,
+                    nominal_multiplier: None,
+                    routed_model: None,
+                },
+            ),
+        ];
+
+        let committed = commit_gemini_conversation_atomic(
+            &dir,
+            "c_123",
+            "测试对话",
+            now - 5.0,
+            &gem_turns,
+            now,
+        )
+        .expect("atomic commit ok");
+        assert_eq!(committed, 2);
+
+        let states = load_gemini_sync_states(&dir);
+        assert_eq!(states.len(), 1);
+        assert!((states["c_123"] - (now - 5.0)).abs() < 1e-6);
+
+        let gem_rows = query_unified_turns(&dir, None, Some("gem"));
+        assert_eq!(gem_rows.len(), 2);
+        assert!(gem_rows.iter().all(|r| r.source == "gemini" && r.pool == "gem"));
+
+        let ag_rows = query_unified_turns(&dir, None, Some("ag_gem"));
+        assert_eq!(ag_rows.len(), 1);
+        assert_eq!(ag_rows[0].source, "antigravity");
+
+        let wb_rows = query_unified_turns(&dir, None, Some("workbuddy"));
+        assert_eq!(wb_rows.len(), 1);
+        assert_eq!(wb_rows[0].source, "workbuddy");
+
+        let (convs, turns, in_tok, out_tok) = load_gemini_sync_db_stats(&dir);
+        assert_eq!(convs, 1);
+        assert_eq!(turns, 2);
+        assert_eq!(in_tok, 60);
+        assert_eq!(out_tok, 192);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

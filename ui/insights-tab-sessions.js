@@ -33,14 +33,18 @@ function renderFlowTab(d) {
   const bySourceLive = latestWorkSummary?.by_source || {};
   const hasWbPool = activePool === "wb" || (activePool === "all" && (wbTabEnabled || sessions.some((s) => s.pool === "wb")));
   const poolDefs = [];
-  if (activePool !== "wb") {
-    poolDefs.push(
-      { id: "ag_gem", name: "AGY·Gemini 池", col: "var(--c-gem)" },
-      { id: "ag_cg", name: "AGY·C&G 池", col: "var(--c-cg)" },
-    );
-  }
-  if (hasWbPool) {
-    poolDefs.push({ id: "wb", name: "WorkBuddy 积分池", col: "var(--c-wb)" });
+  if (activePool === "gem") {
+    poolDefs.push({ id: "gem", name: "Gemini 云端 (估算)", col: "var(--c-gem-web)" });
+  } else {
+    if (activePool !== "wb") {
+      poolDefs.push(
+        { id: "ag_gem", name: "AGY·Gemini", col: "var(--c-gem)" },
+        { id: "ag_cg", name: "AGY·C&G", col: "var(--c-cg)" },
+      );
+    }
+    if (hasWbPool) {
+      poolDefs.push({ id: "wb", name: "WorkBuddy 积分池", col: "var(--c-wb)" });
+    }
   }
 
   const poolHtml = poolDefs.map((p) => {
@@ -50,6 +54,45 @@ function renderFlowTab(d) {
       ? !isSpot
       : ((activePool !== "all" && activePool !== p.id) || (activeFilter !== "all" && activeFilter !== p.id));
     const isAct = spotlightPools ? isSpot : (activeFilter === p.id);
+
+    if (p.id === "gem") {
+      const qm = getPoolQuotaMetrics("gem");
+      const curStr = qm.cur !== null ? `${qm.cur.toFixed(1)}%` : "—";
+      const wkStr = qm.wk !== null ? `${qm.wk.toFixed(1)}%` : "—";
+      const curW = qm.cur !== null ? Math.max(0, Math.min(100, qm.cur)) : 0;
+      const wkW = qm.wk !== null ? Math.max(0, Math.min(100, qm.wk)) : 0;
+      const curTone = poolQuotaTone(qm.cur, qm.curExh, p.col);
+      const wkTone = poolQuotaTone(qm.wk, qm.wkExh, p.col);
+      const gLive = bySourceLive.gem;
+      const gBadge = gLive
+        ? `<div class="pc-live-row"><div class="pc-live-badges"><span class="pc-badge ${gLive.top_state === "running" ? "run" : ""}">${gLive.top_state === "running" ? "桌面端活跃" : "桌面端在线"}</span></div></div>`
+        : "";
+      return `
+        <div class="pool-card active" id="poolCard_gem" data-pool-card="gem">
+          <div class="pc-top">
+            <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;"><span class="pool-dot" style="background:${p.col}"></span>${p.name}</span>
+            <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);flex-shrink:0;">${fmtTok(d?.total_tokens || 0)}</span>
+          </div>
+          <div class="pc-quota-rows">
+            <div class="pc-q-row" title="5h 重置 ${esc(qm.curReset)}">
+              <span class="pc-q-lbl">5h</span>
+              <div class="pc-bar"><div class="pc-bar-fill" style="width:${curW}%;background:${curTone.bar}"></div></div>
+              <span class="pc-q-pct" style="color:${curTone.txt}">${curStr}</span>
+            </div>
+            <div class="pc-q-row" title="7d 重置 ${esc(qm.wkReset)}">
+              <span class="pc-q-lbl">7d</span>
+              <div class="pc-bar"><div class="pc-bar-fill" style="width:${wkW}%;background:${wkTone.bar}"></div></div>
+              <span class="pc-q-pct" style="color:${wkTone.txt}">${wkStr}</span>
+            </div>
+          </div>
+          <div class="pc-bot">
+            <span>${pTasks.length} 会话</span>
+            <span>估算口径</span>
+          </div>
+          ${gBadge}
+        </div>
+      `;
+    }
 
     if (p.id === "wb") {
       const wbCredits = pTasks.reduce((sum, s) => sum + Number(s.credits || 0), 0);
@@ -233,6 +276,25 @@ function renderFlowTab(d) {
     `;
   }).join("");
 
+  const gemDesktopLive = activePool === "gem" ? null : bySourceLive.gem;
+  const gemDesktopCardHtml = (gemDesktopLive && (gemDesktopLive.top_state === "running" || gemDesktopLive.top_state === "idle"))
+    ? (() => {
+        const isGemRun = gemDesktopLive.top_state === "running";
+        const gemLabel = isGemRun ? "桌面端活跃" : "桌面端在线";
+        return `
+          <div class="pool-card" id="poolCard_gem_desktop" style="cursor:default;">
+            <div class="pc-top">
+              <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;"><span class="pool-dot" style="background:var(--c-gem)"></span>Gemini 桌面端</span>
+              <span class="pc-badge ${isGemRun ? "run" : ""}" style="${isGemRun ? "" : "opacity:.78;"}">${isGemRun ? "活跃" : "在线"}</span>
+            </div>
+            <div class="pc-bot">
+              <span>${esc(gemLabel)}</span>
+            </div>
+          </div>
+        `;
+      })()
+    : "";
+
   // 跨工具按规范化项目文件夹归并（忽略大小写与末尾斜杠）
   const groups = [];
   const groupMap = new Map();
@@ -266,7 +328,7 @@ function renderFlowTab(d) {
       const hasLvlAlready = Boolean(lvl && (s.primary_display || "").toLowerCase().includes(lvl.toLowerCase()));
       const modelStr = (lvl && !hasLvlAlready) ? `${s.primary_display} · ${lvl}` : s.primary_display;
       const ctxLimit = Number(s.context_limit || 0);
-      const ctxPct = Math.round(Number(s.context_pct || 0));
+      const ctxPct = Number(s.context_pct || 0).toFixed(1);
 
       const wState = s.work_state || (s.is_active ? "running" : "idle");
       const ledCls = stateLedClass(wState, s.is_active);
@@ -283,6 +345,13 @@ function renderFlowTab(d) {
       const hasDrop = Boolean(s.recent_cache_drop);
       const wbThoughtLvl = isWb ? String(s.thought_level || "").trim() : "";
       const isInterrupted = isWb && !isBusyWorkState(wState) && Boolean(s.interrupted);
+      const ctxLimitHint = (lim) => Number(lim || 0) === 512000
+        ? "按 512K 窗口估算：Antigravity 客户端内实际可用窗口通常为 512K，本地日志未记录官方实时上限，百分比仅作参考（接近 80% 建议 /compact 压缩）"
+        : "按模型经验窗口估算，百分比仅作参考";
+      const compactCount = Number(s.compact_count || 0);
+      const compactPillHtml = compactCount > 0
+        ? `<span class="tk-anom-pill" title="该会话已执行全量上下文压缩 ${compactCount} 次（统计 /compact 等 CHECKPOINT 事件，不含客户端后台局部裁剪）">已压缩 ${compactCount} 次</span>`
+        : "";
       const showFlags = showAction || Boolean(rateStr) || errStreak >= 3 || hasDrop || Boolean(wbThoughtLvl) || isInterrupted;
 
       const flagsHtml = showFlags
@@ -303,8 +372,17 @@ function renderFlowTab(d) {
       const subParts = [`${Number(s.turns || 0)} 轮`];
       if (Number(s.subagent_count || 0) > 0) subParts.push(`${s.subagent_count} 子代理`);
       subParts.push(fmtTok(s.total_tokens || 0));
-      if (isWb) subParts.push(`${fmtWbCredits(s.credits || 0)} 积分`);
+      const costVal = Number(s.equiv_usd || 0);
+      const isGemSess = s.source === "gem" || s.pool === "gem";
+      if (isWb) {
+        subParts.push(`${fmtWbCredits(s.credits || 0)} 积分`);
+      } else if (!isGemSess && costVal > 0) {
+        subParts.push(formatMoney(costVal, { pool: s.pool }));
+      }
       const subPillHtml = subParts.join(" · ");
+      const subPillTip = (!isWb && !isGemSess && costVal > 0)
+        ? ` title="按官方 API 单价折算的等效价值（未命中 / 缓存命中 / 输出分别计价）"`
+        : "";
       const bottomLineHtml = ctxLimit <= 0
         ? `
           <div class="tk-ctx" style="justify-content:space-between;">
@@ -313,7 +391,7 @@ function renderFlowTab(d) {
           </div>
         `
         : `
-          <div class="tk-ctx">
+          <div class="tk-ctx" title="${esc(ctxLimitHint(ctxLimit))}" style="cursor:help;">
             ${renderCtxBarHtml("tk-ctx-bar", "tk-ctx-fill", ctxPct, wState === "running")}
             <span class="tk-ctx-txt">${ctxPct}% · ${fmtTok(s.context_tokens)}/${fmtTok(ctxLimit)}</span>
           </div>
@@ -326,12 +404,13 @@ function renderFlowTab(d) {
               ${ledOrDotHtml}
               ${srcBadgeHtml}
               <span class="tk-title" title="${hideTitles ? "" : esc(s.title)}">${esc(displayTitle)}</span>
+              ${!isWb && s.short_id ? `<span class="tk-sid">${esc(s.short_id)}</span>` : ""}
             </div>
-            <span class="tk-time-id">${isWb ? esc(fmtWbClock(s.last_ts)) : `${fmtTsTime(s.last_ts)} · ${esc(s.short_id)}`}</span>
+            <span class="tk-time-id">${isWb ? esc(fmtWbClock(s.last_ts)) : fmtTsTime(s.last_ts)}</span>
           </div>
           <div class="tk-row2">
-            <span class="tk-model">${esc(modelStr)}</span>
-            <span class="tk-sub-pill">${subPillHtml}</span>
+            <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;"><span class="tk-model">${esc(modelStr)}</span>${compactPillHtml}</span>
+            <span class="tk-sub-pill"${subPillTip}>${subPillHtml}</span>
           </div>
           ${flagsHtml}
           ${bottomLineHtml}
@@ -378,6 +457,7 @@ function renderFlowTab(d) {
         context_tokens: sel.context_tokens,
         context_limit: sel.context_limit,
         context_pct: sel.context_pct,
+        compact_count: sel.compact_count || 0,
         thought_level: sel.thought_level || "",
         interrupted: Boolean(sel.interrupted),
         credits: sel.credits,
@@ -452,10 +532,17 @@ function renderFlowTab(d) {
 
     const iCtxLimit = Number(inst.context_limit || 0);
     const iCtxTok = Number(inst.context_tokens || 0);
-    const iCtxPct = Math.round(Number(inst.context_pct || 0));
+    const iCtxPct = Number(inst.context_pct || 0).toFixed(1);
+    const iCtxTip = iCtxLimit === 512000
+      ? "按 512K 窗口估算：Antigravity 客户端内实际可用窗口通常为 512K，本地日志未记录官方实时上限，百分比仅作参考（接近 80% 建议 /compact 压缩）"
+      : "按模型经验窗口估算，百分比仅作参考";
+    const instCompactCount = Number(inst.compact_count || 0);
+    const instCompactHtml = instCompactCount > 0
+      ? `<span class="tk-anom-pill" title="该实例已执行全量上下文压缩 ${instCompactCount} 次（统计 /compact 等 CHECKPOINT 事件，不含客户端后台局部裁剪）">已压缩 ${instCompactCount} 次</span>`
+      : "";
     const instCtxHtml = iCtxLimit > 0
       ? `
-        <div class="inst-ctx">
+        <div class="inst-ctx" title="${esc(iCtxTip)}" style="cursor:help;">
           ${renderCtxBarHtml("inst-ctx-bar", "inst-ctx-fill", iCtxPct, iRunning)}
           <span class="inst-ctx-txt">${iCtxPct}% · ${fmtTok(iCtxTok)}/${fmtTok(iCtxLimit)}</span>
         </div>
@@ -463,10 +550,20 @@ function renderFlowTab(d) {
       : "";
 
     const instLedHtml = `<span class="status-led ${iLedCls}" title="${esc(inst.action_label || (inst.is_active ? "活跃中" : "已静默"))}"></span>`;
-    const instTagText = instIsWb ? "模型拆解" : (isSub ? "子代理" : "主对话");
+    const instAgentType = String(inst.agent_type || "").trim();
+    const instTagText = instIsWb
+      ? "模型拆解"
+      : (isSub ? (instAgentType ? `子代理 · ${instAgentType}` : "子代理") : "主对话");
+    const instCostVal = Number(inst.equiv_usd || 0);
+    const isInstGem = instPool === "gem" || inst.source === "gem";
     const instRightVal = instIsWb && Number(inst.credits || 0) > 0
       ? `${fmtWbCredits(inst.credits)} 积分`
-      : fmtTok(inst.total_tokens);
+      : ((!isInstGem && instCostVal > 0)
+          ? `${fmtTok(inst.total_tokens)} · ${formatMoney(instCostVal, { pool: instPool || sel.pool })}`
+          : fmtTok(inst.total_tokens));
+    const instRightTip = (!instIsWb && !isInstGem && instCostVal > 0)
+      ? ` title="按官方 API 单价折算的等效价值（未命中 / 缓存命中 / 输出分别计价）"`
+      : "";
 
     return `
       <div class="inst-card ${isInstSel ? "selected" : ""} ${isInstDim ? "dimmed" : ""}" data-inst-id="${esc(inst.session_id)}" data-pool="${esc(instPool)}" data-active="${iRunning ? "1" : "0"}" data-work-state="${esc(iState)}" title="${esc(cardTip)}">
@@ -476,12 +573,12 @@ function renderFlowTab(d) {
             <span class="inst-lbl" title="${esc(instLabel)}">${esc(instLabel)}</span>
             <span class="inst-sid">${esc(inst.short_id)}</span>
           </div>
-          <span class="dc-tag ${isSub ? "sub" : ""}">${instTagText}</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;">${instCompactHtml}<span class="dc-tag ${isSub ? "sub" : ""}">${instTagText}</span></span>
         </div>
         ${instLiveHtml}
         <div class="inst-sum">
           <span>${inst.turns} 轮 · 命中 ${instAvgHit.toFixed(2)}%${lastHitHtml}</span>
-          <span>${instRightVal}</span>
+          <span${instRightTip}>${instRightVal}</span>
         </div>
         ${instCtxHtml}
         <div class="inst-models">${mRows}</div>
@@ -501,6 +598,7 @@ function renderFlowTab(d) {
       <div class="flow-col">
         <div class="flow-col-hdr">工作池</div>
         ${poolHtml}
+        ${gemDesktopCardHtml}
       </div>
       <div class="flow-col">
         <div class="flow-col-hdr">主任务会话 (${sessions.length})</div>

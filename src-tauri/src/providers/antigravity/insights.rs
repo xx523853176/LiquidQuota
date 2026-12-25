@@ -731,17 +731,81 @@ impl super::LocalTelemetry {
                             .filter(|c| is_calib_ready(c.samples, c.sum_pct))
                             .and_then(real_tokens_from_calib)
                     });
-                let cap_5h_usd = cap_5h_tokens.and_then(|cap_tok| {
-                    if let Some(c) =
-                        calib_entry.filter(|c| c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0)
-                    {
+                let recalc_calib_usd_from_obs = |c: &ModelCalibEntry| -> Option<f64> {
+                    if !c.raw_obs.is_empty() {
+                        let mut sum_usd = 0.0_f64;
+                        let mut sum_pct = 0.0_f64;
+                        for o in &c.raw_obs {
+                            if o.d_pct > 0.0 {
+                                let u = estimate_event_usd_with_pricing(
+                                    &self.pricing,
+                                    &model_id,
+                                    o.d_in.max(0.0).round() as u64,
+                                    o.d_cr.max(0.0).round() as u64,
+                                    o.d_out.max(0.0).round() as u64,
+                                );
+                                if u > 0.0 {
+                                    sum_usd += u;
+                                    sum_pct += o.d_pct;
+                                }
+                            }
+                        }
+                        if sum_usd > 0.0 && sum_pct >= 2.0 {
+                            return Some((sum_usd / sum_pct) * 100.0);
+                        }
+                    }
+                    None
+                };
+                let recalc_calib_usd = |c: &ModelCalibEntry| -> Option<f64> {
+                    if let Some(u) = recalc_calib_usd_from_obs(c) {
+                        return Some(u);
+                    }
+                    if c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0 {
                         Some((c.sum_usd / c.sum_pct_usd) * 100.0)
+                    } else {
+                        None
+                    }
+                };
+                let cap_5h_usd = cap_5h_tokens.and_then(|cap_tok| {
+                    if let Some(u) = calib_entry.and_then(recalc_calib_usd) {
+                        Some(u)
                     } else if blended_usd_per_m > 0.0 {
                         Some((cap_tok / 1_000_000.0) * blended_usd_per_m)
                     } else {
                         None
                     }
                 });
+                let usd_per_m_from_5h = match (cap_5h_tokens, cap_5h_usd) {
+                    (Some(t5), Some(u5)) if t5 > 0.0 && u5 > 0.0 => Some(u5 / (t5 / 1_000_000.0)),
+                    _ => None,
+                };
+                let resolve_7d_usd = |wc_opt: Option<&ModelCalibEntry>, tok7: f64| -> Option<f64> {
+                    if let Some(u) = wc_opt.and_then(recalc_calib_usd_from_obs) {
+                        return Some(u);
+                    }
+                    let legacy_u = wc_opt.and_then(recalc_calib_usd);
+                    if let (Some(u_leg), Some(rate_5h)) = (legacy_u, usd_per_m_from_5h) {
+                        let expected_u = (tok7 / 1_000_000.0) * rate_5h;
+                        // 若无 7d 原始小票，且旧总账与当前 5h 现价折算偏差超过 35%（典型如官方改价后旧账滞后），改用现价折算
+                        if expected_u > 0.0 {
+                            let ratio = u_leg / expected_u;
+                            if !(0.65..=1.35).contains(&ratio) {
+                                return Some(expected_u);
+                            }
+                        }
+                        return Some(u_leg);
+                    }
+                    if let Some(u_leg) = legacy_u {
+                        return Some(u_leg);
+                    }
+                    if let Some(rate_5h) = usd_per_m_from_5h {
+                        Some((tok7 / 1_000_000.0) * rate_5h)
+                    } else if blended_usd_per_m > 0.0 {
+                        Some((tok7 / 1_000_000.0) * blended_usd_per_m)
+                    } else {
+                        None
+                    }
+                };
 
                 let effective_ratio_k = pool_caps
                     .get(&agg.pool)
@@ -779,28 +843,14 @@ impl super::LocalTelemetry {
                     .filter(|wf| wf.composite_per_m > 0.0 && wf.r_squared >= 0.60);
                 let (cap_7d_tokens, cap_7d_usd, cap_7d_source) = if let Some(wf) = weekly_fit {
                     let tok7 = (100.0 / wf.composite_per_m) * 1_000_000.0;
-                    let usd7 = if let Some(wc) =
-                        weekly_calib.filter(|wc| wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0)
-                    {
-                        Some((wc.sum_usd / wc.sum_pct_usd) * 100.0)
-                    } else if blended_usd_per_m > 0.0 {
-                        Some((tok7 / 1_000_000.0) * blended_usd_per_m)
-                    } else {
-                        None
-                    };
+                    let usd7 = resolve_7d_usd(weekly_calib, tok7);
                     (Some(tok7), usd7, Some("direct".to_string()))
                 } else if let Some(wc) = weekly_calib
                     .filter(|wc| is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.sum_weighted > 0.0)
                 {
                     let tok7 = real_tokens_from_calib(wc)
                         .unwrap_or_else(|| ((wc.sum_weighted / wc.sum_pct) * 100.0) / STANDARD_WEIGHTED_PER_REAL);
-                    let usd7 = if wc.sum_usd > 0.0 && wc.sum_pct_usd >= 2.0 {
-                        Some((wc.sum_usd / wc.sum_pct_usd) * 100.0)
-                    } else if blended_usd_per_m > 0.0 {
-                        Some((tok7 / 1_000_000.0) * blended_usd_per_m)
-                    } else {
-                        None
-                    };
+                    let usd7 = resolve_7d_usd(Some(wc), tok7);
                     (Some(tok7), usd7, Some("direct".to_string()))
                 } else if let Some(k) = effective_ratio_k {
                     let tok7 = cap_5h_tokens.map(|c5| c5 * k);

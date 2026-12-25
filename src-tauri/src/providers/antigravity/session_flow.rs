@@ -801,6 +801,13 @@ impl super::LocalTelemetry {
                     } else {
                         0.0
                     };
+                    let equiv_usd = crate::pricing::estimate_event_usd_with_pricing(
+                        &self.pricing,
+                        &mid,
+                        s.inp,
+                        s.cr,
+                        s.out,
+                    );
                     SessionModelSlice {
                         display_name: format_model_display_name(&mid),
                         role_label: if mid == primary_model {
@@ -815,9 +822,12 @@ impl super::LocalTelemetry {
                         output_tokens: s.out,
                         total_tokens: tot,
                         cache_hit_pct: hit,
+                        equiv_usd,
                     }
                 })
                 .collect();
+            let root_equiv_usd: f64 = root_slices.iter().map(|m| m.equiv_usd).sum();
+            let mut flow_equiv_usd: f64 = root_equiv_usd;
             root_slices.sort_by(|a, b| {
                 let a_main = a.model_id == primary_model;
                 let b_main = b.model_id == primary_model;
@@ -863,10 +873,25 @@ impl super::LocalTelemetry {
 
                 let c_short_raw: String = cid.chars().take(4).collect();
                 let c_short = format!("#{c_short_raw}");
-                let c_label = c_db
-                    .and_then(|r| r.agent_name.as_ref().or(r.title.as_ref()))
-                    .cloned()
+                let c_agent_type = c_db
+                    .and_then(|r| r.agent_name.as_deref())
+                    .map(str::trim)
                     .filter(|s| !s.is_empty())
+                    .unwrap_or("")
+                    .to_string();
+                let c_label = self
+                    .subagent_roles
+                    .get(&cid)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        c_db.and_then(|r| r.title.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                    })
+                    .or_else(|| (!c_agent_type.is_empty()).then(|| c_agent_type.clone()))
                     .unwrap_or_else(|| "子代理".to_string());
 
                 let mut c_models: Vec<SessionModelSlice> = c_agg
@@ -880,6 +905,13 @@ impl super::LocalTelemetry {
                         } else {
                             0.0
                         };
+                        let equiv_usd = crate::pricing::estimate_event_usd_with_pricing(
+                            &self.pricing,
+                            &mid,
+                            s.inp,
+                            s.cr,
+                            s.out,
+                        );
                         SessionModelSlice {
                             display_name: format_model_display_name(&mid),
                             role_label: format!("{c_label} {c_short}"),
@@ -890,10 +922,13 @@ impl super::LocalTelemetry {
                             output_tokens: s.out,
                             total_tokens: tot,
                             cache_hit_pct: hit,
+                            equiv_usd,
                         }
                     })
                     .collect();
                 c_models.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+                let c_equiv_usd: f64 = c_models.iter().map(|m| m.equiv_usd).sum();
+                flow_equiv_usd += c_equiv_usd;
 
                 if let Some(top_m) = c_models.first() {
                     let tot = c_agg.inp.saturating_add(c_agg.cr).saturating_add(c_agg.out);
@@ -906,13 +941,14 @@ impl super::LocalTelemetry {
                     child_slices.push(SessionModelSlice {
                         model_id: top_m.model_id.clone(),
                         display_name: top_m.display_name.clone(),
-                        role_label: format!("子代理 {c_short}"),
+                        role_label: format!("{c_label} {c_short}"),
                         turns: c_agg.turns,
                         input_tokens: c_agg.inp,
                         cache_read_tokens: c_agg.cr,
                         output_tokens: c_agg.out,
                         total_tokens: tot,
                         cache_hit_pct: hit,
+                        equiv_usd: c_equiv_usd,
                     });
                 }
 
@@ -946,9 +982,15 @@ impl super::LocalTelemetry {
                     .unwrap_or_else(|| infer_context_limit(&primary_model, &self.pricing));
                 let c_ctx_pct =
                     ((c_ctx_tokens as f64 / c_ctx_limit.max(1) as f64) * 100.0).clamp(0.0, 100.0);
+                let c_compact_count = self
+                    .session_runtime
+                    .get(&cid)
+                    .map(|r| r.compact_count)
+                    .unwrap_or(0);
                 child_nodes.push(SessionInstanceNode {
                     kind: "subagent".to_string(),
                     label: c_label,
+                    agent_type: c_agent_type,
                     session_id: cid,
                     short_id: c_short,
                     pool: c_pool,
@@ -971,6 +1013,8 @@ impl super::LocalTelemetry {
                     context_tokens: c_ctx_tokens,
                     context_limit: c_ctx_limit,
                     context_pct: c_ctx_pct,
+                    compact_count: c_compact_count,
+                    equiv_usd: c_equiv_usd,
                     models: c_models,
                 });
             }
@@ -1016,6 +1060,7 @@ impl super::LocalTelemetry {
                 instances.push(SessionInstanceNode {
                     kind: "main".to_string(),
                     label: "主对话".to_string(),
+                    agent_type: String::new(),
                     session_id: root_id.clone(),
                     short_id: short_id.clone(),
                     pool: root_pool,
@@ -1038,6 +1083,8 @@ impl super::LocalTelemetry {
                     context_tokens: r_ctx_tokens,
                     context_limit: r_ctx_limit,
                     context_pct: r_ctx_pct,
+                    compact_count: root_rt.map(|r| r.compact_count).unwrap_or(0),
+                    equiv_usd: root_equiv_usd,
                     models: root_slices,
                 });
             }
@@ -1125,6 +1172,8 @@ impl super::LocalTelemetry {
                 context_tokens: primary_ctx,
                 context_limit: ctx_limit,
                 context_pct: ctx_pct,
+                compact_count: root_rt.map(|r| r.compact_count).unwrap_or(0),
+                equiv_usd: flow_equiv_usd,
                 breakdown,
                 instances,
             });
@@ -1204,6 +1253,7 @@ impl super::LocalTelemetry {
             let inst = SessionInstanceNode {
                 kind: "main".to_string(),
                 label: "主对话".to_string(),
+                agent_type: String::new(),
                 session_id: sid.clone(),
                 short_id: short_id.clone(),
                 pool: pool.clone(),
@@ -1222,6 +1272,8 @@ impl super::LocalTelemetry {
                 context_tokens: 0,
                 context_limit: ctx_limit,
                 context_pct: 0.0,
+                compact_count: rt.compact_count,
+                equiv_usd: 0.0,
                 models: Vec::new(),
             };
 
@@ -1256,6 +1308,8 @@ impl super::LocalTelemetry {
                 context_tokens: 0,
                 context_limit: ctx_limit,
                 context_pct: 0.0,
+                compact_count: rt.compact_count,
+                equiv_usd: 0.0,
                 breakdown: Vec::new(),
                 instances: vec![inst],
             });

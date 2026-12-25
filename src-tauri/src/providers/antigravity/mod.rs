@@ -274,6 +274,8 @@ pub struct SessionModelSlice {
     pub output_tokens: u64,
     pub total_tokens: u64,
     pub cache_hit_pct: f64,
+    #[serde(default)]
+    pub equiv_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -281,6 +283,8 @@ pub struct SessionModelSlice {
 pub struct SessionInstanceNode {
     pub kind: String,
     pub label: String,
+    #[serde(default)]
+    pub agent_type: String,
     pub session_id: String,
     pub short_id: String,
     pub pool: String,
@@ -299,6 +303,10 @@ pub struct SessionInstanceNode {
     pub context_tokens: u64,
     pub context_limit: u64,
     pub context_pct: f64,
+    #[serde(default)]
+    pub compact_count: u32,
+    #[serde(default)]
+    pub equiv_usd: f64,
     pub models: Vec<SessionModelSlice>,
 }
 
@@ -335,6 +343,10 @@ pub struct SessionFlowRow {
     pub context_tokens: u64,
     pub context_limit: u64,
     pub context_pct: f64,
+    #[serde(default)]
+    pub compact_count: u32,
+    #[serde(default)]
+    pub equiv_usd: f64,
     pub breakdown: Vec<SessionModelSlice>,
     pub instances: Vec<SessionInstanceNode>,
 }
@@ -569,6 +581,8 @@ struct SessionRuntimeState {
     last_output_tps: Option<f64>,
     pending_planner_ts: Option<f64>,
     pending_planner_out_tokens: u64,
+    compact_count: u32,
+    pending_subagent_roles: std::collections::VecDeque<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -608,6 +622,7 @@ pub struct LocalTelemetry {
     session_titles: HashMap<String, String>,
     session_runtime: HashMap<String, SessionRuntimeState>,
     child_to_parent: HashMap<String, String>,
+    subagent_roles: HashMap<String, String>,
     session_last_hist_ts: HashMap<(String, String, String, String), f64>,
     summary_cache: SummaryMetaCache,
 }

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -150,6 +151,10 @@ pub struct AppConfig {
     pub show_ag_cg: bool,
     pub show_studio: bool,
     pub show_workbuddy: bool,
+    #[serde(default)]
+    pub gemini_sync_enabled: bool,
+    #[serde(default)]
+    pub gemini_model_aliases: HashMap<String, String>,
     pub sparkline_window: String,
     pub bubble_enabled: bool,
     pub bubble_on_change: bool,
@@ -187,6 +192,8 @@ impl Default for AppConfig {
             show_ag_cg: true,
             show_studio: false,
             show_workbuddy: false,
+            gemini_sync_enabled: false,
+            gemini_model_aliases: HashMap::new(),
             sparkline_window: "5h".to_string(),
             bubble_enabled: true,
             bubble_on_change: true,

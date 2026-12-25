@@ -389,6 +389,14 @@ function fmtLocalYmd(date) {
 function renderHistoryTab(d) {
   stopFlowFiberAnim();
   saveMountedScrollPositions();
+  if (activePool === "gem") {
+    document.getElementById("bottomBody").innerHTML = `
+      <div class="empty-box" style="flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-3);font-family:var(--pill-font);font-size:12px;">
+        无相关统计图表
+      </div>
+    `;
+    return;
+  }
   const showAg = activePool !== "wb";
   const showWb = activePool === "wb" || (activePool === "all" && wbTabEnabled);
   const showWbChart = activePool === "wb" || (activePool === "all" && showWb && capAllViewMode === "wb");

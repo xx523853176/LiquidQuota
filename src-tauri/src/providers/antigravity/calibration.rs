@@ -682,18 +682,16 @@ impl super::LocalTelemetry {
                 entry.sum_pct_usd += delta_pct;
             }
             entry.samples = entry.samples.saturating_add(1);
-            if !is_weekly {
-                entry.raw_obs.push(RawCalibObs {
-                    d_in: sum_in,
-                    d_cr: sum_cr,
-                    d_out: sum_out,
-                    d_pct: delta_pct,
-                    ts: now_ts,
-                });
-                if entry.raw_obs.len() > MAX_RAW_OBS_PER_MODEL {
-                    let excess = entry.raw_obs.len() - MAX_RAW_OBS_PER_MODEL;
-                    entry.raw_obs.drain(0..excess);
-                }
+            entry.raw_obs.push(RawCalibObs {
+                d_in: sum_in,
+                d_cr: sum_cr,
+                d_out: sum_out,
+                d_pct: delta_pct,
+                ts: now_ts,
+            });
+            if entry.raw_obs.len() > MAX_RAW_OBS_PER_MODEL {
+                let excess = entry.raw_obs.len() - MAX_RAW_OBS_PER_MODEL;
+                entry.raw_obs.drain(0..excess);
             }
         }
 

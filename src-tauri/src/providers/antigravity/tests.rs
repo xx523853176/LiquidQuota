@@ -500,7 +500,11 @@ fn test_hydrogen_pricing_and_quota_anchor_outlier_rejection() {
         (1.50, 0.15, 6.00)
     );
     assert_eq!(default_model_rates("4-hydrogen"), (1.50, 0.15, 6.00));
-    assert_eq!(infer_context_limit("gemini-4-hydrogen", &fallback), 1_000_000);
+    assert_eq!(infer_context_limit("gemini-4-neon", &fallback), 512_000);
+    assert_eq!(infer_context_limit("gemini-4-hydrogen", &fallback), 512_000);
+    assert_eq!(infer_context_limit("gemini-4-helium", &fallback), 512_000);
+    assert_eq!(infer_context_limit("gemini-4-carbon", &fallback), 512_000);
+    assert_eq!(infer_context_limit("gemini-2.5-flash", &fallback), 1_000_000);
 
     let tmp_root = std::env::temp_dir()
         .join(format!("gem_quota_anchor_outlier_test_{}", std::process::id()));
@@ -2155,6 +2159,199 @@ fn test_crossed_prev_reset_and_time_weighted_trim() {
     let (est_tok, est_usd) = calibration::estimate_trimmed_pool_cap(&refs, false);
     assert!(est_tok.unwrap_or(0.0) > 25_000_000.0, "est_tok={:?}", est_tok);
     assert!(est_usd.unwrap_or(0.0) > 280.0, "est_usd={:?}", est_usd);
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn test_context_summary_compact_count_accuracy() {
+    let real_1 = br#"{"type":"CONTEXT_SUMMARY","content":"<CONTEXT_SUMMARY>compressed 1</CONTEXT_SUMMARY>"}"#;
+    let real_2 = br#"{"type":"SYSTEM_MESSAGE","content":"  <CONTEXT_SUMMARY>\nsummary body\n</CONTEXT_SUMMARY>"}"#;
+    let real_3 = br#"{"type":"CHECKPOINT","summary":"<CONTEXT_SUMMARY>ckpt</CONTEXT_SUMMARY>"}"#;
+    let real_4 = br##"{"type":"CHECKPOINT","source":"SYSTEM","content":"# Resuming from a compaction\n\nYou are continuing work on the task described above."}"##;
+
+    let prose_planner = br#"{"type":"PLANNER_RESPONSE","content":"<CONTEXT_SUMMARY> should not count in assistant text"}"#;
+    let prose_tool = br#"{"type":"TOOL_RESPONSE","content":"<CONTEXT_SUMMARY> quoted from file"}"#;
+    let prose_user_mid = br#"{"type":"USER_INPUT","content":"please avoid miscounting <CONTEXT_SUMMARY> in prose"}"#;
+    let unrelated = br#"{"type":"PLANNER_RESPONSE","content":"normal reply"}"#;
+
+    assert!(telemetry::is_context_summary_compact_line(real_1));
+    assert!(telemetry::is_context_summary_compact_line(real_2));
+    assert!(telemetry::is_context_summary_compact_line(real_3));
+    assert!(telemetry::is_context_summary_compact_line(real_4));
+
+    assert!(!telemetry::is_context_summary_compact_line(prose_planner));
+    assert!(!telemetry::is_context_summary_compact_line(prose_tool));
+    assert!(!telemetry::is_context_summary_compact_line(prose_user_mid));
+    assert!(!telemetry::is_context_summary_compact_line(unrelated));
+}
+
+#[test]
+fn test_infer_context_limit_agy_internal_ignores_1m_cache_and_subagent_cost() {
+    let mut cached = builtin_fallback_pricing();
+    cached.prices.push(crate::pricing::ModelPriceEntry {
+        model_key: "gemini-4-neon-medium".to_string(),
+        display_name: "Gemini 4 Neon Medium".to_string(),
+        pool: "ag_gem".to_string(),
+        input_per_m: 1.25,
+        cache_read_per_m: 0.125,
+        output_per_m: 10.0,
+        max_input_tokens: Some(1_048_576),
+    });
+    assert_eq!(infer_context_limit("gemini-4-neon-medium", &cached), 512_000);
+    assert_eq!(infer_context_limit("gemini-4-hydrogen", &cached), 512_000);
+
+    let tmp_root = std::env::temp_dir().join(format!("agy_subagent_title_cost_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let data_dir = tmp_root.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+    let now = now_unix_secs();
+
+    tel.summary_cache.rows.insert(
+        "root-1".to_string(),
+        SummaryDbRow {
+            title: Some("主任务".to_string()),
+            workspace_name: Some("LiquidQuota".to_string()),
+            parent_id: None,
+            nesting_depth: 0,
+            agent_name: None,
+            not_fully_idle: false,
+            is_blocked_for_user: false,
+        },
+    );
+    tel.summary_cache.rows.insert(
+        "child-1".to_string(),
+        SummaryDbRow {
+            title: Some("排查构建报错".to_string()),
+            workspace_name: Some("LiquidQuota".to_string()),
+            parent_id: Some("root-1".to_string()),
+            nesting_depth: 1,
+            agent_name: Some("self".to_string()),
+            not_fully_idle: false,
+            is_blocked_for_user: false,
+        },
+    );
+    tel.child_to_parent.insert("child-1".to_string(), "root-1".to_string());
+
+    tel.events.push(TokenEvent {
+        ts: now - 20.0,
+        model: "claude-sonnet-4".to_string(),
+        pool: "ag_cg".to_string(),
+        input_tokens: 1_000_000,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        session_id: "root-1".to_string(),
+        is_cache_drop: false,
+    });
+    tel.events.push(TokenEvent {
+        ts: now - 10.0,
+        model: "claude-sonnet-4".to_string(),
+        pool: "ag_cg".to_string(),
+        input_tokens: 500_000,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        session_id: "child-1".to_string(),
+        is_cache_drop: false,
+    });
+
+    let flows = tel.build_session_flows("all", None);
+    let flow = flows.iter().find(|f| f.session_id == "root-1").expect("root flow");
+    // claude-sonnet-4: $3.00 / 1M input -> root=$3.00, child=$1.50, total=$4.50
+    assert!((flow.equiv_usd - 4.5).abs() < 1e-6, "flow.equiv_usd={}", flow.equiv_usd);
+
+    let sub = flow
+        .instances
+        .iter()
+        .find(|i| i.session_id == "child-1")
+        .expect("child instance");
+    assert_eq!(sub.label, "排查构建报错");
+    assert_eq!(sub.agent_type, "self");
+    assert!((sub.equiv_usd - 1.5).abs() < 1e-6, "sub.equiv_usd={}", sub.equiv_usd);
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn test_subagent_role_extraction_from_invoke_and_generic() {
+    let invoke_line = br#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"WB Telemetry & Sync Maintainer\"","TypeName":"self"}}]}"#;
+    let generic_line = br#"{"type":"GENERIC","content":"Created the following subagent:\n{\"conversationId\":\"08f041a0-171d-4126-9ab6-5674e295b065\",\"role\":\"WB Telemetry & Sync Maintainer\"}"}"#;
+
+    let roles = telemetry::extract_invoke_subagent_roles(invoke_line);
+    assert_eq!(roles, vec!["WB Telemetry & Sync Maintainer".to_string()]);
+    let cid = telemetry::extract_created_subagent_cid(generic_line);
+    assert_eq!(
+        cid.as_deref(),
+        Some("08f041a0-171d-4126-9ab6-5674e295b065")
+    );
+}
+
+#[test]
+fn test_cap_5h_usd_recomputes_from_raw_obs_on_pricing_change() {
+    let tmp_root =
+        std::env::temp_dir().join(format!("agy_cap_usd_recalc_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let data_dir = tmp_root.join("data");
+    fs::create_dir_all(&data_dir).unwrap();
+    let mut tel = LocalTelemetry::with_brain_dir(&data_dir, None);
+    let now = now_unix_secs();
+
+    let mut obs = Vec::new();
+    for i in 0..6 {
+        obs.push(RawCalibObs {
+            ts: now - (i as f64) * 60.0,
+            d_in: 100_000.0,
+            d_cr: 0.0,
+            d_out: 0.0,
+            d_pct: 1.0,
+        });
+    }
+    tel.calib.models.insert(
+        "gemini-4-helium".to_string(),
+        ModelCalibEntry {
+            samples: 6,
+            sum_pct: 6.0,
+            sum_weighted: 600_000.0,
+            sum_usd: 0.18, // 模拟旧价 $0.30/M 写入的历史缓存
+            sum_pct_usd: 6.0,
+            raw_obs: obs,
+        },
+    );
+    tel.events.push(TokenEvent {
+        ts: now - 30.0,
+        model: "gemini-4-helium".to_string(),
+        pool: "ag_gem".to_string(),
+        input_tokens: 100_000,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        session_id: "s1".to_string(),
+        is_cache_drop: false,
+    });
+
+    // 当前内置新价 gemini-4-helium: $1.50/M -> 6 * $0.15 / 6% * 100% = $15.0 (绝非旧缓存 $3.0)
+    let p1 = tel.build_insights_payload("ag_gem", "5h", "auto", &HashMap::new());
+    let m1 = p1
+        .models
+        .iter()
+        .find(|m| m.model_id == "gemini-4-helium")
+        .expect("helium model");
+    let u1 = m1.cap_5h_usd.expect("cap_5h_usd present");
+    assert!((u1 - 15.0).abs() < 0.05, "expected ~15.0, got {u1}");
+
+    // 修改 pricing 单价翻倍到 $3.00/M -> cap_5h_usd 立即翻倍为 ~$30.0
+    for entry in &mut tel.pricing.prices {
+        if entry.model_key == "gemini-4-helium" || entry.model_key == "gemini-helium" {
+            entry.input_per_m = 3.00;
+        }
+    }
+    let p2 = tel.build_insights_payload("ag_gem", "5h", "auto", &HashMap::new());
+    let m2 = p2
+        .models
+        .iter()
+        .find(|m| m.model_id == "gemini-4-helium")
+        .expect("helium model updated");
+    let u2 = m2.cap_5h_usd.expect("cap_5h_usd updated");
+    assert!((u2 - 30.0).abs() < 0.05, "expected ~30.0, got {u2}");
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

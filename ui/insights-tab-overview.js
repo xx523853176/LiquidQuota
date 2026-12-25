@@ -470,40 +470,55 @@ function renderModelsTab(d) {
     ...presentVendors.map((v) => `<button type="button" class="seg-btn ${modelVendorFilter === v ? "active" : ""}" data-vendor="${esc(v)}">${esc(v)} (${vendorCounts.get(v)})</button>`),
   ].join("");
 
-  const viewMode = activePool === "wb" ? "wb" : (activePool === "all" ? "all" : "ag");
-  const showSrcBadge = viewMode === "all" && rawModels.some((m) => m.pool === "wb");
+  const viewMode = activePool === "wb" ? "wb" : (activePool === "all" ? "all" : (activePool === "gem" ? "gem" : "ag"));
+  const showSrcBadge = viewMode === "all" && rawModels.some((m) => m.pool === "wb" || m.pool === "gem");
 
   const rowsHtml = models.length === 0
     ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">暂无匹配的模型记录</td></tr>`
     : models.map((m) => {
         const isWb = m.source === "wb" || m.pool === "wb";
-        const dotCol = isWb ? "var(--c-wb)" : (m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)");
-        const hitPctStr = `${Number(m.cache_hit_pct || 0).toFixed(1)}%`;
+        const isGem = m.source === "gem" || m.pool === "gem";
+        const dotCol = isWb ? "var(--c-wb)" : (isGem ? "var(--c-gem-web)" : (m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)"));
+        const hitPctStr = isGem ? "—" : `${Number(m.cache_hit_pct || 0).toFixed(1)}%`;
+        const hitTipAttr = isGem ? ` title="官方未上报缓存 · 估算口径"` : "";
         const inTok = Number(m.input_tokens || 0);
         const crTok = Number(m.cache_read_tokens || 0);
         const outTok = Number(m.output_tokens || 0);
         const totTok = Number(m.total_tokens || (inTok + crTok + outTok));
         const usdVal = Number(m.equiv_usd || 0);
         const avgCr = Number(m.turns || 0) > 0 ? Number(m.credits || 0) / Number(m.turns) : 0;
-        const costHtml = isWb
-          ? (usdVal > 0
-              ? `<span title="均次 ${fmtWbCredits(avgCr)} 积分">${formatMoney(usdVal, { pool: "wb" })} · ${fmtWbCredits(m.credits || 0)} 积分</span>`
-              : `<span title="均次 ${fmtWbCredits(avgCr)} 积分">${fmtWbCredits(m.credits || 0)} 积分</span>`)
-          : formatMoney(usdVal, { pool: m.pool });
+        const costHtml = isGem
+          ? `<span title="估算口径 · 不含隐藏成本">—</span>`
+          : (isWb
+              ? (usdVal > 0
+                  ? `<span title="均次 ${fmtWbCredits(avgCr)} 积分">${formatMoney(usdVal, { pool: "wb" })} · ${fmtWbCredits(m.credits || 0)} 积分</span>`
+                  : `<span title="均次 ${fmtWbCredits(avgCr)} 积分">${fmtWbCredits(m.credits || 0)} 积分</span>`)
+              : formatMoney(usdVal, { pool: m.pool }));
 
         const expKey = `${m.pool}:${m.model_id}`;
         const isOpen = expandedModels.has(expKey);
         const badgeHtml = showSrcBadge
-          ? `<span class="src-badge ${isWb ? "wb" : "ag"}" style="margin-right:4px;">${isWb ? "WB" : "AGY"}</span>`
+          ? `<span class="src-badge ${isWb ? "wb" : "ag"}" style="margin-right:4px;">${isWb ? "WB" : (isGem ? "GEM" : "AGY")}</span>`
           : "";
+        let nameHtml = esc(m.display_name || m.model_id);
+        let editBtnHtml = "";
+        if (isGem && typeof resolveGeminiModelDisplay === "function") {
+          const info = resolveGeminiModelDisplay(m.model_id, m.display_name);
+          nameHtml = info.secondary
+            ? `${esc(info.primary)} <span style="font-family:var(--mono-font);font-size:9.2px;color:var(--text-3);">${esc(info.secondary)}</span>`
+            : esc(info.primary);
+          if (info.hex) {
+            editBtnHtml = ` <button type="button" class="gem-alias-edit-btn" data-gem-alias-edit="${esc(m.model_id)}" title="设置模型别名">✎</button>`;
+          }
+        }
         const mainRow = `
           <tr class="${isOpen ? "model-row-open" : ""}">
-            <td title="${esc(m.model_id)}"><button type="button" class="model-toggle" data-model-toggle="${esc(expKey)}">${isOpen ? "▾" : "▸"}</button><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${badgeHtml}${esc(m.display_name || m.model_id)}</td>
+            <td title="${esc(m.model_id)}"><button type="button" class="model-toggle" data-model-toggle="${esc(expKey)}">${isOpen ? "▾" : "▸"}</button><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${badgeHtml}${nameHtml}${editBtnHtml}</td>
             <td>${m.turns}</td>
             <td>${fmtTok(inTok)}</td>
             <td>${fmtTok(crTok)}</td>
             <td>${fmtTok(outTok)}</td>
-            <td>${hitPctStr}</td>
+            <td${hitTipAttr}>${hitPctStr}</td>
             <td>${fmtTok(totTok)}</td>
             <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;">${costHtml}</td>
           </tr>`;
@@ -573,6 +588,14 @@ function renderModelsTab(d) {
     if (!btn) return;
     modelVendorFilter = btn.dataset.vendor || "all";
     renderModelsTab(d);
+  });
+  document.querySelectorAll("[data-gem-alias-edit]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (typeof openGeminiAliasModal === "function") {
+        openGeminiAliasModal(btn.dataset.gemAliasEdit);
+      }
+    });
   });
   document.getElementById("modelSearchInp")?.addEventListener("input", (e) => {
     modelFilterText = e.target.value || "";

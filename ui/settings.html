@@ -1146,7 +1146,7 @@
     height: 14px;
   }
   .dbg-val {
-    font-family: "Cascadia Mono", monospace;
+    font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI", "PingFang SC", sans-serif;
     text-align: right;
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
@@ -1407,6 +1407,18 @@
             </span>
             <span class="switch"><input type="checkbox" id="swWorkbuddy"><span class="slider"></span></span>
           </label>
+        </div>
+        <div class="field-label" style="margin-top:10px;">云端明细同步（可选）</div>
+        <div class="src-tile" style="align-items:flex-start;gap:10px;cursor:default;">
+          <span class="src-meta" style="flex-direction:column;align-items:flex-start;gap:2px;">
+            <span class="src-name" style="display:inline-flex;align-items:center;gap:6px;"><span class="src-dot" style="background:var(--c-gem)"></span>Gemini 30 天云端会话增量同步（估算 Token）</span>
+            <span style="font-size:10.5px;color:var(--text-3);line-height:1.45;">单线程慢速补录最近 30 天跨端对话，遇限流自动熔断，不影响额度监控</span>
+            <span style="display:flex;align-items:center;gap:8px;margin-top:4px;flex-wrap:nowrap;min-width:0;width:100%;">
+              <span id="gemSyncStatus" style="flex:1;font-size:10.5px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">未开启</span>
+              <button type="button" class="btn" id="btnGemSyncNow" style="width:auto;height:22px;padding:0 10px;font-size:10.5px;flex-shrink:0;white-space:nowrap;" disabled>立即同步</button>
+            </span>
+          </span>
+          <label class="switch" style="flex-shrink:0;margin-top:2px;cursor:pointer;"><input type="checkbox" id="chkGeminiSync"><span class="slider"></span></label>
         </div>
       </section>
 
@@ -1865,6 +1877,7 @@ let currentConfig = {
   show_ag_cg: true,
   show_studio: false,
   show_workbuddy: false,
+  gemini_sync_enabled: false,
   sparkline_window: "5h",
   bubble_enabled: true,
   bubble_on_change: true,
@@ -2445,6 +2458,11 @@ function syncConfigControls(cfg) {
   document.getElementById("swAgCg").checked = Boolean(currentConfig.show_ag_cg);
   document.getElementById("swStudio").checked = Boolean(currentConfig.show_studio);
   document.getElementById("swWorkbuddy").checked = Boolean(currentConfig.show_workbuddy);
+  const chkGemSync = document.getElementById("chkGeminiSync");
+  if (chkGemSync) chkGemSync.checked = Boolean(currentConfig.gemini_sync_enabled);
+  const btnGemSyncNow = document.getElementById("btnGemSyncNow");
+  if (btnGemSyncNow) btnGemSyncNow.disabled = !currentConfig.gemini_sync_enabled;
+  if (!currentConfig.gemini_sync_enabled) updateGeminiSyncUI(null);
   updateAcctHealth();
   const normRefresh = normalizeRefreshSecOption(currentConfig.refresh_seconds ?? -1);
   document.getElementById("selRefreshSec").value = String(normRefresh);
@@ -2514,6 +2532,55 @@ document.getElementById("swAgCg").addEventListener("change", (e) => persistConfi
 document.getElementById("swStudio").addEventListener("change", (e) => persistConfigPatch({ show_studio: e.target.checked }));
 document.getElementById("swWorkbuddy").addEventListener("change", (e) => {
   persistConfigPatch({ show_workbuddy: e.target.checked });
+});
+let lastGemSyncInfo = null;
+let gemSyncToggleTimer = 0;
+
+function updateGeminiSyncUI(syncInfo) {
+  if (syncInfo && typeof syncInfo === "object") lastGemSyncInfo = syncInfo;
+  const info = syncInfo || lastGemSyncInfo;
+  const statusEl = document.getElementById("gemSyncStatus");
+  const btnEl = document.getElementById("btnGemSyncNow");
+  const enabled = Boolean(currentConfig.gemini_sync_enabled);
+  if (btnEl) btnEl.disabled = !enabled || Boolean(info?.syncing);
+  if (!statusEl) return;
+  if (!enabled) {
+    statusEl.textContent = "未开启";
+    return;
+  }
+  const nowSec = Date.now() / 1000;
+  if (info?.syncing) {
+    statusEl.textContent = "同步中...";
+  } else if (Number(info?.backoff_until_ts || 0) > nowSec) {
+    statusEl.textContent = "风控退避中";
+  } else if (info) {
+    statusEl.textContent = `近 30 天 · 已同步 ${Number(info.synced_conversations || 0)} 个会话 · ${Number(info.total_turns || 0)} 轮`;
+  } else {
+    statusEl.textContent = "等待同步";
+  }
+}
+
+document.getElementById("chkGeminiSync")?.addEventListener("change", (e) => {
+  const next = Boolean(e.target.checked);
+  currentConfig.gemini_sync_enabled = next;
+  updateGeminiSyncUI(lastGemSyncInfo);
+  clearTimeout(gemSyncToggleTimer);
+  gemSyncToggleTimer = setTimeout(() => {
+    persistConfigPatch({ gemini_sync_enabled: next });
+  }, 300);
+});
+document.getElementById("btnGemSyncNow")?.addEventListener("click", async (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  const statusEl = document.getElementById("gemSyncStatus");
+  if (statusEl) statusEl.textContent = "同步中...";
+  try {
+    const ok = await invoke("trigger_gemini_sync_now");
+    if (!ok) updateGeminiSyncUI(lastGemSyncInfo);
+  } catch (err) {
+    updateGeminiSyncUI(lastGemSyncInfo);
+    setStatusMsg(typeof err === "string" ? err : (err?.message || "触发同步失败"), "err");
+  }
 });
 document.getElementById("btnAcctToggle").addEventListener("click", () => {
   applyAcctExpanded(!acctExpanded, true);
@@ -2822,6 +2889,10 @@ if (window.__TAURI__) {
     wbLoginState = "";
     renderWbBilling();
   });
+  listen("gemini-sync-updated", (e) => {
+    if (e.payload) updateGeminiSyncUI(e.payload);
+  });
+  invoke("get_gemini_sync_summary").then((s) => updateGeminiSyncUI(s)).catch(() => {});
   listen("wb-login-status", (e) => {
     const st = String(e.payload || "");
     if (st === "opening" || st === "waiting" || st === "navigating" || st === "capturing" || st === "calibrating" || st === "verifying") {

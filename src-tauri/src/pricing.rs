@@ -5,11 +5,14 @@ use crate::providers::google_web::now_unix_secs;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+pub const GOOGLE_AI_STUDIO_PRICING_MD_URL: &str =
+    "https://aistudio.google.com/docs/pricing.md.txt";
+pub const GOOGLE_AI_STUDIO_PRICING_URL: &str = "https://aistudio.google.com/docs/pricing";
 pub const LITELLM_PRICING_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 pub const OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
@@ -68,12 +71,25 @@ pub struct ModelPriceEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
+pub struct OfficialPricingSourceStatus {
+    pub provider: String,
+    pub name: String,
+    pub url: String,
+    pub ok: bool,
+    pub models_count: usize,
+    pub fallback_note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PricingCache {
     pub source: String,
     pub source_url: String,
     pub updated_at: f64,
     pub is_fallback: bool,
     pub prices: Vec<ModelPriceEntry>,
+    #[serde(default)]
+    pub official_sources: Vec<OfficialPricingSourceStatus>,
     #[serde(default = "default_fx_rates")]
     pub fx_rates: HashMap<String, f64>,
     #[serde(default)]
@@ -169,6 +185,15 @@ pub fn classify_model_pool(model: &str) -> &'static str {
 
 pub fn infer_context_limit(model_id: &str, pricing: &PricingCache) -> u64 {
     let lower = model_id.to_ascii_lowercase();
+    // Antigravity 客户端内部系列模型的实际可用窗口固定为 512K，
+    // 避免被云端定价缓存中的模型理论上限（如 1,048,576）覆盖导致占比减半。
+    if lower.contains("neon")
+        || lower.contains("hydrogen")
+        || lower.contains("helium")
+        || lower.contains("carbon")
+    {
+        return 512_000;
+    }
     for p in &pricing.prices {
         if let Some(lim) = p.max_input_tokens {
             if lim > 0 && lower.contains(&p.model_key.to_ascii_lowercase()) {
@@ -188,7 +213,11 @@ pub fn infer_context_limit(model_id: &str, pricing: &PricingCache) -> u64 {
         || lower.contains("o4")
     {
         128_000
-    } else if lower.contains("flash") || lower.contains("hydrogen") {
+    } else if lower.contains("flash")
+        || lower.contains("gemini-2.5")
+        || lower.contains("gemini-2.0")
+        || lower.contains("gemini-1.5")
+    {
         1_000_000
     } else {
         512_000
@@ -205,6 +234,14 @@ pub fn builtin_fallback_pricing() -> PricingCache {
         fx_updated_at: 0.0,
         fx_source: "内置参考汇率".to_string(),
         credit_packs: default_credit_packs(),
+        official_sources: vec![OfficialPricingSourceStatus {
+            provider: "google".to_string(),
+            name: "Google AI Studio 官方定价".to_string(),
+            url: GOOGLE_AI_STUDIO_PRICING_URL.to_string(),
+            ok: false,
+            models_count: 0,
+            fallback_note: "尚未同步 Google AI Studio 官方定价，当前使用内置参考价".to_string(),
+        }],
         prices: vec![
             ModelPriceEntry {
                 model_key: "gemini-4-neon".to_string(),
@@ -228,37 +265,37 @@ pub fn builtin_fallback_pricing() -> PricingCache {
                 model_key: "gemini-4-carbon".to_string(),
                 display_name: "Gemini 4 Carbon".to_string(),
                 pool: "ag_gem".to_string(),
-                input_per_m: 3.00,
-                cache_read_per_m: 0.30,
-                output_per_m: 15.0,
+                input_per_m: 4.00,
+                cache_read_per_m: 0.20,
+                output_per_m: 20.0,
                 max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
                 model_key: "gemini-carbon".to_string(),
                 display_name: "Gemini Carbon".to_string(),
                 pool: "ag_gem".to_string(),
-                input_per_m: 3.00,
-                cache_read_per_m: 0.30,
-                output_per_m: 15.0,
+                input_per_m: 4.00,
+                cache_read_per_m: 0.20,
+                output_per_m: 20.0,
                 max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
                 model_key: "gemini-4-helium".to_string(),
                 display_name: "Gemini 4 Helium".to_string(),
                 pool: "ag_gem".to_string(),
-                input_per_m: 0.30,
-                cache_read_per_m: 0.03,
-                output_per_m: 1.20,
-                max_input_tokens: Some(1_000_000),
+                input_per_m: 1.50,
+                cache_read_per_m: 0.075,
+                output_per_m: 7.50,
+                max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
                 model_key: "gemini-helium".to_string(),
                 display_name: "Gemini Helium".to_string(),
                 pool: "ag_gem".to_string(),
-                input_per_m: 0.30,
-                cache_read_per_m: 0.03,
-                output_per_m: 1.20,
-                max_input_tokens: Some(1_000_000),
+                input_per_m: 1.50,
+                cache_read_per_m: 0.075,
+                output_per_m: 7.50,
+                max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
                 model_key: "gemini-4-hydrogen".to_string(),
@@ -267,7 +304,7 @@ pub fn builtin_fallback_pricing() -> PricingCache {
                 input_per_m: 1.50,
                 cache_read_per_m: 0.15,
                 output_per_m: 6.00,
-                max_input_tokens: Some(1_000_000),
+                max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
                 model_key: "gemini-hydrogen".to_string(),
@@ -276,7 +313,7 @@ pub fn builtin_fallback_pricing() -> PricingCache {
                 input_per_m: 1.50,
                 cache_read_per_m: 0.15,
                 output_per_m: 6.00,
-                max_input_tokens: Some(1_000_000),
+                max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
                 model_key: "gemini-3-pro".to_string(),
@@ -652,6 +689,15 @@ pub fn load_pricing(data_dir: &Path) -> PricingCache {
     if parsed.is_fallback || parsed.prices.is_empty() {
         builtin_fallback_pricing()
     } else {
+        // 自动升级旧缓存里过低的 helium 估算价（0.30 -> 1.50 / 0.075 / 7.50）
+        for p in &mut parsed.prices {
+            let kl = p.model_key.to_ascii_lowercase();
+            if (kl == "gemini-helium" || kl == "gemini-4-helium") && p.input_per_m < 0.5 {
+                p.input_per_m = 1.50;
+                p.cache_read_per_m = 0.075;
+                p.output_per_m = 7.50;
+            }
+        }
         parsed.ensure_fx_and_packs();
         parsed
     }
@@ -912,17 +958,43 @@ pub async fn sync_pricing_with_prev(
         return Err("LiteLLM 费率格式异常".to_string());
     };
 
+    let google_models = fetch_google_ai_studio_pricing(client).await;
+    let google_count = google_models.len();
+    let google_added = google_count > 0;
+    let official_sources = vec![OfficialPricingSourceStatus {
+        provider: "google".to_string(),
+        name: "Google AI Studio 官方定价".to_string(),
+        url: GOOGLE_AI_STUDIO_PRICING_URL.to_string(),
+        ok: google_added,
+        models_count: google_count,
+        fallback_note: if google_added {
+            String::new()
+        } else {
+            "Google AI Studio 官方定价获取失败，当前使用后续聚合/内置参考价".to_string()
+        },
+    }];
+    let mut google_keys: HashSet<String> = HashSet::new();
     let mut by_key = parse_litellm_pricing_map(obj);
+    for entry in google_models {
+        let kl = entry.model_key.to_ascii_lowercase();
+        google_keys.insert(kl.clone());
+        by_key.insert(kl, (255, entry));
+    }
+
     let or_models = fetch_openrouter_models(client).await;
     let or_added = !or_models.is_empty();
     for entry in or_models {
         let kl = entry.model_key.to_ascii_lowercase();
-        by_key.entry(kl).or_insert((0, entry));
+        if !google_keys.contains(&kl) {
+            by_key.entry(kl).or_insert((0, entry));
+        }
     }
 
     for fallback in builtin_fallback_pricing().prices {
         let fl = fallback.model_key.to_ascii_lowercase();
-        by_key.entry(fl).or_insert((0, fallback));
+        if !google_keys.contains(&fl) {
+            by_key.entry(fl).or_insert((0, fallback));
+        }
     }
 
     let mut prices: Vec<ModelPriceEntry> = by_key.into_values().map(|(_, e)| e).collect();
@@ -943,21 +1015,275 @@ pub async fn sync_pricing_with_prev(
         }
     };
 
+    let mut src_parts: Vec<&str> = Vec::new();
+    if google_added {
+        src_parts.push("Google AI Studio 官方");
+    }
+    src_parts.push("LiteLLM");
+    if or_added {
+        src_parts.push("OpenRouter");
+    }
+    let source = if google_added {
+        src_parts.join(" + ")
+    } else {
+        format!("{} 公开单价库", src_parts.join(" + "))
+    };
+    let source_url = if google_added {
+        GOOGLE_AI_STUDIO_PRICING_URL.to_string()
+    } else {
+        LITELLM_PRICING_URL.to_string()
+    };
+
     Ok(PricingCache {
-        source: if or_added {
-            "LiteLLM + OpenRouter 公开单价库".to_string()
-        } else {
-            "LiteLLM 公开单价库".to_string()
-        },
-        source_url: LITELLM_PRICING_URL.to_string(),
+        source,
+        source_url,
         updated_at: now_unix_secs(),
         is_fallback: false,
         prices,
+        official_sources,
         fx_rates,
         fx_updated_at,
         fx_source,
         credit_packs: default_credit_packs(),
     })
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        if ch == '<' {
+            in_tag = true;
+            out.push(' ');
+        } else if ch == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn parse_first_usd_price(text: &str) -> Option<f64> {
+    let idx = text.find('$')?;
+    let rest = &text[idx + 1..];
+    let num_str: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let v = num_str.parse::<f64>().ok()?;
+    (v.is_finite() && v >= 0.0).then_some(v)
+}
+
+fn extract_html_blocks(haystack: &str, open_tag: &str, close_tag: &str) -> Vec<String> {
+    let low = haystack.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel_start) = low[pos..].find(open_tag) {
+        let start = pos + rel_start;
+        let Some(open_end_rel) = low[start..].find('>') else {
+            break;
+        };
+        let body_start = start + open_end_rel + 1;
+        let Some(end_rel) = low[body_start..].find(close_tag) else {
+            break;
+        };
+        let body_end = body_start + end_rel;
+        out.push(haystack[body_start..body_end].to_string());
+        pos = body_end + close_tag.len();
+    }
+    out
+}
+
+fn extract_table_cells(tr_html: &str) -> Vec<String> {
+    let low = tr_html.to_ascii_lowercase();
+    let mut cells = Vec::new();
+    let mut pos = 0usize;
+    while pos < low.len() {
+        let td_pos = low[pos..].find("<td");
+        let th_pos = low[pos..].find("<th");
+        let next = match (td_pos, th_pos) {
+            (Some(a), Some(b)) => Some((a.min(b), a <= b)),
+            (Some(a), None) => Some((a, true)),
+            (None, Some(b)) => Some((b, false)),
+            (None, None) => None,
+        };
+        let Some((rel, is_td)) = next else {
+            break;
+        };
+        let start = pos + rel;
+        let Some(open_end_rel) = low[start..].find('>') else {
+            break;
+        };
+        let inner_start = start + open_end_rel + 1;
+        let close = if is_td { "</td>" } else { "</th>" };
+        let Some(end_rel) = low[inner_start..].find(close) else {
+            break;
+        };
+        cells.push(strip_html_tags(&tr_html[inner_start..inner_start + end_rel]));
+        pos = inner_start + end_rel + close.len();
+    }
+    cells
+}
+
+fn extract_google_model_key(section: &str) -> Option<String> {
+    let marker = "](/docs/models/";
+    let pos = section.find(marker)?;
+    let before = &section[..pos];
+    let back_end = before.rfind('`')?;
+    let back_start = before[..back_end].rfind('`')?;
+    let id = before[back_start + 1..back_end].trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_ascii_lowercase())
+    }
+}
+
+/// 解析 Google AI Studio 官方 `pricing.md.txt`，仅提取每个模型章节下 `Standard` 表的 Paid Tier 单价。
+pub fn parse_google_ai_studio_pricing_md(md: &str) -> Vec<ModelPriceEntry> {
+    let mut entries: HashMap<String, ModelPriceEntry> = HashMap::new();
+    for (idx, chunk) in md.split("\n## ").enumerate() {
+        let section = if idx == 0 {
+            match chunk.strip_prefix("## ") {
+                Some(s) => s,
+                None => continue,
+            }
+        } else {
+            chunk
+        };
+        let first_line = section.lines().next().unwrap_or("").trim();
+        let display_name = first_line
+            .split("{#")
+            .next()
+            .unwrap_or(first_line)
+            .trim()
+            .to_string();
+        let Some(model_key) = extract_google_model_key(section) else {
+            continue;
+        };
+        let Some(std_pos) = section.find("Standard") else {
+            continue;
+        };
+        let after_std = &section[std_pos + "Standard".len()..];
+        let low_after = after_std.to_ascii_lowercase();
+        let Some(tbl_rel) = low_after.find("<table") else {
+            continue;
+        };
+        let before_tbl = &low_after[..tbl_rel];
+        if before_tbl.contains("batch")
+            || before_tbl.contains("flex")
+            || before_tbl.contains("priority")
+            || before_tbl.contains("contributor")
+        {
+            continue;
+        }
+        let tbl_slice = &after_std[tbl_rel..];
+        let tbl_low = tbl_slice.to_ascii_lowercase();
+        let Some(tbl_end_rel) = tbl_low.find("</table>") else {
+            continue;
+        };
+        let table_html = &tbl_slice[..tbl_end_rel + "</table>".len()];
+        let tbody_html = extract_html_blocks(table_html, "<tbody", "</tbody>")
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| table_html.to_string());
+
+        let mut input_per_m: Option<f64> = None;
+        let mut output_per_m: Option<f64> = None;
+        let mut cache_per_m: Option<f64> = None;
+
+        for tr in extract_html_blocks(&tbody_html, "<tr", "</tr>") {
+            let cells = extract_table_cells(&tr);
+            if cells.len() < 2 {
+                continue;
+            }
+            let label = cells[0].to_ascii_lowercase();
+            let paid_col = cells.last().map(|s| s.as_str()).unwrap_or("");
+            if label.contains("input price") && input_per_m.is_none() {
+                input_per_m = parse_first_usd_price(paid_col);
+            } else if label.contains("output price") && output_per_m.is_none() {
+                output_per_m = parse_first_usd_price(paid_col);
+            } else if label.contains("context caching price") && cache_per_m.is_none() {
+                cache_per_m = parse_first_usd_price(paid_col);
+            }
+        }
+
+        let (Some(in_p), Some(out_p)) = (input_per_m, output_per_m) else {
+            continue;
+        };
+        if !(in_p > 0.0 && out_p >= in_p) {
+            continue;
+        }
+        let cr_p = cache_per_m.unwrap_or(in_p * 0.05);
+        let max_input_tokens = Some(
+            if model_key.contains("neon")
+                || model_key.contains("hydrogen")
+                || model_key.contains("helium")
+                || model_key.contains("carbon")
+            {
+                512_000
+            } else {
+                1_000_000
+            },
+        );
+        let base_entry = ModelPriceEntry {
+            model_key: model_key.clone(),
+            display_name: if display_name.is_empty() {
+                model_key.clone()
+            } else {
+                display_name
+            },
+            pool: classify_model_pool(&model_key).to_string(),
+            input_per_m: in_p,
+            cache_read_per_m: cr_p,
+            output_per_m: out_p,
+            max_input_tokens,
+        };
+        entries.insert(model_key.clone(), base_entry.clone());
+
+        let alias = match model_key.as_str() {
+            "gemini-helium" => Some("gemini-4-helium"),
+            "gemini-4-helium" => Some("gemini-helium"),
+            "gemini-neon" => Some("gemini-4-neon"),
+            "gemini-4-neon" => Some("gemini-neon"),
+            "gemini-hydrogen" => Some("gemini-4-hydrogen"),
+            "gemini-4-hydrogen" => Some("gemini-hydrogen"),
+            "gemini-carbon" => Some("gemini-4-carbon"),
+            "gemini-4-carbon" => Some("gemini-carbon"),
+            _ => None,
+        };
+        if let Some(ak) = alias {
+            entries.entry(ak.to_string()).or_insert_with(|| ModelPriceEntry {
+                model_key: ak.to_string(),
+                ..base_entry
+            });
+        }
+    }
+    let mut out: Vec<ModelPriceEntry> = entries.into_values().collect();
+    out.sort_by(|a, b| a.model_key.cmp(&b.model_key));
+    out
+}
+
+async fn fetch_google_ai_studio_pricing(client: &Client) -> Vec<ModelPriceEntry> {
+    let Ok(resp) = client
+        .get(GOOGLE_AI_STUDIO_PRICING_MD_URL)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(md) = resp.text().await else {
+        return Vec::new();
+    };
+    parse_google_ai_studio_pricing_md(&md)
 }
 
 pub async fn fetch_fx_rates(client: &Client) -> Option<(HashMap<String, f64>, f64, String)> {
@@ -1008,7 +1334,11 @@ mod tests {
             lookup_model_rates(&fallback, "claude-sonnet-4-6"),
             Some((3.00, 0.30, 15.0))
         );
-        assert_eq!(infer_context_limit("gemini-4-hydrogen", &fallback), 1_000_000);
+        assert_eq!(infer_context_limit("gemini-4-neon", &fallback), 512_000);
+        assert_eq!(infer_context_limit("gemini-4-hydrogen", &fallback), 512_000);
+        assert_eq!(infer_context_limit("gemini-4-helium", &fallback), 512_000);
+        assert_eq!(infer_context_limit("gemini-4-carbon", &fallback), 512_000);
+        assert_eq!(infer_context_limit("gemini-2.5-flash", &fallback), 1_000_000);
         let usd = estimate_event_usd_with_pricing(&fallback, "claude-sonnet-4", 1_000_000, 0, 0);
         assert!((usd - 3.0).abs() < 1e-9);
 
@@ -1101,5 +1431,47 @@ mod tests {
         assert!(merged.prices.iter().any(|p| p.model_key == "minimax-m3"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_parse_google_ai_studio_pricing_md_standard_only() {
+        let md = r#"
+## Gemini Helium {#gemini-helium}
+
+*[`gemini-helium`](/docs/models/gemini-helium)*
+
+### Standard
+<table>
+  <tbody>
+    <tr><td>Input price</td><td>Free</td><td>$1.50 per 1M tokens</td></tr>
+    <tr><td>Output price</td><td>Free</td><td>$7.50 per 1M tokens</td></tr>
+    <tr><td>Context caching price</td><td>Not available</td><td>$0.075 per 1M tokens</td></tr>
+  </tbody>
+</table>
+
+### Batch
+<table>
+  <tbody>
+    <tr><td>Input price</td><td>Not available</td><td>$0.75 per 1M tokens</td></tr>
+    <tr><td>Output price</td><td>Not available</td><td>$3.75 per 1M tokens</td></tr>
+    <tr><td>Context caching price</td><td>Not available</td><td>$0.0375 per 1M tokens</td></tr>
+  </tbody>
+</table>
+"#;
+        let parsed = parse_google_ai_studio_pricing_md(md);
+        let h = parsed
+            .iter()
+            .find(|e| e.model_key == "gemini-helium")
+            .expect("gemini-helium parsed");
+        assert!((h.input_per_m - 1.50).abs() < 1e-6);
+        assert!((h.output_per_m - 7.50).abs() < 1e-6);
+        assert!((h.cache_read_per_m - 0.075).abs() < 1e-6);
+        assert_eq!(h.max_input_tokens, Some(512_000));
+
+        let h4 = parsed
+            .iter()
+            .find(|e| e.model_key == "gemini-4-helium")
+            .expect("gemini-4-helium alias synced");
+        assert!((h4.input_per_m - 1.50).abs() < 1e-6);
     }
 }

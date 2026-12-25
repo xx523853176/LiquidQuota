@@ -261,7 +261,7 @@
   }
 
   .kpi-qty {
-    font-family: "Cascadia Mono", Consolas, monospace;
+    font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI", "PingFang SC", sans-serif;
     font-size: 10.2px;
     font-weight: 500;
     color: var(--text-1);
@@ -328,14 +328,14 @@
   }
 
   .usage-pct {
-    font-family: "Cascadia Mono", Consolas, monospace;
+    font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI", "PingFang SC", sans-serif;
     font-size: 11px;
     font-weight: 600;
     flex-shrink: 0;
   }
 
   .usage-detail {
-    font-family: "Cascadia Mono", Consolas, monospace;
+    font-family: "Cascadia Mono", Consolas, "Microsoft YaHei UI", "PingFang SC", sans-serif;
     font-size: 10px;
     color: var(--text-3);
     white-space: nowrap;
@@ -424,6 +424,33 @@
   .model-pill.locked .pill-depth {
     color: var(--text-muted);
   }
+
+  .gem-desktop-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--card-bg);
+    border: 1px solid var(--card-bd);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 10.5px;
+    color: var(--text-2, var(--text-1));
+  }
+  .gem-desktop-status.is-running {
+    border-color: rgba(52, 199, 138, 0.42);
+    color: var(--text-1);
+  }
+  .gem-desktop-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--text-3);
+  }
+  .gem-desktop-status.is-running .gem-desktop-dot {
+    background: var(--c-ok-green);
+    box-shadow: 0 0 6px var(--c-ok-green);
+  }
 </style>
 </head>
 <body>
@@ -440,6 +467,8 @@
         <button type="button" class="close-btn" id="btnClose"><svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
       </div>
     </header>
+
+    <div id="gemDesktopStatus" class="gem-desktop-status" style="display:none;"></div>
 
     <section class="cards" id="cardsGrid"></section>
 
@@ -484,6 +513,27 @@ let revealed = false;
 let reopenSeq = 0;
 let screenshotHotkey = "Ctrl+Shift+S";
 let currentMaterial = "liquid_glass";
+let currentDetailSourceId = "";
+let latestWorkSummary = null;
+
+function renderGemDesktopStatus() {
+  const el = document.getElementById("gemDesktopStatus");
+  if (!el) return;
+  const gemLive = currentDetailSourceId === "gem" ? latestWorkSummary?.by_source?.gem : null;
+  if (!gemLive) {
+    el.style.display = "none";
+    el.className = "gem-desktop-status";
+    el.innerHTML = "";
+    return;
+  }
+  const isRun = gemLive.top_state === "running";
+  const label = isRun
+    ? "Gemini 桌面端：活跃"
+    : "Gemini 桌面端：在线";
+  el.className = isRun ? "gem-desktop-status is-running" : "gem-desktop-status";
+  el.innerHTML = `<span class="gem-desktop-dot"></span><span>${label}</span>`;
+  el.style.display = "flex";
+}
 
 function applyWindowMaterial(mat) {
   currentMaterial = mat || "liquid_glass";
@@ -503,6 +553,8 @@ function resolveDetailColor(hex) {
 
 function renderDetail(d) {
   if (!d) return;
+  currentDetailSourceId = String(d.source_id || "");
+  renderGemDesktopStatus();
   const dotEl = document.getElementById("srcDot");
   dotEl.style.background = d.dot_color || "#5B9BFF";
   dotEl.style.boxShadow = `0 0 8px ${d.dot_color || "#5B9BFF"}88`;
@@ -714,11 +766,20 @@ if (window.__TAURI__) {
     }
   });
 
+  listen("work-status-updated", (e) => {
+    latestWorkSummary = e.payload || null;
+    renderGemDesktopStatus();
+  });
+
   (async () => {
-    const [cfgRes, detRes] = await Promise.allSettled([
+    const [cfgRes, detRes, workRes] = await Promise.allSettled([
       invoke("get_config"),
       invoke("get_source_detail"),
+      invoke("get_live_work_summary"),
     ]);
+    if (workRes.status === "fulfilled" && workRes.value) {
+      latestWorkSummary = workRes.value;
+    }
     if (cfgRes.status === "fulfilled" && cfgRes.value) {
       if (cfgRes.value.screenshot_hotkey?.trim()) {
         screenshotHotkey = cfgRes.value.screenshot_hotkey.trim();

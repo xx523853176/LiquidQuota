@@ -6,10 +6,10 @@ use crate::dxgi_capture;
 use crate::window_ops;
 use crate::{
     api_client, cdp, collect_enabled_reset_ts, enabled_refresh_mask, enqueue_toast, foreground,
-    get_user_idle_secs, run_agy_targeted_refresh, run_refresh_inner, try_sync_pricing,
-    workbuddy_billing, workbuddy_telemetry, AppState,
+    get_user_idle_secs, merge_gemini_desktop_live, providers, run_agy_targeted_refresh,
+    run_refresh_inner, try_sync_pricing, workbuddy_billing, workbuddy_telemetry, AppState,
 };
-use crate::scheduler::compute_due_mask;
+use crate::scheduler::{compute_due_mask, TARGET_GEM};
 #[cfg(target_os = "windows")]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -140,7 +140,8 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                 let summary = tel.live_work_summary();
                 (delta, badges, summary)
             });
-            if let Some((delta, badges_opt, summary)) = scan_res {
+            if let Some((delta, badges_opt, mut summary)) = scan_res {
+                merge_gemini_desktop_live(&state_tel, &mut summary);
                 if delta.new_turns > 0 {
                     if let Some(badges) = badges_opt {
                         let _ = app_tel.emit("telemetry-updated", &badges);
@@ -586,4 +587,126 @@ pub(crate) fn spawn_windows_watchers(
             }
         });
     }
+
+    // 3c. Gemini 桌面端（Gemini.exe / GeminiConnector.exe）实时活动灯与用量唤醒
+    let app_gem = app.clone();
+    let state_gem = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        let mut next_poll_secs: u64 = 6;
+        loop {
+            tokio::time::sleep(Duration::from_secs(next_poll_secs)).await;
+            let sample = tauri::async_runtime::spawn_blocking(providers::gemini::sample_os_process)
+                .await
+                .unwrap_or_default();
+            let now = api_client::now_unix_secs();
+            let transition = match state_gem.gemini_desktop.lock() {
+                Ok(mut mon) => mon.step_with_sample(
+                    sample.process_count,
+                    sample.net_svc_bytes,
+                    now,
+                ),
+                Err(_) => continue,
+            };
+            next_poll_secs = if transition.status.online { 1 } else { 6 };
+
+            if transition.changed {
+                let has_work_override = state_gem
+                    .debug_work_override
+                    .lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
+                if !has_work_override {
+                    let mut summary = state_gem
+                        .telemetry
+                        .lock()
+                        .map(|tel| tel.live_work_summary())
+                        .unwrap_or_default();
+                    merge_gemini_desktop_live(&state_gem, &mut summary);
+                    let _ = app_gem.emit("work-status-updated", &summary);
+                }
+            }
+
+            if transition.should_wake_usage {
+                state_gem.gemini_sync_notify.notify_one();
+                if state_gem.debug_mock_active.load(Ordering::SeqCst)
+                    || state_gem.login_watching.load(Ordering::SeqCst)
+                    || state_gem.refreshing.load(Ordering::SeqCst)
+                {
+                    continue;
+                }
+                let (want_gem, is_manual_only) = state_gem
+                    .config
+                    .lock()
+                    .map(|c| (c.show_gemini, c.refresh_seconds == 0))
+                    .unwrap_or((false, false));
+                if !want_gem || is_manual_only {
+                    continue;
+                }
+                let (backoff_until, gem_last_ts) = state_gem
+                    .refresh_sched
+                    .lock()
+                    .map(|s| (s.backoff_until_ts, s.gem.last_refresh_ts))
+                    .unwrap_or((0.0, 0.0));
+                if now < backoff_until {
+                    continue;
+                }
+                if gem_last_ts > 0.0 && (now - gem_last_ts) < 10.0 {
+                    continue;
+                }
+                let _ = run_refresh_inner(&app_gem, &state_gem, TARGET_GEM, false).await;
+            }
+        }
+    });
+
+    // 3d. Gemini 30 天云端会话增量同步（仅在用户开启 `gemini_sync_enabled` 时运行）
+    let app_gsync = app.clone();
+    let state_gsync = Arc::clone(state);
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        loop {
+            let enabled = state_gsync
+                .config
+                .lock()
+                .map(|c| c.gemini_sync_enabled)
+                .unwrap_or(false);
+            if enabled && !state_gsync.debug_mock_active.load(Ordering::SeqCst) {
+                let my_epoch = state_gsync.gemini_sync_epoch.load(Ordering::SeqCst);
+                let app_progress = app_gsync.clone();
+                let emit_cb = move |summary: &providers::gemini::GeminiSyncSummary| {
+                    let _ = app_progress.emit("gemini-sync-updated", summary);
+                };
+                let cancel_ctx = providers::gemini::sync::GeminiSyncCancelCtx {
+                    epoch: my_epoch,
+                    epoch_ref: &state_gsync.gemini_sync_epoch,
+                    cancel: &state_gsync.gemini_sync_cancel,
+                };
+                let res = providers::gemini::sync_once(
+                    &state_gsync.data_dir,
+                    &state_gsync.gemini_sync,
+                    Some(&emit_cb),
+                    Some(cancel_ctx),
+                )
+                .await;
+                if res.new_turns > 0 || res.aborted_by_circuit_breaker {
+                    let st = state_gsync
+                        .gemini_sync
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let summary = providers::gemini::build_sync_summary(
+                        &state_gsync.data_dir,
+                        true,
+                        &st,
+                    );
+                    let _ = app_gsync.emit("gemini-sync-updated", &summary);
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(120)) => {}
+                _ = state_gsync.gemini_sync_notify.notified() => {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            }
+        }
+    });
 }

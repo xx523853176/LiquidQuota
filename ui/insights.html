@@ -9,7 +9,7 @@
     color-scheme: dark;
     --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
     --disp-font: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-    --mono-font: "Cascadia Mono", Consolas, monospace;
+    --mono-font: "Cascadia Mono", Consolas, "Microsoft YaHei UI", "PingFang SC", sans-serif;
     --card-bg: rgba(255, 255, 255, 0.048);
     --card-hv: rgba(255, 255, 255, 0.082);
     --card-bd: rgba(255, 255, 255, 0.105);
@@ -29,6 +29,7 @@
     --c-cr: #34D399;
     --c-out: #A78BFA;
     --c-gem: #9D7BFF;
+    --c-gem-web: #4285F4;
     --c-cg: #F06A9E;
     --c-wb: #2ED1B2;
     --c-blue: #5B9BFF;
@@ -273,6 +274,8 @@
     display: inline-flex;
     align-items: center;
     gap: 1px;
+    height: 24px;
+    box-sizing: border-box;
     padding: 2px;
     border-radius: 999px;
     background: var(--pill-bg);
@@ -281,15 +284,18 @@
   .seg-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 4px;
+    height: 18px;
+    box-sizing: border-box;
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-3);
     font-family: inherit;
     font-size: 10.2px;
     font-weight: 600;
-    line-height: 15px;
-    padding: 1.5px 8px;
+    line-height: 16px;
+    padding: 0 8px;
     border-radius: 999px;
     cursor: pointer;
     white-space: nowrap;
@@ -493,9 +499,11 @@
   .tool-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 4px;
-    height: 21px;
-    padding: 0 8px;
+    height: 24px;
+    box-sizing: border-box;
+    padding: 0 9px;
     border-radius: 999px;
     background: var(--pill-bg);
     border: 1px solid var(--pill-bd);
@@ -517,8 +525,9 @@
     transform: scale(0.96);
   }
   .close-btn {
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
+    box-sizing: border-box;
     border-radius: 50%;
     border: 1px solid var(--pill-bd);
     background: var(--pill-bg);
@@ -592,6 +601,7 @@
     display: flex;
     flex-direction: column;
     gap: 1.5px;
+    min-width: 0;
   }
   .kpi-lbl { font-size: 10px; font-weight: 500; color: var(--text-3); }
   .kpi-val {
@@ -630,6 +640,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
+    flex-wrap: nowrap;
   }
   .ratio-track {
     flex: 1 1 auto;
@@ -1087,7 +1098,7 @@
     background: var(--pill-bg);
     color: var(--text-1);
   }
-  .tg-left { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+  .tg-left { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
   .tg-chevron {
     flex-shrink: 0;
     transition: transform 0.16s ease;
@@ -1215,8 +1226,35 @@
     flex-shrink: 0;
   }
   .tk-row2 { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 9.6px; color: var(--text-3); }
+  .tk-sid { font-family: var(--mono-font); font-size: 9px; color: var(--text-3); flex-shrink: 0; white-space: nowrap; }
+  .modal-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: rgba(0, 0, 0, 0.34);
+    backdrop-filter: blur(4px);
+    align-items: center;
+    justify-content: center;
+  }
+  .modal-overlay.open {
+    display: flex;
+  }
+  .modal-card {
+    background: rgba(24, 28, 38, 0.96);
+    border: 1px solid var(--card-bd);
+    border-radius: 12px;
+    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42);
+    color: var(--text-1);
+  }
+  body.native-backdrop.native-light .modal-card,
+  body:not(.native-backdrop).lg-light .modal-card {
+    background: rgba(255, 255, 255, 0.96);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
+  }
   .tk-model { font-family: var(--mono-font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tk-sub-pill {
+    white-space: nowrap;
     font-size: 9px;
     font-weight: 600;
     padding: 0 5px;
@@ -1368,7 +1406,21 @@
   .inst-title-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; }
   .inst-lbl { font-size: 10px; font-weight: 650; color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .inst-sid { font-family: var(--mono-font); font-size: 8.9px; color: var(--text-muted); flex-shrink: 0; }
-  .inst-sum { display: flex; justify-content: space-between; gap: 6px; font-family: var(--mono-font); font-size: 9.1px; color: var(--text-2); }
+  .inst-sum { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-family: var(--mono-font); font-size: 9.1px; color: var(--text-2); }
+  .inst-sum > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .inst-sum > span:last-child { white-space: nowrap; flex-shrink: 0; }
+  .gem-alias-edit-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
+    font-size: 10.5px;
+    padding: 0 3px;
+    opacity: 0.45;
+    transition: opacity 0.14s, color 0.14s;
+  }
+  tr:hover .gem-alias-edit-btn,
+  .gem-alias-edit-btn:hover { opacity: 1; color: var(--text-1); }
   .inst-last-hit.drop { color: var(--c-warn-txt, #FBBF24); }
   body.native-backdrop.native-light .inst-last-hit.drop,
   body:not(.native-backdrop).lg-light .inst-last-hit.drop { color: #D97706; }
@@ -1645,7 +1697,7 @@
   }
   .cap-slot-top { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; }
   .cap-slot-lbl { font-size: 9.4px; font-weight: 600; color: var(--text-3); white-space: nowrap; flex-shrink: 0; }
-  .cap-slot-val { font-family: var(--mono-font); font-size: 11.4px; font-weight: 700; color: var(--text-1); white-space: nowrap; display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .cap-slot-val { font-family: inherit; font-variant-numeric: tabular-nums; font-size: 11.4px; font-weight: 700; color: var(--text-1); white-space: nowrap; display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .cap-slot-usd { font-size: 9.8px; font-weight: 600; color: var(--c-ok-txt); opacity: 0.92; white-space: nowrap; }
   .cap-slot-sub { font-size: 8.8px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -1745,22 +1797,27 @@
   .h-badge.ok { background: rgba(52, 211, 153, 0.14); border: 1px solid rgba(52, 211, 153, 0.34); color: var(--c-ok-txt); }
   .h-badge.warn { background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.34); color: var(--c-warn-txt); }
 
-  /* Tab 3: 额度预估与拟合可信度 */
+  /* Tab 3: 额度预估与拟合可信度（三段式解耦：上固定、中滚动吸顶、下固定） */
   .est-wrap {
     flex: 1 1 auto;
+    height: 100%;
     min-width: 0;
     min-height: 0;
-    overflow-y: auto;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     gap: 8px;
     padding-right: 2px;
   }
+  .est-wrap > .cap-top-row {
+    flex-shrink: 0;
+  }
   .est-sec {
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 4px;
-    flex-shrink: 0;
   }
   .est-sec-hdr {
     display: flex;
@@ -1768,6 +1825,7 @@
     justify-content: space-between;
     gap: 8px;
     padding: 0 2px;
+    flex-shrink: 0;
   }
   .est-sec-title {
     display: inline-flex;
@@ -1783,8 +1841,10 @@
     font-family: var(--mono-font);
   }
   .est-wrap .table-box {
-    flex: 0 0 auto;
-    overflow: hidden;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: auto;
   }
   .cap-mini[data-est-pool] {
     cursor: pointer;
@@ -1822,6 +1882,8 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    max-height: 120px;
+    overflow-y: auto;
   }
   .wb-batch-drawer-row {
     display: flex;
@@ -2109,9 +2171,10 @@
         <span class="head-title">用量洞察</span>
         <div class="seg-group" id="poolTabs">
           <button type="button" class="seg-btn active" data-pool="all">全部</button>
-          <button type="button" class="seg-btn" data-pool="ag_gem"><span class="pool-dot" style="background:var(--c-gem)"></span>AGY·Gemini 池</button>
-          <button type="button" class="seg-btn" data-pool="ag_cg"><span class="pool-dot" style="background:var(--c-cg)"></span>AGY·C&G 池</button>
+          <button type="button" class="seg-btn" data-pool="ag_gem"><span class="pool-dot" style="background:var(--c-gem)"></span>AGY·Gemini</button>
+          <button type="button" class="seg-btn" data-pool="ag_cg"><span class="pool-dot" style="background:var(--c-cg)"></span>AGY·C&G</button>
           <button type="button" class="seg-btn" id="poolTabWb" data-pool="wb" style="display:none;"><span class="pool-dot" style="background:var(--c-wb)"></span>WorkBuddy</button>
+          <button type="button" class="seg-btn" id="poolBtnGem" data-pool="gem" style="display:none;"><span class="pool-dot" style="background:var(--c-gem-web)"></span>Gemini</button>
         </div>
       </div>
 
@@ -2198,16 +2261,16 @@
           </button>
         </div>
       </div>
-      <div class="modal-meta-row" style="gap:8px;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
-          <div class="seg-group" id="rateModalSubTabs">
+      <div class="modal-meta-row" style="gap:8px;flex-wrap:nowrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:nowrap;min-width:0;flex:1;">
+          <div class="seg-group" id="rateModalSubTabs" style="flex-shrink:0;">
             <button type="button" class="seg-btn active" data-ratesub="api">模型 API 费率</button>
             <button type="button" class="seg-btn" data-ratesub="packs">积分包参考价</button>
             <button type="button" class="seg-btn" data-ratesub="fx">汇率</button>
           </div>
-          <span id="rateMetaTxt">加载中...</span>
+          <span id="rateMetaTxt" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">加载中...</span>
         </div>
-        <button type="button" class="tool-btn" id="btnSyncPricing">同步最新费率</button>
+        <button type="button" class="tool-btn" id="btnSyncPricing" style="flex-shrink:0;white-space:nowrap;min-width:88px;">同步最新费率</button>
       </div>
       <div id="rateApiPane">
         <div class="rate-toolbar">
@@ -2293,6 +2356,7 @@
       </div>
       <div class="modal-foot">
         <div class="link-row" id="rateFootLinks">
+          <button type="button" class="tool-btn" data-ext-url="https://aistudio.google.com/docs/pricing">Google AI Studio 官方定价</button>
           <button type="button" class="tool-btn" data-ext-url="https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json">LiteLLM 费率库</button>
           <button type="button" class="tool-btn" data-ext-url="https://openrouter.ai/models">OpenRouter 模型定价</button>
         </div>
@@ -2392,8 +2456,8 @@ function saveMountedScrollPositions() {
   if (dcEl) tabScrollCache.flow_dc = dcEl.scrollTop || 0;
   const modBox = document.querySelector("#bottomBody .table-box.scroll-y");
   if (modBox) tabScrollCache.models = modBox.scrollTop || 0;
-  const estWrap = document.querySelector("#bottomBody .est-wrap.scroll-y");
-  if (estWrap) tabScrollCache.estimate = estWrap.scrollTop || 0;
+  const estTable = document.querySelector("#bottomBody .est-sec .table-box.scroll-y");
+  if (estTable) tabScrollCache.estimate = estTable.scrollTop || 0;
   const histBox = document.querySelector("#bottomBody .cap-wrap.scroll-y");
   if (histBox) tabScrollCache.history = histBox.scrollTop || 0;
 }
@@ -2408,8 +2472,8 @@ function restoreTabScroll(tabKey) {
     const modBox = document.querySelector("#bottomBody .table-box.scroll-y");
     if (modBox && tabScrollCache.models > 0) modBox.scrollTop = tabScrollCache.models;
   } else if (tabKey === "estimate") {
-    const estWrap = document.querySelector("#bottomBody .est-wrap.scroll-y");
-    if (estWrap && tabScrollCache.estimate > 0) estWrap.scrollTop = tabScrollCache.estimate;
+    const estTable = document.querySelector("#bottomBody .est-sec .table-box.scroll-y");
+    if (estTable && tabScrollCache.estimate > 0) estTable.scrollTop = tabScrollCache.estimate;
   } else if (tabKey === "history") {
     const histBox = document.querySelector("#bottomBody .cap-wrap.scroll-y");
     if (histBox && tabScrollCache.history > 0) histBox.scrollTop = tabScrollCache.history;
@@ -2479,6 +2543,7 @@ let latestSnap = null;
 let latestPricing = null;
 let latestWorkSummary = null;
 let latestWbSummary = null;
+let latestGemSync = null;
 let latestWbBilling = null;
 let wbTabEnabled = false;
 const expandedModels = new Set();
@@ -2655,23 +2720,40 @@ function getActiveModelCostStr(usd, digits = 3) {
 function renderKPIs(d) {
   const grid = document.getElementById("kpiGrid");
   const isWbOnly = activePool === "wb";
+  const isGemOnly = activePool === "gem" || Boolean(d?.is_estimated);
   const wbCredits = Number(d?.wb_credits || 0);
-  const taskUnit = isWbOnly ? "会话" : "任务";
-  const costSub = isWbOnly
-    ? (wbCredits > 0 ? `消耗 ${fmtWbCredits(wbCredits)} 积分 · 按公开单价折算` : "按公开单价折算 · 本机记录")
-    : (wbCredits > 0 ? `按公开单价折算 · 含 WB ${fmtWbCredits(wbCredits)} 积分` : "按公开单价折算");
+  const taskUnit = (isWbOnly || isGemOnly) ? "会话" : "任务";
+  const costSub = isGemOnly
+    ? "估算口径 · 按公开单价折算"
+    : (isWbOnly
+      ? (wbCredits > 0 ? `消耗 ${fmtWbCredits(wbCredits)} 积分 · 按公开单价折算` : "按公开单价折算 · 本机记录")
+      : (wbCredits > 0 ? `按公开单价折算 · 含 WB ${fmtWbCredits(wbCredits)} 积分` : "按公开单价折算"));
+  const gemEstTotal = (activePool === "all" && latestGemSync)
+    ? Math.max(0, Number(adaptGeminiSlice(latestGemSync, activeWin, activeGran)?.total_tokens || 0))
+    : 0;
+  const gemNote = gemEstTotal > 0 ? ` · 另含 Gemini 估算 ${fmtTok(gemEstTotal)}` : "";
+  const gemCardTip = gemEstTotal > 0
+    ? ` title="Gemini 等纯云端估算源无缓存命中数据，不计入总缓存命中率与费用计算"`
+    : "";
   const cards = [
     {
       lbl: "总 Token",
       val: fmtTok(d?.total_tokens || 0),
       cls: "",
-      sub: `未命中 ${fmtTok(d?.input_tokens || 0)} · 输出 ${fmtTok(d?.output_tokens || 0)}`,
+      tip: gemCardTip,
+      sub: isGemOnly
+        ? "估算口径 · 含可见思考"
+        : `未命中 ${fmtTok(d?.input_tokens || 0)} · 输出 ${fmtTok(d?.output_tokens || 0)}${gemNote}`,
     },
     {
       lbl: "缓存命中率",
-      val: `${Number(d?.cache_hit_pct || 0).toFixed(2)}%`,
-      cls: "ok",
-      sub: `节省 ${fmtTok(d?.cache_read_tokens || 0)} 重复输入`,
+      val: (isGemOnly || d?.cache_hit_pct === null || d?.cache_hit_pct === undefined)
+        ? "—"
+        : `${Number(d?.cache_hit_pct || 0).toFixed(2)}%`,
+      cls: (isGemOnly || d?.cache_hit_pct === null || d?.cache_hit_pct === undefined) ? "" : "ok",
+      sub: (isGemOnly || d?.cache_hit_pct === null || d?.cache_hit_pct === undefined)
+        ? "官方未上报缓存 · 估算口径"
+        : `节省 ${fmtTok(d?.cache_read_tokens || 0)} 重复输入`,
     },
     {
       lbl: "活跃投入",
@@ -2687,7 +2769,7 @@ function renderKPIs(d) {
     },
   ];
   grid.innerHTML = cards.map((c) => `
-    <div class="kpi-card">
+    <div class="kpi-card"${c.tip || ""}>
       <div class="kpi-lbl">${c.lbl}</div>
       <div class="kpi-val ${c.cls}">${c.val}</div>
       <div class="kpi-sub">${c.sub}</div>
@@ -3237,7 +3319,272 @@ function adaptWbSlice(summary, winKey, granKey) {
   };
 }
 
+function syncGemTabVisibility(enabled, totalTurns = 0, skipRefresh = false) {
+  const btn = document.getElementById("poolBtnGem");
+  const show = Boolean(enabled || Number(totalTurns || 0) > 0);
+  if (btn) btn.style.display = show ? "" : "none";
+  if (!show && activePool === "gem") {
+    activePool = "all";
+    document.querySelectorAll("#poolTabs .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.pool === "all");
+    });
+    if (!skipRefresh) refreshInsights();
+  }
+}
+
+function adaptGeminiSlice(gemSync, winKey, granKey) {
+  const srcTurns = Array.isArray(gemSync?.turns) ? gemSync.turns : [];
+  const gran = wbResolveGranularity(winKey, granKey);
+  const nowSec = Date.now() / 1000;
+  const nowDate = new Date();
+  let cutoff = 0;
+  if (winKey === "5h" || winKey === "cycle_5h") {
+    cutoff = nowSec - 5 * 3600;
+  } else if (winKey === "24h") {
+    cutoff = nowSec - 24 * 3600;
+  } else if (winKey === "today") {
+    cutoff = Math.floor(new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime() / 1000);
+  } else if (winKey === "7d" || winKey === "cycle_7d" || winKey === "week") {
+    cutoff = nowSec - 7 * 86400;
+  } else if (winKey === "month" || winKey === "30d") {
+    cutoff = nowSec - 30 * 86400;
+  } else if (winKey === "year") {
+    cutoff = Math.floor(new Date(nowDate.getFullYear(), 0, 1).getTime() / 1000);
+  } else {
+    cutoff = 0;
+  }
+  const filtered = srcTurns.filter((t) => Number(t?.ts || 0) >= cutoff);
+
+  let input = 0;
+  let output = 0;
+  let equivUsd = 0;
+  const bucketMap = new Map();
+  const sessMap = new Map();
+  const modelMap = new Map();
+  const turnDetails = [];
+
+  for (const t of filtered) {
+    const ts = Number(t.ts || 0);
+    const inTok = Math.max(0, Number(t.input_tokens || 0));
+    const outTok = Math.max(0, Number(t.output_tokens || 0));
+    const sid = String(t.session_id || "gem");
+    const shortId = sid.slice(0, 8);
+    const mid = String(t.model_id || "gemini-web");
+    const dname = String(t.display_name || mid);
+    const title = String(t.session_title || `会话 ${shortId}`);
+    const usd = Number(t.equiv_usd || 0);
+
+    input += inTok;
+    output += outTok;
+    equivUsd += usd;
+
+    const bInfo = wbBucketInfo(ts, gran, winKey);
+    const bKey = bInfo.keySec;
+    let b = bucketMap.get(bKey);
+    if (!b) {
+      b = { label: bInfo.label, full_label: bInfo.fullLabel, ts: bInfo.keySec, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0, total_tokens: 0, equiv_usd: 0, cache_hit_pct: 0 };
+      bucketMap.set(bKey, b);
+    }
+    b.input_tokens += inTok;
+    b.output_tokens += outTok;
+    b.total_tokens += inTok + outTok;
+    b.equiv_usd += usd;
+
+    let sa = sessMap.get(sid);
+    if (!sa) {
+      sa = {
+        session_id: `gem:${sid}`,
+        short_id: shortId,
+        title,
+        pool: "gem",
+        source: "gem",
+        workspace_name: "",
+        primary_model: mid,
+        primary_display: (typeof resolveGeminiModelDisplay === "function" ? resolveGeminiModelDisplay(mid, dname).primary : dname),
+        turns: 0,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        cache_hit_pct: 0,
+        equiv_usd: 0,
+        last_ts: ts,
+        modelMap: new Map(),
+        breakdown: [],
+        instances: [],
+      };
+      sessMap.set(sid, sa);
+    }
+    sa.turns += 1;
+    sa.input_tokens += inTok;
+    sa.output_tokens += outTok;
+    sa.total_tokens += inTok + outTok;
+    sa.equiv_usd += usd;
+    if (ts > sa.last_ts) sa.last_ts = ts;
+    let sb = sa.modelMap.get(mid);
+    if (!sb) {
+      sb = { model_id: mid, display_name: dname, turns: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0, total_tokens: 0, cache_hit_pct: 0 };
+      sa.modelMap.set(mid, sb);
+    }
+    sb.turns += 1;
+    sb.input_tokens += inTok;
+    sb.output_tokens += outTok;
+    sb.total_tokens += inTok + outTok;
+
+    let ma = modelMap.get(mid);
+    if (!ma) {
+      ma = {
+        model_id: mid,
+        display_name: dname,
+        pool: "gem",
+        source: "gem",
+        turns: 0,
+        input_tokens: 0,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        cache_hit_pct: 0,
+        equiv_usd: 0,
+        steps: 0,
+      };
+      modelMap.set(mid, ma);
+    }
+    ma.turns += 1;
+    ma.input_tokens += inTok;
+    ma.output_tokens += outTok;
+    ma.total_tokens += inTok + outTok;
+    ma.equiv_usd += usd;
+    ma.steps += Number(t.steps || 1);
+
+    turnDetails.push({
+      ts,
+      model_id: mid,
+      pool: "gem",
+      source: "gem",
+      session_id: `gem:${sid}`,
+      session_short: shortId,
+      input_tokens: inTok,
+      cache_read_tokens: 0,
+      output_tokens: outTok,
+      cache_hit_pct: 0,
+      equiv_usd: usd,
+      steps: Number(t.steps || 1),
+    });
+  }
+
+  turnDetails.sort((a, b) => b.ts - a.ts);
+  const series = [...bucketMap.values()].sort((a, b) => a.ts - b.ts);
+  const sessions = [...sessMap.values()].map((sa) => {
+    sa.breakdown = [...sa.modelMap.values()].sort((a, b) => b.total_tokens - a.total_tokens);
+    return sa;
+  }).sort((a, b) => b.last_ts - a.last_ts);
+  const models = [...modelMap.values()].sort((a, b) => b.total_tokens - a.total_tokens);
+
+  return {
+    pool: "gem",
+    window: winKey,
+    granularity: gran,
+    has_data: filtered.length > 0,
+    is_estimated: true,
+    sync_clean: Boolean(gemSync?.sync_clean),
+    input_tokens: input,
+    cache_read_tokens: 0,
+    output_tokens: output,
+    total_tokens: input + output,
+    cache_hit_pct: null,
+    active_secs: 0,
+    turns: filtered.length,
+    task_count: sessions.length,
+    equiv_usd: equivUsd,
+    wb_credits: 0,
+    pool_caps: {},
+    pool_caps_weekly: {},
+    pool_badges: {},
+    series,
+    sessions,
+    models,
+    turn_details: turnDetails,
+  };
+}
+
+function resolveGeminiModelDisplay(modelId, rawDisplayName) {
+  const raw = String(modelId || "").trim();
+  const hexMatch = raw.toLowerCase().match(/^(?:gemini-web-)?([0-9a-f]{16})$/);
+  const hex = hexMatch ? hexMatch[1] : "";
+  const alias = hex ? String(latestConfig?.gemini_model_aliases?.[hex] || "").trim() : "";
+  if (hex && alias) {
+    return { hex, alias, primary: alias, secondary: hex };
+  }
+  if (hex) {
+    return { hex, alias: "", primary: `Gemini (${hex})`, secondary: "" };
+  }
+  return { hex: "", alias: "", primary: String(rawDisplayName || raw || "Gemini Web"), secondary: "" };
+}
+
+function openGeminiAliasModal(modelId) {
+  const info = resolveGeminiModelDisplay(modelId, modelId);
+  if (!info.hex) return;
+  let overlay = document.getElementById("gemAliasModal");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "gemAliasModal";
+    overlay.className = "modal-overlay";
+    overlay.innerHTML = `
+      <div class="modal-card" style="width:340px;max-width:92vw;padding:14px 16px;">
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px;">设置 Gemini 模型别名</div>
+        <div id="gemAliasHex" style="font-family:var(--mono-font);font-size:10.5px;color:var(--text-3);margin-bottom:8px;"></div>
+        <input type="text" id="gemAliasInput" class="search-input" style="width:100%;margin-bottom:8px;" placeholder="留空保存可恢复默认 ID" />
+        <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px;">
+          ${["Helium", "Neon", "Pro", "Flash"].map((lbl) => `<button type="button" class="tool-btn" data-gem-chip="${lbl}">${lbl}</button>`).join("")}
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="tool-btn" id="gemAliasCancel">取消</button>
+          <button type="button" class="tool-btn" id="gemAliasSave" style="background:var(--pill-act-bg);border-color:var(--pill-act-bd);color:var(--text-1);">保存</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) overlay.classList.remove("open");
+    });
+    overlay.querySelector("#gemAliasCancel")?.addEventListener("click", () => overlay.classList.remove("open"));
+    overlay.querySelectorAll("[data-gem-chip]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const inp = overlay.querySelector("#gemAliasInput");
+        if (inp) { inp.value = chip.dataset.gemChip; inp.focus(); }
+      });
+    });
+  }
+  const hexEl = overlay.querySelector("#gemAliasHex");
+  const inpEl = overlay.querySelector("#gemAliasInput");
+  const saveBtn = overlay.querySelector("#gemAliasSave");
+  if (hexEl) hexEl.textContent = info.hex;
+  if (inpEl) inpEl.value = info.alias || "";
+
+  const doSave = async () => {
+    const val = inpEl ? inpEl.value : "";
+    try {
+      const updated = await invoke("set_gemini_model_alias", { modelId: `gemini-web-${info.hex}`, alias: val });
+      if (updated) latestConfig = updated;
+      overlay.classList.remove("open");
+      if (typeof applyUnifiedRender === "function") applyUnifiedRender();
+    } catch (_) {}
+  };
+  if (saveBtn) saveBtn.onclick = doSave;
+  if (inpEl) {
+    inpEl.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); doSave(); }
+      else if (e.key === "Escape") { e.preventDefault(); overlay.classList.remove("open"); }
+    };
+  }
+  overlay.classList.add("open");
+  inpEl?.focus();
+}
+
 function buildUnifiedInsights(agData, wbSummary, pool, winKey, granKey) {
+  if (pool === "gem") {
+    return adaptGeminiSlice(latestGemSync, winKey, granKey);
+  }
   if (pool === "wb") {
     const wb = adaptWbSlice(wbSummary, winKey, granKey);
     return {
@@ -3325,9 +3672,13 @@ function buildUnifiedInsights(agData, wbSummary, pool, winKey, granKey) {
   });
 
   const modelTotal = (m) => Number(m.total_tokens || (Number(m.input_tokens || 0) + Number(m.cache_read_tokens || 0) + Number(m.output_tokens || 0)));
+  const gemModels = (latestGemSync && Number(latestGemSync.total_turns || 0) > 0)
+    ? adaptGeminiSlice(latestGemSync, winKey, granKey).models
+    : [];
   const models = [
     ...(Array.isArray(ag.models) ? ag.models : []),
     ...wb.models,
+    ...gemModels,
   ].sort((a, b) => (Number(b.equiv_usd || 0) - Number(a.equiv_usd || 0)) || (modelTotal(b) - modelTotal(a)));
 
   const turnDetails = [
@@ -3441,13 +3792,17 @@ function renderActiveTab(d) {
   } else if (activeTab === "estimate") {
     hint.textContent = activePool === "wb"
       ? "积分池三项费率、实测倍率与各档位可用 Token 上限"
-      : "基于三项独立回归的每 1M Token 消耗与 5h/7d 容量预估";
+      : (activePool === "gem"
+          ? "基于云端对话与思考文本估算"
+          : "基于三项独立回归的每 1M Token 消耗与 5h/7d 容量预估");
     if (privBtn) privBtn.style.display = "none";
     renderEstimateTab(d);
   } else {
     hint.textContent = activePool === "wb"
       ? "每日每模型实测倍率折线与官方标称对比 · 防隐性涨价监控"
-      : "实测美元容量与模型等效容量按天走势";
+      : (activePool === "gem"
+          ? ""
+          : "实测美元容量与模型等效容量按天走势");
     if (privBtn) privBtn.style.display = "none";
     renderHistoryTab(d);
   }
@@ -3484,6 +3839,16 @@ async function refreshInsights() {
   const seq = ++insightsReqSeq;
   const reqPool = activePool;
   try {
+    if (reqPool === "gem") {
+      const gSync = await invoke("get_gemini_sync_summary").catch(() => null);
+      if (seq !== insightsReqSeq || activePool !== "gem") return;
+      if (gSync) {
+        latestGemSync = gSync;
+        syncGemTabVisibility(Boolean(latestConfig?.gemini_sync_enabled || gSync.enabled), gSync.total_turns, true);
+      }
+      applyUnifiedRender();
+      return;
+    }
     if (reqPool === "wb") {
       const [summary, billing] = await Promise.all([
         invoke("get_workbuddy_summary"),
@@ -3565,7 +3930,10 @@ function renderPricingModal(pricing) {
       const upd = pricing.updated_at > 0
         ? new Date(pricing.updated_at * 1000).toLocaleString()
         : "内置参考单价";
-      metaEl.textContent = `${pricing.source || "LiteLLM"} · 更新于 ${upd}`;
+      const hasOfficialOk = Array.isArray(pricing.official_sources) && pricing.official_sources.some((s) => s && s.ok);
+      const shortSrc = hasOfficialOk ? "官方优先" : "聚合参考";
+      metaEl.textContent = `${shortSrc} · 更新于 ${upd}`;
+      metaEl.title = `${pricing.source || "LiteLLM"} · 更新于 ${upd}`;
     }
   }
   const footLinks = document.getElementById("rateFootLinks");
@@ -3581,11 +3949,33 @@ function renderPricingModal(pricing) {
       footLinks.innerHTML = `<button type="button" class="tool-btn" data-ext-url="https://www.exchangerate-api.com/">ExchangeRate-API (open.er-api.com)</button>`;
       if (footHint) footHint.textContent = "实时汇率失败时保留上次成功值";
     } else {
+      const offList = Array.isArray(pricing.official_sources) && pricing.official_sources.length > 0
+        ? pricing.official_sources
+        : [{
+            provider: "google",
+            name: "Google AI Studio 官方定价",
+            url: "https://aistudio.google.com/docs/pricing",
+            ok: false,
+            models_count: 0,
+            fallback_note: "尚未同步 Google AI Studio 官方定价，当前使用后续聚合/内置参考价",
+          }];
+      const offButtons = offList.map((src) => {
+        const shortName = String(src.name || "官方定价").replace(/\s*定价$/, "");
+        const badge = src.ok
+          ? `<span style="color:var(--c-ok-txt);margin-left:3px;">✓ ${Number(src.models_count || 0)}</span>`
+          : `<span style="color:var(--c-warn-txt);margin-left:3px;" title="${esc(src.fallback_note || "官方定价获取失败，当前使用后续聚合/内置参考价")}">⚠ 降级</span>`;
+        return `<button type="button" class="tool-btn" style="padding:2px 7px;white-space:nowrap;" data-ext-url="${esc(src.url || "https://aistudio.google.com/docs/pricing")}">${esc(shortName)}${badge}</button>`;
+      });
       footLinks.innerHTML = [
-        `<button type="button" class="tool-btn" data-ext-url="https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json">LiteLLM 费率库</button>`,
-        `<button type="button" class="tool-btn" data-ext-url="https://openrouter.ai/models">OpenRouter 模型定价</button>`,
+        ...offButtons,
+        `<button type="button" class="tool-btn" style="padding:2px 7px;white-space:nowrap;" data-ext-url="https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json">LiteLLM</button>`,
+        `<button type="button" class="tool-btn" style="padding:2px 7px;white-space:nowrap;" data-ext-url="https://openrouter.ai/models">OpenRouter</button>`,
       ].join("");
-      if (footHint) footHint.textContent = "单位：每 1M Tokens（仅供折算参考）";
+      if (footHint) {
+        footHint.textContent = "单位: $/1M Tokens · 官方优先";
+        footHint.style.whiteSpace = "nowrap";
+        footHint.style.flexShrink = "0";
+      }
     }
   }
 
@@ -3850,7 +4240,15 @@ document.getElementById("btnSyncPricing").addEventListener("click", async () => 
   try {
     const pricing = await invoke("sync_pricing_now");
     renderPricingModal(pricing);
-    showToast("已同步 LiteLLM 最新公开费率");
+    const failedOfficial = (Array.isArray(pricing?.official_sources) ? pricing.official_sources : [])
+      .filter((s) => s && !s.ok)
+      .map((s) => s.name || s.provider)
+      .filter(Boolean);
+    showToast(
+      failedOfficial.length > 0
+        ? `已同步（${failedOfficial.join("、")} 获取失败，已降级）`
+        : "已同步最新费率",
+    );
     refreshInsights();
   } catch (err) {
     showToast(typeof err === "string" ? err : "同步失败");
@@ -4025,20 +4423,37 @@ if (window.__TAURI__) {
       applyUnifiedRender();
     }
   });
+  listen("gemini-sync-updated", (e) => {
+    if (!e.payload) return;
+    latestGemSync = e.payload;
+    syncGemTabVisibility(Boolean(latestConfig?.gemini_sync_enabled || e.payload.enabled), e.payload.total_turns, true);
+    if (!isWindowHidden && (activePool === "gem" || activePool === "all")) {
+      applyUnifiedRender();
+    }
+  });
+  listen("config_updated", (e) => {
+    if (!e.payload) return;
+    latestConfig = e.payload;
+    if (!isWindowHidden) applyUnifiedRender();
+  });
 
   async function loadInsightsBootData() {
     const reqPool = activePool;
-    const [cfgRes, snapRes, insRes, workRes, wbRes, wbBillRes, priceRes] = await Promise.allSettled([
+    const [cfgRes, snapRes, insRes, workRes, wbRes, wbBillRes, gemSyncRes, priceRes] = await Promise.allSettled([
       invoke("get_config"),
       invoke("get_quota_snapshot"),
-      reqPool === "wb"
+      (reqPool === "wb" || reqPool === "gem")
         ? Promise.resolve(null)
         : invoke("get_insights_data", { pool: reqPool, window: activeWin, granularity: activeGran }),
       invoke("get_live_work_summary"),
       invoke("get_workbuddy_summary"),
       invoke("get_wb_billing"),
+      invoke("get_gemini_sync_summary"),
       latestPricing ? Promise.resolve(latestPricing) : invoke("get_pricing_info"),
     ]);
+    if (gemSyncRes.status === "fulfilled" && gemSyncRes.value) {
+      latestGemSync = gemSyncRes.value;
+    }
     if (priceRes.status === "fulfilled" && priceRes.value) {
       latestPricing = priceRes.value;
       if (priceRes.value.fx_rates) setCurrencyState(undefined, priceRes.value.fx_rates);
@@ -4066,6 +4481,7 @@ if (window.__TAURI__) {
       }
       glass?.setColorScheme(cfgRes.value.color_scheme || "system");
       syncWbTabVisibility(Boolean(cfgRes.value.show_workbuddy), true);
+      syncGemTabVisibility(Boolean(cfgRes.value.gemini_sync_enabled), Number(latestGemSync?.total_turns || 0), true);
     }
     if (snapRes.status === "fulfilled" && snapRes.value) {
       latestSnap = snapRes.value;

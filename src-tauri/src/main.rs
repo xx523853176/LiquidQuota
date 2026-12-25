@@ -133,6 +133,11 @@ pub(crate) struct AppState {
     pub(crate) telemetry: Mutex<local_telemetry::LocalTelemetry>,
     pub(crate) workbuddy: Mutex<workbuddy_telemetry::WorkbuddyTelemetry>,
     pub(crate) wb_billing: Mutex<workbuddy_billing::WbBilling>,
+    pub(crate) gemini_desktop: Mutex<providers::gemini::GeminiDesktopMonitor>,
+    pub(crate) gemini_sync: Mutex<providers::gemini::GeminiSyncState>,
+    pub(crate) gemini_sync_notify: Arc<tokio::sync::Notify>,
+    pub(crate) gemini_sync_epoch: Arc<AtomicU64>,
+    pub(crate) gemini_sync_cancel: Arc<tokio::sync::Notify>,
     pub(crate) wb_login_watching: AtomicBool,
     pub(crate) last_pricing_try_secs: AtomicU64,
     pub(crate) agy_auth_fail_streak: AtomicU32,
@@ -2037,6 +2042,89 @@ fn get_telemetry_badges(
         .unwrap_or_default()
 }
 
+pub(crate) fn merge_gemini_desktop_live(
+    state: &AppState,
+    summary: &mut local_telemetry::LiveWorkSummary,
+) {
+    if let Ok(gem) = state.gemini_desktop.lock() {
+        if let Some(gem_pool) = gem.to_pool_live_state() {
+            summary.by_source.insert("gem".to_string(), gem_pool);
+        }
+    }
+}
+
+#[tauri::command]
+async fn set_gemini_model_alias(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    model_id: String,
+    alias: String,
+) -> Result<AppConfig, String> {
+    let raw_key = model_id
+        .trim()
+        .strip_prefix("gemini-web-")
+        .unwrap_or(model_id.trim())
+        .to_ascii_lowercase();
+    if raw_key.is_empty() {
+        return Err("无效的模型 ID".to_string());
+    }
+    let clean_alias = alias.trim().to_string();
+    let updated = {
+        let mut cfg = state.config.lock().map_err(|_| "配置锁已损坏".to_string())?;
+        if clean_alias.is_empty() {
+            cfg.gemini_model_aliases.remove(&raw_key);
+        } else {
+            cfg.gemini_model_aliases.insert(raw_key, clean_alias);
+        }
+        config::save_config(&state.data_dir, &cfg)?;
+        cfg.clone()
+    };
+    let _ = app.emit("config_updated", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn trigger_gemini_sync_now(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let enabled = state
+        .config
+        .lock()
+        .map(|c| c.gemini_sync_enabled)
+        .unwrap_or(false);
+    if !enabled {
+        return Ok(false);
+    }
+    if let Ok(mut st) = state.gemini_sync.lock() {
+        st.backoff_until_ts = 0.0;
+        st.force_resync = true;
+    }
+    state.gemini_sync_notify.notify_one();
+    Ok(true)
+}
+
+#[tauri::command]
+async fn get_gemini_sync_summary(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<providers::gemini::GeminiSyncSummary, String> {
+    let state_arc = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let enabled = state_arc
+            .config
+            .lock()
+            .map(|c| c.gemini_sync_enabled)
+            .unwrap_or(false);
+        let st = state_arc
+            .gemini_sync
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        providers::gemini::build_sync_summary(&state_arc.data_dir, enabled, &st)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn get_live_work_summary(
     state: tauri::State<'_, Arc<AppState>>,
@@ -2048,11 +2136,13 @@ async fn get_live_work_summary(
                 return ov.clone();
             }
         }
-        state_arc
+        let mut summary = state_arc
             .telemetry
             .lock()
             .map(|tel| tel.live_work_summary())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        merge_gemini_desktop_live(&state_arc, &mut summary);
+        summary
     })
     .await
     .map_err(|e| e.to_string())
@@ -3150,6 +3240,20 @@ fn save_config(
         *g = new_config.clone();
     }
 
+    if !old_cfg.gemini_sync_enabled && new_config.gemini_sync_enabled {
+        state.gemini_sync_notify.notify_one();
+    } else if old_cfg.gemini_sync_enabled && !new_config.gemini_sync_enabled {
+        state.gemini_sync_epoch.fetch_add(1, Ordering::SeqCst);
+        state.gemini_sync_cancel.notify_waiters();
+        let summary_opt = state.gemini_sync.lock().ok().map(|mut st| {
+            st.syncing = false;
+            providers::gemini::build_sync_summary(&state.data_dir, false, &st)
+        });
+        if let Some(summary) = summary_opt {
+            let _ = app.emit("gemini-sync-updated", &summary);
+        }
+    }
+
     if new_config.always_on_top != old_cfg.always_on_top {
         if !new_config.always_on_top {
             state.temp_unpinned.store(false, Ordering::Relaxed);
@@ -3515,6 +3619,11 @@ fn main() {
         telemetry: Mutex::new(telemetry),
         workbuddy: Mutex::new(wb_telemetry),
         wb_billing: Mutex::new(wb_billing_cache),
+        gemini_desktop: Mutex::new(providers::gemini::GeminiDesktopMonitor::new()),
+        gemini_sync: Mutex::new(providers::gemini::GeminiSyncState::default()),
+        gemini_sync_notify: Arc::new(tokio::sync::Notify::new()),
+        gemini_sync_epoch: Arc::new(AtomicU64::new(0)),
+        gemini_sync_cancel: Arc::new(tokio::sync::Notify::new()),
         wb_login_watching: AtomicBool::new(false),
         last_pricing_try_secs: AtomicU64::new(0),
         agy_auth_fail_streak: AtomicU32::new(0),
@@ -3852,6 +3961,9 @@ fn main() {
             get_refresh_sched_status,
             get_workbuddy_summary,
             get_wb_billing,
+            get_gemini_sync_summary,
+            trigger_gemini_sync_now,
+            set_gemini_model_alias,
             refresh_wb_billing,
             open_wb_login,
             get_local_telemetry,

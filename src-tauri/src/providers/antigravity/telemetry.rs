@@ -53,6 +53,118 @@ pub(super) fn percent_decode_utf8(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// 从父会话 `PLANNER_RESPONSE` 的 `tool_calls` 中提取所有 `invoke_subagent` 的 `args.Role`。
+pub(super) fn extract_invoke_subagent_roles(line_slice: &[u8]) -> Vec<String> {
+    if !line_slice
+        .windows(b"invoke_subagent".len())
+        .any(|w| w == b"invoke_subagent")
+    {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_slice::<Value>(line_slice) else {
+        return Vec::new();
+    };
+    let calls = val
+        .get("tool_calls")
+        .or_else(|| val.get("toolCalls"))
+        .and_then(|v| v.as_array());
+    let Some(arr) = calls else {
+        return Vec::new();
+    };
+    let mut roles = Vec::new();
+    for item in arr {
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if name != "invoke_subagent" {
+            continue;
+        }
+        let role_opt = item
+            .get("args")
+            .and_then(|a| a.get("Role").or_else(|| a.get("role")))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().trim_matches('"').trim())
+            .filter(|s| !s.is_empty());
+        if let Some(role) = role_opt {
+            roles.push(role.to_string());
+        }
+    }
+    roles
+}
+
+/// 从父会话 `GENERIC` 输出中提取新创建的子代理 `conversationId`。
+pub(super) fn extract_created_subagent_cid(line_slice: &[u8]) -> Option<String> {
+    if !line_slice
+        .windows(b"Created the following subagent:".len())
+        .any(|w| w == b"Created the following subagent:")
+    {
+        return None;
+    }
+    let line_str = std::str::from_utf8(line_slice).ok()?;
+    let idx = line_str.find("conversationId")?;
+    let rest = &line_str[idx + "conversationId".len()..];
+    for chunk in rest.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')) {
+        if chunk.len() == 36
+            && chunk.bytes().filter(|&b| b == b'-').count() == 4
+            && chunk.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        {
+            return Some(chunk.to_string());
+        }
+    }
+    None
+}
+
+/// 保守判定某条 `transcript.jsonl` 记录是否为系统上下文压缩标记（`CHECKPOINT` 压缩恢复或 `<CONTEXT_SUMMARY>`）。
+/// 绝不保留任何正文内容，仅检查事件类型与文本前缀，避免把普通对话/回复中提及的字样误计为压缩。
+pub(super) fn is_context_summary_compact_line(line_slice: &[u8]) -> bool {
+    let has_keyword = line_slice
+        .windows(b"CONTEXT_SUMMARY".len())
+        .any(|w| w == b"CONTEXT_SUMMARY")
+        || line_slice
+            .windows(b"CHECKPOINT".len())
+            .any(|w| w == b"CHECKPOINT");
+    if !has_keyword {
+        return false;
+    }
+    let Ok(val) = serde_json::from_slice::<Value>(line_slice) else {
+        return false;
+    };
+    let ev_type = val
+        .get("type")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if ev_type.eq_ignore_ascii_case("CONTEXT_SUMMARY") {
+        return true;
+    }
+    if ev_type.eq_ignore_ascii_case("PLANNER_RESPONSE")
+        || ev_type.eq_ignore_ascii_case("TOOL_RESPONSE")
+        || ev_type.eq_ignore_ascii_case("GENERIC_TOOL_CALL")
+        || ev_type.eq_ignore_ascii_case("USER_INPUT")
+    {
+        return false;
+    }
+    let is_checkpoint = ev_type.eq_ignore_ascii_case("CHECKPOINT");
+    let source = val
+        .get("source")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    for key in ["content", "text", "message", "summary"] {
+        if let Some(s) = val.get(key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim_start();
+            if trimmed.starts_with("<CONTEXT_SUMMARY>") {
+                return true;
+            }
+            if is_checkpoint
+                && (source.is_empty() || source.eq_ignore_ascii_case("SYSTEM"))
+                && trimmed.starts_with("# Resuming from a compaction")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn parse_workspace_name(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "[]" || trimmed.eq_ignore_ascii_case("null") {
@@ -485,6 +597,7 @@ impl super::LocalTelemetry {
             session_titles: HashMap::new(),
             session_runtime: HashMap::new(),
             child_to_parent,
+            subagent_roles: HashMap::new(),
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::new(resolve_antigravity_root()),
         };
@@ -513,6 +626,7 @@ impl super::LocalTelemetry {
             session_titles: HashMap::new(),
             session_runtime: HashMap::new(),
             child_to_parent,
+            subagent_roles: HashMap::new(),
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::default(),
         };
@@ -801,6 +915,15 @@ impl super::LocalTelemetry {
                     continue;
                 };
 
+                let is_compact_ev = is_context_summary_compact_line(line_slice);
+                if is_compact_ev {
+                    let rt = self
+                        .session_runtime
+                        .entry(session_id.clone())
+                        .or_default();
+                    rt.compact_count = rt.compact_count.saturating_add(1);
+                }
+
                 if let Some(m) = rec
                     .model
                     .as_deref()
@@ -856,6 +979,9 @@ impl super::LocalTelemetry {
                         rt.pending_tool_count = rec.tool_calls.0.len();
                         rt.last_tool_names = rec.tool_calls.0;
                         rt.last_tool_bypass_sandbox = rec.tool_calls.1;
+                        for role in extract_invoke_subagent_roles(line_slice) {
+                            rt.pending_subagent_roles.push_back(role);
+                        }
                         if output_tokens > 0 {
                             rt.pending_planner_ts = Some(ts);
                             rt.pending_planner_out_tokens = output_tokens;
@@ -864,6 +990,11 @@ impl super::LocalTelemetry {
                         rt.pending_tool_count = rt.pending_tool_count.saturating_sub(1);
                         if rt.pending_tool_count == 0 {
                             rt.last_tool_bypass_sandbox = false;
+                        }
+                        if let Some(created_cid) = extract_created_subagent_cid(line_slice) {
+                            if let Some(role) = rt.pending_subagent_roles.pop_front() {
+                                self.subagent_roles.insert(created_cid, role);
+                            }
                         }
                     } else if ev_type == "USER_INPUT" {
                         rt.pending_tool_count = 0;

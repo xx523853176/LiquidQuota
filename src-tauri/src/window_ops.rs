@@ -795,7 +795,7 @@ fn build_insights_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     )
     .title("LiquidQuota · 用量洞察")
     .inner_size(iw, ih)
-    .min_inner_size(900.0, 640.0)
+    .min_inner_size(900.0, 680.0)
     .resizable(true)
     .decorations(false)
     .transparent(true)

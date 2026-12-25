@@ -1,7 +1,8 @@
 /* ==================== Tab 3: 额度预估（insights-tab-estimate.js） ==================== */
+let wbEstSubTab = "rates";
 const CAP_POOL_META = {
-  ag_gem: { name: "AGY·Gemini 池", short: "AGY·Gem", color: "var(--c-gem)" },
-  ag_cg: { name: "AGY·C&G 池", short: "AGY·C&G", color: "var(--c-cg)" },
+  ag_gem: { name: "AGY·Gemini", short: "AGY·Gem", color: "var(--c-gem)" },
+  ag_cg: { name: "AGY·C&G", short: "AGY·C&G", color: "var(--c-cg)" },
 };
 
 function getCapPoolMeta(pid) {
@@ -80,6 +81,112 @@ function staleDaysFromTs(ts) {
 function renderEstimateTab(d) {
   stopFlowFiberAnim();
   saveMountedScrollPositions();
+  if (activePool === "gem") {
+    const qm = getPoolQuotaMetrics("gem");
+    const curStr = qm.cur !== null ? `${qm.cur.toFixed(1)}%` : "—";
+    const wkStr = qm.wk !== null ? `${qm.wk.toFixed(1)}%` : "—";
+    const curW = qm.cur !== null ? Math.max(0, Math.min(100, qm.cur)) : 0;
+    const wkW = qm.wk !== null ? Math.max(0, Math.min(100, qm.wk)) : 0;
+    const curTone = poolQuotaTone(qm.cur, qm.curExh, "var(--c-gem-web)");
+    const wkTone = poolQuotaTone(qm.wk, qm.wkExh, "var(--c-gem-web)");
+    const gConvs = Number(latestGemSync?.synced_conversations || 0);
+    const gTurns = Number(latestGemSync?.total_turns || d?.turns || 0);
+    const gTot = Number(latestGemSync?.total_input_tokens || 0) + Number(latestGemSync?.total_output_tokens || 0);
+    const avgPerTurn = gTurns > 0 ? Math.round(gTot / gTurns) : 0;
+    const isSyncing = Boolean(latestGemSync?.syncing);
+    const isClean = Boolean(latestGemSync?.sync_clean);
+    const badgeTxt = isSyncing ? "同步中" : (isClean ? "同步完整" : "待补全");
+    const badgeCls = isSyncing ? "wait" : (isClean ? "run" : "");
+    const gModels = Array.isArray(d?.models) ? d.models : [];
+    const gRows = gModels.length === 0
+      ? `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:18px;">暂无 Gemini 模型估算记录</td></tr>`
+      : gModels.map((m) => {
+          const inTok = Number(m.input_tokens || 0);
+          const outTok = Number(m.output_tokens || 0);
+          const totTok = Number(m.total_tokens || (inTok + outTok));
+          const mTurns = Number(m.turns || 0);
+          const mAvg = mTurns > 0 ? Math.round(totTok / mTurns) : 0;
+          let nameHtml = esc(m.display_name || m.model_id);
+          if (typeof resolveGeminiModelDisplay === "function") {
+            const info = resolveGeminiModelDisplay(m.model_id, m.display_name);
+            nameHtml = info.secondary
+              ? `${esc(info.primary)} <span style="font-family:var(--mono-font);font-size:9.2px;color:var(--text-3);">${esc(info.secondary)}</span>`
+              : esc(info.primary);
+          }
+          return `
+            <tr>
+              <td title="${esc(m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:var(--c-gem-web)"></span>${nameHtml}</td>
+              <td>${mTurns}</td>
+              <td>${fmtTok(inTok)}</td>
+              <td>${fmtTok(outTok)}</td>
+              <td><b>${fmtTok(totTok)}</b></td>
+              <td>${fmtTok(mAvg)}</td>
+            </tr>
+          `;
+        }).join("");
+
+    document.getElementById("bottomBody").innerHTML = `
+      <div class="est-wrap">
+        <div class="cap-top-row">
+          <div class="cap-mini est-active">
+            <div class="cap-mini-head">
+              <span class="cap-mini-name"><span class="pool-dot" style="background:var(--c-gem-web)"></span>Gemini</span>
+              <span class="pc-badge ${badgeCls}">${badgeTxt}</span>
+            </div>
+            <div class="cap-mini-dual" style="grid-template-columns:repeat(3,minmax(0,1fr));">
+              <div class="cap-slot">
+                <div class="cap-slot-top"><span class="cap-slot-lbl">5h 已用</span><span class="cap-slot-val">${esc(curStr)}</span></div>
+                <div class="cap-slot-sub">重置 ${esc(qm.curReset)}</div>
+              </div>
+              <div class="cap-slot">
+                <div class="cap-slot-top"><span class="cap-slot-lbl">7d 已用</span><span class="cap-slot-val">${esc(wkStr)}</span></div>
+                <div class="cap-slot-sub">重置 ${esc(qm.wkReset)}</div>
+              </div>
+              <div class="cap-slot">
+                <div class="cap-slot-top"><span class="cap-slot-lbl">近 30 天同步</span><span class="cap-slot-val">${gConvs} 会话</span></div>
+                <div class="cap-slot-sub">共 ${gTurns} 轮 · 均值 ${fmtTok(avgPerTurn)} / 轮</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="est-sec">
+          <div class="est-sec-hdr">
+            <span class="est-sec-title">Gemini 分模型估算概览</span>
+            <span class="est-sec-sub">估算输入 + 估算输出（含思考）</span>
+          </div>
+          <div class="table-box scroll-y">
+            <table class="data-table">
+              <colgroup>
+                <col style="width:36%;">
+                <col style="width:10%;">
+                <col style="width:13%;">
+                <col style="width:15%;">
+                <col style="width:14%;">
+                <col style="width:12%;">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>模型</th>
+                  <th>轮次</th>
+                  <th>估算输入</th>
+                  <th>估算输出（含思考）</th>
+                  <th>总估算 Token</th>
+                  <th>均值/轮</th>
+                </tr>
+              </thead>
+              <tbody>${gRows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="formula-strip">
+          <span>估算口径 · 按文本与思考内容估算，不含服务端缓存，同步完整后自动更新</span>
+          <span class="est-sec-sub">自动校准</span>
+        </div>
+      </div>
+    `;
+    restoreTabScroll("estimate");
+    return;
+  }
   const showAg = activePool !== "wb";
   const showWb = activePool === "wb" || (activePool === "all" && wbTabEnabled);
   const caps5h = d?.pool_caps || {};
@@ -361,7 +468,7 @@ function renderEstimateTab(d) {
               </div>
               <span class="est-sec-sub">基于近期实测加权反推</span>
             </div>
-            <div class="table-box">
+            <div class="table-box scroll-y">
               <table class="data-table">
                 <colgroup>
                   <col style="width:17%;">
@@ -523,16 +630,30 @@ function renderEstimateTab(d) {
               return `<tr><td title="${esc(m.model || m.model_id)}">${esc(m.display_name || m.model || m.model_id)}</td>${cells}</tr>`;
             }).join("");
 
-        return `
-          <div class="est-sec">
-            <div class="est-sec-hdr">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="est-sec-title">单模型积分预估</span>
-                ${estPoolSwitchHtml}
-              </div>
-              <span class="est-sec-sub">每 1M Token 消耗积分</span>
+        const wbSubTabsHtml = `
+          <div class="seg-group" id="wbEstSubTabs">
+            <button type="button" class="seg-btn ${wbEstSubTab === "rates" ? "active" : ""}" data-wb-est-tab="rates">单模型积分预估</button>
+            <button type="button" class="seg-btn ${wbEstSubTab === "tiers" ? "active" : ""}" data-wb-est-tab="tiers">档位 Token 上限</button>
+          </div>
+        `;
+        const isTiers = wbEstSubTab === "tiers";
+        const activeTableHtml = isTiers
+          ? `
+            <div class="table-box scroll-y">
+              <table class="data-table">
+                <colgroup>${tierColgroup}</colgroup>
+                <thead>
+                  <tr>
+                    <th>模型</th>
+                    ${tierHeaders}
+                  </tr>
+                </thead>
+                <tbody>${tierRows}</tbody>
+              </table>
             </div>
-            <div class="table-box">
+          `
+          : `
+            <div class="table-box scroll-y">
               <table class="data-table">
                 <colgroup>
                   <col style="width:22%;">
@@ -557,31 +678,25 @@ function renderEstimateTab(d) {
                 <tbody>${rows}</tbody>
               </table>
             </div>
-          </div>
+          `;
+
+        return `
           <div class="est-sec">
             <div class="est-sec-hdr">
-              <span class="est-sec-title">各档位可用 Token 上限矩阵</span>
-              <span class="est-sec-sub">按综合消耗折算 · 单位 M（百万 Token）</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                ${wbSubTabsHtml}
+                ${estPoolSwitchHtml}
+              </div>
+              <span class="est-sec-sub">${isTiers ? "按综合消耗折算 · 单位 M（百万 Token）" : "每 1M Token 消耗积分"}</span>
             </div>
-            <div class="table-box">
-              <table class="data-table">
-                <colgroup>${tierColgroup}</colgroup>
-                <thead>
-                  <tr>
-                    <th>模型</th>
-                    ${tierHeaders}
-                  </tr>
-                </thead>
-                <tbody>${tierRows}</tbody>
-              </table>
-            </div>
+            ${activeTableHtml}
           </div>
         `;
       })()
     : "";
 
   document.getElementById("bottomBody").innerHTML = `
-    <div class="est-wrap scroll-y">
+    <div class="est-wrap">
       <div class="cap-top-row">${agCardsHtml}${wbCardHtml}</div>
       ${agTableHtml}
       ${wbTableHtml}
@@ -595,6 +710,15 @@ function renderEstimateTab(d) {
   document.getElementById("btnToggleWbDrawer")?.addEventListener("click", (e) => {
     e.stopPropagation();
     wbBatchesDrawerOpen = !wbBatchesDrawerOpen;
+    renderEstimateTab(d);
+  });
+  document.getElementById("wbEstSubTabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-wb-est-tab]");
+    if (!btn) return;
+    const nextTab = btn.dataset.wbEstTab;
+    if (!nextTab || nextTab === wbEstSubTab) return;
+    wbEstSubTab = nextTab;
+    tabScrollCache.estimate = 0;
     renderEstimateTab(d);
   });
   document.querySelectorAll("[data-est-pool]").forEach((el) => {
