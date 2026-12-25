@@ -356,9 +356,13 @@ function renderTurnExpandHtml(m, d, expKey) {
     const stepTag = Number(t.steps || 0) > 1 ? ` · ${Number(t.steps)}步` : "";
     const rmRaw = isWb ? String(t.routed_model || "").trim() : "";
     const rmPretty = rmRaw ? fmtRoutedModelName(rmRaw) : "";
+    const isMissingDetail = Boolean(isWb && t.missing_detail);
+    const missingDetailTitle = "跨端同步或本地缺明细日志，时间显示为会话同步时间，仅计入总积分（不影响倍率校准）";
     const routeSubHtml = rmPretty
       ? `<div class="turn-sub-route" title="实际路由模型: ${esc(rmPretty)} (${esc(rmRaw)})"><span class="turn-route-dot" style="background:${routedDotColor(rmRaw)}"></span>${esc(rmPretty)}</div>`
-      : "";
+      : (isMissingDetail
+        ? `<div class="turn-sub-route" title="${esc(missingDetailTitle)}">同步时间 · 缺明细</div>`
+        : "");
     const turnIn = Number(t.input_tokens || 0);
     const turnCr = Number(t.cache_read_tokens || 0);
     const turnOut = Number(t.output_tokens || 0);
@@ -385,8 +389,11 @@ function renderTurnExpandHtml(m, d, expKey) {
       costHtml = `≈ ${getActiveModelCostStr(t.equiv_usd)}`;
       costTitle = costHtml;
     }
+    const tdTitle = rmRaw
+      ? `${taskLabel} · 路由: ${rmPretty} (${rmRaw})`
+      : (isMissingDetail ? `${taskLabel} · ${missingDetailTitle}` : taskLabel);
     return `<tr>
-      <td title="${esc(rmRaw ? `${taskLabel} · 路由: ${rmPretty} (${rmRaw})` : taskLabel)}">${esc(fmtWbClock(t.ts))}${esc(stepTag)} · ${esc(taskLabel)}${routeSubHtml}</td>
+      <td title="${esc(tdTitle)}">${esc(fmtWbClock(t.ts))}${esc(stepTag)} · ${esc(taskLabel)}${routeSubHtml}</td>
       <td></td>
       <td>${fmtTok(turnIn)}</td>
       <td>${fmtTok(turnCr)}</td>

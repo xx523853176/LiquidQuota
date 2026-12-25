@@ -144,6 +144,7 @@ pub struct WbRequestStat {
     pub steps: u32,
     pub api_equiv_usd: f64,
     pub routed_model: Option<String>,
+    pub missing_detail: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -501,6 +502,55 @@ fn model_key_variants(raw: &str) -> Vec<String> {
     out
 }
 
+fn is_skipped_project_dir(name: &str) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "backup" | "backups" | "archive" | "tmp" | "temp" | "node_modules"
+    )
+}
+
+fn collect_project_jsonl_files(
+    dir: &Path,
+    depth: usize,
+    top_dir_name: Option<&str>,
+    out: &mut Vec<(PathBuf, Option<String>, u128)>,
+) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let p = ent.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if p.is_dir() {
+            if is_skipped_project_dir(name) {
+                continue;
+            }
+            let next_top = if depth == 0 {
+                Some(name)
+            } else {
+                top_dir_name
+            };
+            collect_project_jsonl_files(&p, depth + 1, next_top, out);
+        } else if p
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.eq_ignore_ascii_case("jsonl"))
+            .unwrap_or(false)
+        {
+            let (_, mt) = file_stamp(&p);
+            out.push((p, top_dir_name.map(|s| s.to_string()), mt));
+        }
+    }
+}
+
 fn collect_product_config_files(dir: &Path, depth: usize, out: &mut Vec<(u128, u64, PathBuf)>) {
     if depth > 4 {
         return;
@@ -733,10 +783,14 @@ impl WorkbuddyTelemetry {
     fn resolve_base_model_meta(&self, base: &str) -> (String, String, Option<f64>) {
         let tier_info = wb_route_tier_info(base, base);
         let cfg = self.lookup_model_cfg(base);
-        let base_display = tier_info
-            .map(|(_, name, _)| name.to_string())
-            .or_else(|| cfg.map(|c| c.display_name.clone()))
-            .unwrap_or_else(|| base.to_string());
+        let base_display = if base.eq_ignore_ascii_case("unknown") {
+            "云端同步 (缺明细)".to_string()
+        } else {
+            tier_info
+                .map(|(_, name, _)| name.to_string())
+                .or_else(|| cfg.map(|c| c.display_name.clone()))
+                .unwrap_or_else(|| base.to_string())
+        };
         let nominal_multiplier = cfg
             .and_then(|c| c.nominal_multiplier)
             .or_else(|| tier_info.map(|(_, _, mult)| mult));
@@ -842,11 +896,24 @@ impl WorkbuddyTelemetry {
         self.has_scanned = true;
     }
 
+    fn build_session_model_map(&self) -> HashMap<&str, &str> {
+        let mut map = HashMap::new();
+        for s in &self.sessions {
+            let sid = s.id.trim();
+            let model = s.model.trim();
+            if !sid.is_empty() && !model.is_empty() {
+                map.insert(sid, model);
+            }
+        }
+        map
+    }
+
     /// 把已产生积分消耗的请求批量幂等写入 `turns.db`（同请求内容变化时才更新）。
     fn persist_wb_records(&mut self) {
         let Some(data_dir) = self.data_dir.clone() else {
             return;
         };
+        let session_model_map = self.build_session_model_map();
         let mut batch: Vec<(String, UnifiedTurn)> = Vec::new();
         let mut next_meta: Vec<(String, String, Option<f64>, String)> = Vec::new();
         for (rid, ce) in &self.credits {
@@ -867,6 +934,7 @@ impl WorkbuddyTelemetry {
             let raw_model = meta
                 .map(|m| m.model.clone())
                 .filter(|m| !m.is_empty())
+                .or_else(|| session_model_map.get(sid.as_str()).map(|s| (*s).to_string()))
                 .unwrap_or_else(|| "unknown".to_string());
             let (model, display_name, live_k, _) = self.resolve_model_dim(
                 &raw_model,
@@ -1082,39 +1150,34 @@ impl WorkbuddyTelemetry {
 
     fn scan_jsonl_files(&mut self, root: &Path) -> bool {
         let projects = root.join("projects");
-        let Ok(dirs) = fs::read_dir(&projects) else {
+        if !projects.is_dir() {
             return false;
-        };
-        let mut files: Vec<(PathBuf, Option<String>)> = Vec::new();
-        for d in dirs.flatten() {
-            let p = d.path();
-            if p.is_dir() {
-                let dir_name = p
-                    .file_name()
-                    .and_then(|x| x.to_str())
-                    .map(|s| s.to_string());
-                if let Ok(entries) = fs::read_dir(&p) {
-                    for e in entries.flatten() {
-                        let fp = e.path();
-                        if fp
-                            .extension()
-                            .and_then(|x| x.to_str())
-                            .map(|x| x.eq_ignore_ascii_case("jsonl"))
-                            .unwrap_or(false)
-                        {
-                            files.push((fp, dir_name.clone()));
-                        }
-                    }
-                }
-            } else if p
-                .extension()
+        }
+        let mut raw_files: Vec<(PathBuf, Option<String>, u128)> = Vec::new();
+        collect_project_jsonl_files(&projects, 0, None, &mut raw_files);
+        let mut dedup: HashMap<String, (PathBuf, Option<String>, u128)> = HashMap::new();
+        for (fp, top_dir, mtime) in raw_files {
+            let key = fp
+                .file_name()
                 .and_then(|x| x.to_str())
-                .map(|x| x.eq_ignore_ascii_case("jsonl"))
-                .unwrap_or(false)
-            {
-                files.push((p, None));
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if key.is_empty() {
+                continue;
+            }
+            match dedup.get(&key) {
+                Some((_, _, prev_mtime)) if *prev_mtime > mtime => {}
+                Some((prev_fp, _, prev_mtime)) if *prev_mtime == mtime && prev_fp <= &fp => {}
+                _ => {
+                    dedup.insert(key, (fp, top_dir, mtime));
+                }
             }
         }
+        let mut files: Vec<(PathBuf, Option<String>)> = dedup
+            .into_values()
+            .map(|(fp, top_dir, _)| (fp, top_dir))
+            .collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
         let mut any_changed = false;
         for (fp, project_dir) in files {
             any_changed |= self.scan_one_jsonl(&fp, project_dir.as_deref());
@@ -1614,13 +1677,10 @@ impl WorkbuddyTelemetry {
         let mut total_prompt = 0_u64;
         let mut total_hit = 0_u64;
         let mut total_comp = 0_u64;
+        let session_model_map = self.build_session_model_map();
 
         for (rid, ce) in &self.credits {
             let meta = self.requests.get(rid);
-            let raw_model = meta
-                .map(|m| m.model.clone())
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| "unknown".to_string());
             let ts_ms = meta
                 .map(|m| if m.first_ts_ms > 0 { m.first_ts_ms } else { m.last_ts_ms })
                 .filter(|t| *t > 0)
@@ -1630,6 +1690,11 @@ impl WorkbuddyTelemetry {
                 .map(|m| m.session_id.clone())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| ce.session_id.clone());
+            let raw_model = meta
+                .map(|m| m.model.clone())
+                .filter(|m| !m.is_empty())
+                .or_else(|| session_model_map.get(session_id.as_str()).map(|s| (*s).to_string()))
+                .unwrap_or_else(|| "unknown".to_string());
             let sm = self.session_meta.get(&session_id);
             let (model, display_name, nominal_multiplier, _) = self.resolve_model_dim(
                 &raw_model,
@@ -1752,6 +1817,8 @@ impl WorkbuddyTelemetry {
                 steps,
                 api_equiv_usd: 0.0,
                 routed_model,
+                missing_detail: meta.is_none()
+                    || (prompt_tokens == 0 && completion_tokens == 0 && ce.credits > 0.0),
             });
         }
 
@@ -2430,13 +2497,10 @@ impl WorkbuddyTelemetry {
 
     #[allow(dead_code)]
     pub fn to_unified_turns(&self) -> Vec<UnifiedTurn> {
+        let session_model_map = self.build_session_model_map();
         let mut out = Vec::with_capacity(self.credits.len());
         for (rid, ce) in &self.credits {
             let meta = self.requests.get(rid);
-            let raw_model = meta
-                .map(|m| m.model.clone())
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| "unknown".to_string());
             let ts_ms = meta
                 .map(|m| if m.first_ts_ms > 0 { m.first_ts_ms } else { m.last_ts_ms })
                 .filter(|t| *t > 0)
@@ -2451,6 +2515,11 @@ impl WorkbuddyTelemetry {
                 .map(|m| m.session_id.clone())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| ce.session_id.clone());
+            let raw_model = meta
+                .map(|m| m.model.clone())
+                .filter(|m| !m.is_empty())
+                .or_else(|| session_model_map.get(session_id.as_str()).map(|s| (*s).to_string()))
+                .unwrap_or_else(|| "unknown".to_string());
             let sm = self.session_meta.get(&session_id);
             let (model, display_name, nominal_multiplier, _) = self.resolve_model_dim(
                 &raw_model,
@@ -3832,6 +3901,146 @@ mod tests {
 
         let free_rate = s.daily_model_rates.iter().find(|r| r.model == "hy4-flash-free");
         assert!(free_rate.and_then(|r| r.usd_per_credit).is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_recursive_projects_scan_dedup_and_workspace_fallback() {
+        let root = std::env::temp_dir().join(format!("wb_tel_rec_scan_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+
+        let older = format!(
+            r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r1","model":"claude-sonnet-4","rawUsage":{{"prompt_tokens":100,"prompt_cache_hit_tokens":0,"completion_tokens":10}}}}}}"#,
+            now_ms - 30_000
+        );
+        let newer = format!(
+            r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r1","model":"claude-sonnet-4","rawUsage":{{"prompt_tokens":200,"prompt_cache_hit_tokens":0,"completion_tokens":20}}}}}}"#,
+            now_ms - 20_000
+        );
+        let backup = format!(
+            r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r1","model":"claude-sonnet-4","rawUsage":{{"prompt_tokens":9999,"prompt_cache_hit_tokens":0,"completion_tokens":99}}}}}}"#,
+            now_ms - 10_000
+        );
+        let hidden = format!(
+            r#"{{"type":"acp-terminal-state","timestamp":{},"sessionId":"s1","providerData":{{"conversationRequestId":"r1","model":"claude-sonnet-4","rawUsage":{{"prompt_tokens":8888,"prompt_cache_hit_tokens":0,"completion_tokens":88}}}}}}"#,
+            now_ms - 5_000
+        );
+
+        write_file(
+            &root.join("projects").join("older-ws").join("sess1.jsonl"),
+            &format!("{older}\n"),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_file(
+            &root
+                .join("projects")
+                .join("my-ws")
+                .join("nested")
+                .join("sess1.jsonl"),
+            &format!("{newer}\n"),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_file(
+            &root
+                .join("projects")
+                .join("my-ws")
+                .join("backup")
+                .join("sess1.jsonl"),
+            &format!("{backup}\n"),
+        );
+        write_file(
+            &root.join("projects").join(".hidden").join("sess1.jsonl"),
+            &format!("{hidden}\n"),
+        );
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+
+        let req = tel.requests.get("r1").expect("r1 should be scanned");
+        assert_eq!(req.workspace_fallback, "my-ws");
+        assert_eq!(req.prompt_tokens, 200);
+        assert_eq!(req.completion_tokens, 20);
+        assert_eq!(req.steps, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_missing_jsonl_credit_record_model_fallback_and_display() {
+        let root =
+            std::env::temp_dir().join(format!("wb_tel_missing_detail_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let now_ms = (unix_now_secs() * 1000.0) as i64;
+        fs::create_dir_all(&root).unwrap();
+
+        {
+            let con = rusqlite::Connection::open(root.join("workbuddy.db")).unwrap();
+            con.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, last_activity_at INTEGER, updated_at INTEGER, deleted_at INTEGER, model TEXT);
+                 CREATE TABLE session_usage (session_id TEXT PRIMARY KEY, updated_at INTEGER, credit_json TEXT);",
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('s_with_model','completed',?1,?1,0,'claude-sonnet-4')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO sessions VALUES ('s_no_model','completed',?1,?1,0,'')",
+                [now_ms],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s_with_model',?1,?2)",
+                rusqlite::params![now_ms, r#"{"r_sync_model":3.5}"#],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO session_usage VALUES ('s_no_model',?1,?2)",
+                rusqlite::params![now_ms, r#"{"r_sync_empty":2.0}"#],
+            )
+            .unwrap();
+        }
+
+        let mut tel = WorkbuddyTelemetry::with_root(root.clone());
+        tel.scan();
+        let s = tel.summary();
+
+        let with_model = s
+            .requests
+            .iter()
+            .find(|r| r.request_id == "r_sync_model")
+            .expect("r_sync_model present");
+        assert_eq!(with_model.model, "claude-sonnet-4");
+        assert!(with_model.missing_detail);
+        assert_eq!(with_model.total_tokens, 0);
+        assert!((with_model.credits - 3.5).abs() < 1e-6);
+
+        let no_model = s
+            .requests
+            .iter()
+            .find(|r| r.request_id == "r_sync_empty")
+            .expect("r_sync_empty present");
+        assert_eq!(no_model.model, "unknown");
+        assert_eq!(no_model.display_name, "云端同步 (缺明细)");
+        assert!(no_model.missing_detail);
+        assert_eq!(no_model.total_tokens, 0);
+        assert!((no_model.credits - 2.0).abs() < 1e-6);
+
+        let turns = tel.to_unified_turns();
+        let t_with_model = turns
+            .iter()
+            .find(|t| t.session_id == "s_with_model")
+            .expect("unified turn with model");
+        assert_eq!(t_with_model.model_id, "claude-sonnet-4");
+        let t_no_model = turns
+            .iter()
+            .find(|t| t.session_id == "s_no_model")
+            .expect("unified turn without model");
+        assert_eq!(t_no_model.model_id, "unknown");
+        assert_eq!(t_no_model.display_name, "云端同步 (缺明细)");
 
         let _ = fs::remove_dir_all(&root);
     }
