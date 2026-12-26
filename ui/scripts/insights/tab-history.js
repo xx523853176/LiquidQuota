@@ -68,7 +68,7 @@ function renderMultiSeriesHistoryChart(opts) {
   } = opts;
   if (!svgEl || !wrapEl || !tooltipEl || !Array.isArray(dates) || dates.length === 0) return;
 
-  const scope = `${activePool}|${activeTab}|${capSpanDays}|${capAllViewMode}|${wbHistorySubTab}|${tooltipHeaderRight}`;
+  const scope = `${activePool}|${activeTab}|${capSpanDays}|${wbHistorySubTab}|${tooltipHeaderRight}`;
   if (capChartPinnedState && capChartPinnedState.scope !== scope) {
     capChartPinnedState = null;
     tooltipEl.classList.remove("show", "pinned");
@@ -103,7 +103,7 @@ function renderMultiSeriesHistoryChart(opts) {
   if (globalRefLine && Number.isFinite(Number(globalRefLine.value)) && Number(globalRefLine.value) > 0) {
     allVals.push(Number(globalRefLine.value));
   }
-  const maxVal = Math.max(minMaxFloor, ...allVals) * 1.18;
+  const maxVal = opts.fixedMax ?? (Math.max(minMaxFloor, ...allVals) * 1.18);
 
   let svgHtml = "";
   for (const f of [0, 0.25, 0.5, 0.75, 1.0]) {
@@ -145,7 +145,9 @@ function renderMultiSeriesHistoryChart(opts) {
     }
   }
 
-  series.forEach((sd, sIdx) => {
+  const pointLabels = [];
+  const hasSeveral = series.filter(s=>s.visible && s.hasHist).length > 1;
+  series.forEach((sd) => {
     if (!sd.visible || !sd.hasHist || !(sd.points instanceof Map)) return;
     const validPts = [];
     const contiguousRuns = [];
@@ -164,12 +166,13 @@ function renderMultiSeriesHistoryChart(opts) {
         );
         const pt = { x, y, i, v, dt, entry, lowSample: isLowSample };
         validPts.push(pt);
-        if (prevValid && prevValid.i === i - 1) {
+        const sameBasis = prevValid && prevValid.entry.basis === entry.basis && prevValid.entry.combined === entry.combined;
+        if (sameBasis && prevValid.i === i - 1) {
           curRun.push(pt);
         } else {
           if (curRun.length > 0) contiguousRuns.push(curRun);
           curRun = [pt];
-          if (prevValid && prevValid.i < i - 1) missingSegments.push([prevValid, pt]);
+          if (sameBasis && prevValid.i < i - 1) missingSegments.push([prevValid, pt]);
         }
         prevValid = pt;
       }
@@ -181,14 +184,28 @@ function renderMultiSeriesHistoryChart(opts) {
       const pt = validPts[0];
       const isLow = Boolean(pt.lowSample);
       const isHollow = Boolean(sd.dashed || isLow);
-      svgHtml += `<line x1="${padL}" y1="${pt.y.toFixed(1)}" x2="${W - padR}" y2="${pt.y.toFixed(1)}" stroke="${sd.color}" stroke-width="1.3" stroke-dasharray="${sd.dashArray || (isLow ? "3 3" : "4 4")}" stroke-linecap="${sd.lineCap || "round"}" opacity="${isLow ? "0.42" : "0.52"}"/>`;
       svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="6" fill="${sd.color}" opacity="${isLow ? "0.14" : "0.22"}"/>`;
       svgHtml += isHollow
         ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="${isLow ? "1.5" : "1.6"}" ${isLow ? 'opacity="0.78"' : ""}/>`
         : `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.5" fill="${sd.color}" stroke="#FFFFFF" stroke-width="1.1"/>`;
       const lblTxt = typeof sd.singlePointText === "function" ? sd.singlePointText(pt) : `${sd.label}: ${pt.v.toFixed(2)}`;
-      const yOff = Number.isFinite(sd.labelOff) ? sd.labelOff : (sIdx % 2 === 0 ? -6 : 10);
-      svgHtml += `<text x="${(pt.x + 8).toFixed(1)}" y="${(pt.y + yOff).toFixed(1)}" class="chart-x-txt" style="fill:${sd.color};font-weight:600;">${esc(lblTxt)}</text>`;
+      // Keep the true marker position. Offset labels, or defer to the
+      // tooltip if a very short window cannot fit all overlapping series.
+      const side = pt.x < W * 0.69 ? 1 : -1;
+      const x = pt.x + side * 8;
+      const label = hasSeveral && sd.isModel ? sd.label+" · "+formatYTick(pt.v,false) : lblTxt;
+      const width = label.length * 6.5;
+      const left = side===1 ? x : x-width;
+      const right = left + width;
+      if (left>=padL && right<=W-padR) {
+        for (const offset of [-7,11,-21,25,-35,39,-49,53]) {
+          const y = pt.y + offset;
+          if (y<10 || y>H-padB || pointLabels.some(l=>Math.abs(l.y-y)<12 && left<l.right && right>l.left)) continue;
+          pointLabels.push({left,right,y});
+          svgHtml += `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="${side===1?"start":"end"}" class="chart-x-txt cap-point-label" style="fill:${sd.color};font-weight:600;">${esc(label)}</text>`;
+          break;
+        }
+      }
       return;
     }
 
@@ -219,7 +236,7 @@ function renderMultiSeriesHistoryChart(opts) {
     const showTick = i === 0 || i === dates.length - 1 || (i % stepD === 0 && (dates.length - 1 - i) >= Math.ceil(stepD * 0.45));
     if (showTick) {
       const anchor = dates.length === 1 ? "middle" : (i === 0 ? "start" : (i === dates.length - 1 ? "end" : "middle"));
-      svgHtml += `<text x="${x.toFixed(1)}" y="${H - 3}" text-anchor="${anchor}" class="chart-x-txt">${esc(dt.slice(5))}</text>`;
+      svgHtml += `<text x="${x.toFixed(1)}" y="${H - 3}" text-anchor="${anchor}" class="chart-x-txt">${esc(opts.formatXTick ? opts.formatXTick(dt) : dt.slice(5))}</text>`;
     }
     return { dt, x };
   });
@@ -232,8 +249,8 @@ function renderMultiSeriesHistoryChart(opts) {
   svgHtml += `<rect id="capHitOverlay" x="${padL}" y="${padT}" width="${plotW}" height="${plotH + padB}" fill="transparent" style="cursor:crosshair;"/>`;
   svgEl.innerHTML = svgHtml;
 
-  const capHit = document.getElementById("capHitOverlay");
-  const capCross = document.getElementById("capHoverCross");
+  const capHit = svgEl.querySelector("#capHitOverlay");
+  const capCross = svgEl.querySelector("#capHoverCross");
   if (typeof window.__capChartDocClick === "function") {
     document.removeEventListener("click", window.__capChartDocClick);
   }
@@ -255,14 +272,14 @@ function renderMultiSeriesHistoryChart(opts) {
     capChartPinnedState = null;
     capCross.style.display = "none";
     series.forEach((_, idx) => {
-      const dotEl = document.getElementById(`capDot_${idx}`);
+      const dotEl = svgEl.querySelector(`#capDot_${idx}`);
       if (dotEl) dotEl.style.display = "none";
     });
     tooltipEl.classList.remove("show", "pinned");
   };
   window.__unpinCapChartTooltip = hideTooltip;
   const bindCapUnpinBtn = () => {
-    document.getElementById("btnCapTtUnpin")?.addEventListener("click", (ev) => {
+    tooltipEl.querySelector("#btnCapTtUnpin")?.addEventListener("click", (ev) => {
       ev.stopPropagation();
       hideTooltip();
     });
@@ -274,7 +291,7 @@ function renderMultiSeriesHistoryChart(opts) {
 
     let ttRows = "";
     series.forEach((sd, idx) => {
-      const dotEl = document.getElementById(`capDot_${idx}`);
+      const dotEl = svgEl.querySelector(`#capDot_${idx}`);
       if (!sd.visible) {
         if (dotEl) dotEl.style.display = "none";
         return;
@@ -369,7 +386,7 @@ function renderMultiSeriesHistoryChart(opts) {
     } else {
       capCross.style.display = "none";
       series.forEach((_, idx) => {
-        const dotEl = document.getElementById(`capDot_${idx}`);
+        const dotEl = svgEl.querySelector(`#capDot_${idx}`);
         if (dotEl) dotEl.style.display = "none";
       });
       tooltipEl.classList.add("show", "pinned");
@@ -386,6 +403,93 @@ function fmtLocalYmd(date) {
   return `${y}-${m}-${day}`;
 }
 
+// 共用同一组周期、时间范围和图例。费用与 Token 分开记住勾选状态。
+let capModelTokens = false;
+let capLastToggle = null;
+function capacityVisible(sd) {
+  const key = capModelTokens ? "tokens:"+sd.key : sd.key;
+  return key in capVisible ? Boolean(capVisible[key]) : (capModelTokens || !sd.isModel);
+}
+function capacityCutoff() {
+  if (capSpanDays <= 0) return "";
+  const date = new Date();
+  date.setDate(date.getDate() - capSpanDays + 1);
+  return fmtLocalYmd(date);
+}
+function capacitySpanButtons() {
+  return `<div class="seg-group" id="capSpanTabs">${[[30,"近 30 天"],[90,"近 90 天"],[365,"近 1 年"],[0,"全部"]].map(([n,label])=>
+    `<button type="button" class="seg-btn ${capSpanDays===n?"active":""}" data-span="${n}">${label}</button>`).join("")}</div>`;
+}
+function capacityControls(series, dayCount, fallbackTokens = false) {
+  const periods = [...new Set(series.map(s=>s.period))];
+  const presets = periods.length > 1 ? periods.map(p=>["only"+p,"仅看 "+p,s=>s.period===p]) : [];
+  if (!capModelTokens && series.some(s=>s.isModel)) presets.push(["pools","池级总览",s=>!s.isModel]);
+  const presetHtml = presets.map(([id,label,test])=>{
+    const active = series.every(s=>capacityVisible(s)===test(s));
+    return `<button type="button" class="seg-btn ${active?"active":""}" data-cappreset="${esc(id)}">${esc(label)}</button>`;
+  }).join("");
+  function button(s) {
+    const on = capacityVisible(s);
+    return `<button type="button" class="cap-leg-pill ${on?"on":""}" data-capseries="${esc(s.key)}" data-ismodel="${+s.isModel}" aria-pressed="${on}" title="${esc(s.tip || s.label)} · 单击切换，双击只看此线">
+      <span style="color:${s.color};font-size:10px;">${on?"☑":"☐"}</span>
+      <svg width="24" height="6" viewBox="0 0 24 6" aria-hidden="true"><line x1="1" y1="3" x2="23" y2="3" stroke="${s.color}" stroke-width="${s.strokeWidth||1.8}" stroke-dasharray="${s.dashArray||"none"}" stroke-linecap="${s.lineCap||"round"}"/></svg>
+      <span>${esc(s.label)}</span></button>`;
+  }
+  function row(label, items) {
+    if (!items.length) return "";
+    const grouped = new Map();
+    for (const s of items) {
+      const key = s.pairKey || s.key;
+      if (!grouped.has(key)) grouped.set(key,[]);
+      grouped.get(key).push(s);
+    }
+    return `<div class="cap-leg-row"><span class="cap-leg-grp-lbl">${label}</span><div class="cap-leg-bar">
+      ${[...grouped.values()].map(pair=>`<span class="cap-leg-pair">${pair.map(button).join("")}</span>`).join("")}</div></div>`;
+  }
+  return `<div class="cap-chart-hdr">
+    <div class="cap-controls">
+      <div class="seg-group compact" id="capUnit">
+        <button type="button" class="seg-btn ${capModelTokens?"":"active"}" data-capunit="fee" title="按天比较全池与单模型的等效费用">${fallbackTokens?"容量 · Token":"等效费用"}</button>
+        <button type="button" class="seg-btn ${capModelTokens?"active":""}" data-capunit="tokens" title="按天比较各模型的满额 Token">模型 Token</button>
+      </div>
+      ${presetHtml?`<div class="seg-group compact" id="capQuickPresets">${presetHtml}</div>`:""}
+    </div>
+    <div class="cap-controls">${dayCount===1?'<span class="cap-day-hint">已记录 1 天，跨天后自动连线</span>':""}${capacitySpanButtons()}</div>
+  </div><div class="cap-leg-rows" id="capLegBar">
+    ${row("池级线",series.filter(s=>!s.isModel))}
+    ${row("单模型参考线",series.filter(s=>s.isModel))}
+  </div>`;
+}
+function bindCapacityControls(host, series, redraw) {
+  const setVisible = (key, state) => { capVisible[capModelTokens?"tokens:"+key:key] = state; };
+  host.querySelector(".cap-chart-hdr").onclick = e=>{
+    const b = e.target.closest("button");
+    if (!b) return;
+    capLastToggle = null;
+    const {span,capunit,cappreset} = b.dataset;
+    if (span != null) capSpanDays = Number(span);
+    else if (capunit) capModelTokens = capunit==="tokens";
+    else if (cappreset) {
+      for (const s of series) setVisible(s.key, cappreset==="pools" ? !s.isModel : cappreset==="only"+s.period);
+    } else return;
+    redraw();
+  };
+  host.querySelector("#capLegBar").onclick = e=>{
+    const b = e.target.closest("[data-capseries]");
+    if (!b) return;
+    const key = b.dataset.capseries;
+    const now = performance.now();
+    if (capLastToggle?.key===key && now-capLastToggle.time<320 && e.detail) {
+      for (const s of series) setVisible(s.key, s.key===key);
+      capLastToggle = null;
+    } else {
+      setVisible(key, b.getAttribute("aria-pressed")!=="true");
+      capLastToggle = e.detail ? {key,time:now} : null;
+    }
+    redraw();
+  };
+}
+
 function renderHistoryTab(d) {
   stopFlowFiberAnim();
   saveMountedScrollPositions();
@@ -397,34 +501,11 @@ function renderHistoryTab(d) {
     `;
     return;
   }
-  const showAg = activePool !== "wb";
-  const showWb = activePool === "wb" || (activePool === "all" && wbTabEnabled);
-  const showWbChart = activePool === "wb" || (activePool === "all" && showWb && capAllViewMode === "wb");
+  const showWbChart = activePool === "wb";
   const isLight = isLightTheme();
 
-  const cutoffDateStr = (() => {
-    if (capSpanDays <= 0) return "";
-    const dt = new Date(Date.now() - capSpanDays * 86_400_000);
-    return fmtLocalYmd(dt);
-  })();
-
-  const chartSwitchHtml = (activePool === "all" && showWb)
-    ? `
-      <div class="seg-group" id="capAllModeTabs">
-        <button type="button" class="seg-btn ${capAllViewMode === "ag" ? "active" : ""}" data-capmode="ag">AGY 美元容量</button>
-        <button type="button" class="seg-btn ${capAllViewMode === "wb" ? "active" : ""}" data-capmode="wb">WB 倍率走势</button>
-      </div>
-    `
-    : "";
-
-  const spanTabsHtml = `
-    <div class="seg-group" id="capSpanTabs">
-      <button type="button" class="seg-btn ${capSpanDays === 30 ? "active" : ""}" data-span="30">近 30 天</button>
-      <button type="button" class="seg-btn ${capSpanDays === 90 ? "active" : ""}" data-span="90">近 90 天</button>
-      <button type="button" class="seg-btn ${capSpanDays === 365 ? "active" : ""}" data-span="365">近 1 年</button>
-      <button type="button" class="seg-btn ${capSpanDays === 0 ? "active" : ""}" data-span="0">全部</button>
-    </div>
-  `;
+  const cutoffDateStr = capacityCutoff();
+  const spanTabsHtml = capacitySpanButtons();
 
   if (showWbChart) {
     const wbSummary = latestWbSummary || {};
@@ -604,7 +685,7 @@ function renderHistoryTab(d) {
           <div class="cap-chart-hdr" style="flex-wrap:nowrap;">
             <div style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;">
               <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">${isValueMode ? "相对官方 API 折率走势" : "模型实测倍率走势"}</span>
-              ${chartSwitchHtml}
+
               ${wbSubTabsHtml}
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -635,12 +716,7 @@ function renderHistoryTab(d) {
       </div>
     `;
 
-    document.getElementById("capAllModeTabs")?.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-capmode]");
-      if (!btn) return;
-      capAllViewMode = btn.dataset.capmode || "ag";
-      renderHistoryTab(d);
-    });
+
     document.getElementById("wbHistSubTabs")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-wbsub]");
       if (!btn) return;
@@ -827,15 +903,7 @@ function renderHistoryTab(d) {
   /* ---- AGY 额度池历史折线图（纵轴美元容量 / 回退等效 Token + 模型独立折线） ---- */
   const caps5h = d?.pool_caps || {};
   const capsWk = d?.pool_caps_weekly || {};
-  const discoveredPools = showAg
-    ? (activePool === "ag_gem" || activePool === "ag_cg" ? [activePool] : ["ag_gem", "ag_cg"])
-    : [];
-  if (activePool === "all") {
-    for (const k of [...Object.keys(caps5h), ...Object.keys(capsWk)]) {
-      if (k && k !== "wb" && !discoveredPools.includes(k)) discoveredPools.push(k);
-    }
-  }
-
+  const discoveredPools = [activePool];
   const normPlan = (p) => String(p || "").trim().toUpperCase();
   const baseDefs = [];
   const plansByPool = new Map();
@@ -902,7 +970,7 @@ function renderHistoryTab(d) {
   const agModels = (Array.isArray(d?.models) ? d.models : []).filter(
     (m) => m.pool !== "wb" && m.source !== "wb" && discoveredPools.includes(m.pool)
       && (
-        Number(m.cap_5h_tokens || 0) > 0 || Number(m.cap_5h_usd || 0) > 0 || Array.isArray(m.daily_series)
+        Number(m.cap_5h_tokens || 0) > 0 || Number(m.cap_5h_usd || 0) > 0 || m.daily_series?.length || m.weekly_series?.length
         || Number(m.cap_7d_tokens || 0) > 0 || Number(m.cap_7d_usd || 0) > 0
       ),
   );
@@ -914,8 +982,8 @@ function renderHistoryTab(d) {
     const st7 = MODEL_7D_STYLES[mIdx % MODEL_7D_STYLES.length];
     const baseLabel = shortModelRefLabel(m.display_name || m.model_id);
     const pairKey = `${m.pool}:${m.model_id}`;
-    const has5h = Number(m.cap_5h_tokens || 0) > 0 || Number(m.cap_5h_usd || 0) > 0 || Array.isArray(m.daily_series);
-    const has7d = Number(m.cap_7d_usd || 0) > 0 || Number(m.cap_7d_tokens || 0) > 0;
+    const has5h = Number(m.cap_5h_tokens || 0) > 0 || Number(m.cap_5h_usd || 0) > 0 || m.daily_series?.length || m.weekly_series?.length;
+    const has7d = m.weekly_series?.length || Number(m.cap_7d_usd || 0) > 0 || Number(m.cap_7d_tokens || 0) > 0;
     if (has5h) {
       seriesDefs.push({
         key: `model:${m.pool}:${m.model_id}`,
@@ -958,10 +1026,14 @@ function renderHistoryTab(d) {
     }
   });
 
-  const isSeriesVisible = (sd) => {
-    if (sd.key in capVisible) return Boolean(capVisible[sd.key]);
-    return !sd.isModel;
-  };
+  const isSeriesVisible = capacityVisible;
+  const plottedSeries = capModelTokens ? seriesDefs.filter(s=>s.isModel) : seriesDefs;
+  for (const s of plottedSeries) {
+    if (s.isModel && !(s.period==="7d" ? s.modelObj.weekly_series : s.modelObj.daily_series)?.length) {
+      s.tip = "根据池级走势和当前模型容量换算，不能独立验证模型变化";
+      s.projected = true;
+    }
+  }
 
   const STANDARD_WEIGHTED_PER_REAL = 0.0495 * 1.0 + 0.9405 * 0.1 + 0.01 * 4.0;
   const seriesMaps = new Map();
@@ -969,19 +1041,20 @@ function renderHistoryTab(d) {
   let anyVisibleUsd = false;
   const allDatesSet = new Set();
 
-  seriesDefs.forEach((sd) => {
+  plottedSeries.forEach((sd) => {
     const capObj = sd.capObj || {};
     const m = new Map();
     if (sd.isModel) {
       const mod = sd.modelObj;
       const is7d = sd.period === "7d";
-      const hasModSeries = !is7d && Array.isArray(mod.daily_series);
-      const basePts = hasModSeries ? mod.daily_series : (capObj.daily_series || []);
+      const direct = is7d ? mod.weekly_series : mod.daily_series;
+      const hasModSeries = direct?.length>0;
+      const basePts = hasModSeries ? direct : (capObj.daily_series || []);
       const poolTok = Number(capObj.est_capacity_tokens || 0);
       const poolUsd = Number(capObj.est_capacity_usd || 0);
       const modTok = Number(is7d ? (mod.cap_7d_tokens || 0) : (mod.cap_5h_tokens || 0));
       const modUsd = Number(is7d ? (mod.cap_7d_usd || 0) : (mod.cap_5h_usd || 0));
-      const hasHist = basePts.length > 0 && (modTok > 0 || modUsd > 0);
+      const hasHist = basePts.length > 0 && (hasModSeries || modTok > 0 || modUsd > 0);
       if (hasHist) anyQualifiedInData = true;
       if (hasHist && isSeriesVisible(sd)) {
         basePts.forEach((p) => {
@@ -998,8 +1071,8 @@ function renderHistoryTab(d) {
           const usd = hasModSeries
             ? (p.est_capacity_usd != null && Number(p.est_capacity_usd) > 0
                 ? Number(p.est_capacity_usd)
-                : (modUsd > 0 && modTok > 0 && tok > 0 ? modUsd * (tok / modTok) : 0))
-            : (modUsd > 0 ? modUsd * ratio : 0);
+                : 0)
+            : (modUsd > 0 && !capObj.price_since ? modUsd * ratio : 0);
           if (tok <= 0 && usd <= 0) return;
           if (usd > 0) anyVisibleUsd = true;
           allDatesSet.add(p.date_ymd);
@@ -1035,10 +1108,7 @@ function renderHistoryTab(d) {
           const weightedTok = Number(p.est_capacity_tokens || 0);
           const tok = weightedTok > 0 ? (weightedTok / STANDARD_WEIGHTED_PER_REAL) : 0;
           const ptPlan = sd.plan || resolveCapPointPlan(p, capObj);
-          const canBackfillUsd = !curPlan || !ptPlan || ptPlan === curPlan;
-          const usd = p.est_capacity_usd != null && Number(p.est_capacity_usd) > 0
-            ? Number(p.est_capacity_usd)
-            : (canBackfillUsd && usdPerTok > 0 && weightedTok > 0 ? weightedTok * usdPerTok : 0);
+          const usd = Number(p.est_capacity_usd || 0);
           if (usd > 0) anyVisibleUsd = true;
           allDatesSet.add(p.date_ymd);
           m.set(p.date_ymd, {
@@ -1056,7 +1126,7 @@ function renderHistoryTab(d) {
   });
 
   const dates = Array.from(allDatesSet).sort();
-  const useUsdAxis = anyVisibleUsd;
+  const useUsdAxis = !capModelTokens && anyVisibleUsd;
   const getPlotVal = (entry) => {
     if (!entry) return undefined;
     if (useUsdAxis) return entry.usd > 0 ? convertUsd(entry.usd) : undefined;
@@ -1065,55 +1135,6 @@ function renderHistoryTab(d) {
   const fmtAxisVal = (v) => useUsdAxis
     ? `${currencySymbol()}${v >= 100 ? Math.round(v) : v.toFixed(1)}`
     : fmtTok(v);
-
-  const legLineSvg = (sd) => `<svg width="24" height="6" viewBox="0 0 24 6" style="flex-shrink:0;" aria-hidden="true"><line x1="1" y1="3" x2="23" y2="3" stroke="${sd.color}" stroke-width="${sd.strokeWidth || 1.8}" ${sd.dashArray ? `stroke-dasharray="${sd.dashArray}"` : ""} stroke-linecap="${sd.lineCap || "round"}"/></svg>`;
-  const poolLegendHtml = seriesDefs.filter((sd) => !sd.isModel).map((sd) => `
-    <button type="button" class="cap-leg-pill ${isSeriesVisible(sd) ? "on" : ""}" data-capseries="${esc(sd.key)}" data-ismodel="0">
-      <span style="color:${sd.color};font-size:10px;line-height:1;">${isSeriesVisible(sd) ? "☑" : "☐"}</span>
-      ${legLineSvg(sd)}
-      <span>${esc(sd.label)}</span>
-    </button>
-  `).join("");
-  const modelRefDefs = seriesDefs.filter((sd) => sd.isModel);
-  const modelPairs = [];
-  const modelPairMap = new Map();
-  modelRefDefs.forEach((sd) => {
-    const pk = sd.pairKey || sd.key;
-    if (!modelPairMap.has(pk)) {
-      const grp = [];
-      modelPairMap.set(pk, grp);
-      modelPairs.push(grp);
-    }
-    modelPairMap.get(pk).push(sd);
-  });
-  const modelLegendRowHtml = modelPairs.length > 0
-    ? `
-      <div class="cap-leg-row">
-        <span class="cap-leg-grp-lbl">单模型参考线：</span>
-        <div class="cap-leg-bar">
-          ${modelPairs.map((grp) => `
-            <span class="cap-leg-pair">
-              ${grp.map((sd) => `
-                <button type="button" class="cap-leg-pill ${isSeriesVisible(sd) ? "on" : ""}" data-capseries="${esc(sd.key)}" data-ismodel="1" title="按当前拟合测算的该模型 ${sd.period} 美元容量参考虚线，用于对比池级走势">
-                  <span style="color:${sd.color};font-size:10px;line-height:1;">${isSeriesVisible(sd) ? "☑" : "☐"}</span>
-                  ${legLineSvg(sd)}
-                  <span>${esc(sd.label)}</span>
-                </button>
-              `).join("")}
-            </span>
-          `).join("")}
-        </div>
-      </div>
-    `
-    : "";
-
-  const quickMode = (() => {
-    if (seriesDefs.length === 0) return "";
-    if (seriesDefs.some((s) => s.period === "5h") && seriesDefs.every((s) => isSeriesVisible(s) === (s.period === "5h"))) return "only5h";
-    if (seriesDefs.some((s) => s.period === "7d") && seriesDefs.every((s) => isSeriesVisible(s) === (s.period === "7d"))) return "only7d";
-    if (seriesDefs.every((s) => isSeriesVisible(s) === !s.isModel)) return "pools";
-    return "";
-  })();
 
   const savedUsd = (() => {
     if (d?.cache_saved_usd != null && Number.isFinite(Number(d.cache_saved_usd)) && Number(d.cache_saved_usd) > 0) {
@@ -1159,35 +1180,14 @@ function renderHistoryTab(d) {
   })();
   const savedUsdText = savedUsd > 0 ? `（≈ ${formatMoney(savedUsd)}）` : "";
   const drops = Number(d?.cache_drop_count || 0);
-  const emptyHint = !anyQualifiedInData
+  const emptyHint = !plottedSeries.some(isSeriesVisible) && plottedSeries.length ? "请选择要对比的曲线" : !anyQualifiedInData
     ? "暂无达标额度维度 · 随日常使用自动校准后自动绘制"
     : "当前勾选维度暂无跨天实测样本 · 可勾选其它标签或等待达标";
 
   document.getElementById("bottomBody").innerHTML = `
     <div class="cap-wrap">
       <div class="cap-chart-card">
-        <div class="cap-chart-hdr" style="flex-wrap:nowrap;">
-          <div style="display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;">
-            <span style="font-size:10px;font-weight:600;color:var(--text-2);white-space:nowrap;">${useUsdAxis ? "按天美元容量走势" : "按天估算容量走势"}</span>
-            ${chartSwitchHtml}
-            <div class="seg-group compact" id="capQuickPresets">
-              <button type="button" class="seg-btn ${quickMode === "only5h" ? "active" : ""}" data-cappreset="only5h" title="勾选全部池级 5h 线与单模型 5h 参考线，关闭 7d 线">仅看 5h</button>
-              <button type="button" class="seg-btn ${quickMode === "only7d" ? "active" : ""}" data-cappreset="only7d" title="勾选全部池级 7d 线与单模型 7d 参考线，关闭 5h 线">仅看 7d</button>
-              <button type="button" class="seg-btn ${quickMode === "pools" ? "active" : ""}" data-cappreset="pools" title="只看池级 5h/7d 线，关闭单模型参考线">池级总览</button>
-            </div>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-            ${dates.length === 1 ? `<span style="font-size:9.2px;color:var(--text-muted);white-space:nowrap;">已记录 1 天，跨天后自动连线</span>` : ""}
-            ${spanTabsHtml}
-          </div>
-        </div>
-        <div class="cap-leg-rows" id="capLegBar">
-          <div class="cap-leg-row">
-            <span class="cap-leg-grp-lbl">池级线：</span>
-            <div class="cap-leg-bar">${poolLegendHtml}</div>
-          </div>
-          ${modelLegendRowHtml}
-        </div>
+        ${capacityControls(plottedSeries, dates.length, !useUsdAxis && !capModelTokens && dates.length>0)}
         ${dates.length === 0 ? `
           <div class="cap-empty-soft">${emptyHint}</div>
         ` : `
@@ -1208,48 +1208,16 @@ function renderHistoryTab(d) {
     </div>
   `;
 
-  document.getElementById("capAllModeTabs")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-capmode]");
-    if (!btn) return;
-    capAllViewMode = btn.dataset.capmode || "ag";
-    renderHistoryTab(d);
-  });
 
-  document.getElementById("capQuickPresets")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-cappreset]");
-    if (!btn) return;
-    const preset = btn.dataset.cappreset;
-    seriesDefs.forEach((sd) => {
-      if (preset === "only5h") capVisible[sd.key] = (sd.period === "5h");
-      else if (preset === "only7d") capVisible[sd.key] = (sd.period === "7d");
-      else if (preset === "pools") capVisible[sd.key] = !sd.isModel;
-    });
-    renderHistoryTab(d);
-  });
 
-  document.getElementById("capLegBar")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-capseries]");
-    if (!btn) return;
-    const k = btn.dataset.capseries;
-    const isModel = btn.dataset.ismodel === "1";
-    const cur = (k in capVisible) ? Boolean(capVisible[k]) : !isModel;
-    capVisible[k] = !cur;
-    renderHistoryTab(d);
-  });
-
-  document.getElementById("capSpanTabs")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-span]");
-    if (!btn) return;
-    capSpanDays = Number(btn.dataset.span);
-    renderHistoryTab(d);
-  });
+  bindCapacityControls(document.getElementById("bottomBody"),plottedSeries,()=>renderHistoryTab(d));
 
   if (dates.length === 0) {
     restoreTabScroll("history");
     return;
   }
 
-  const agChartSeries = seriesDefs.map((sd) => {
+  const agChartSeries = plottedSeries.map((sd) => {
     const info = seriesMaps.get(sd.key);
     const ptsMap = new Map();
     if (info?.hasHist) {
@@ -1302,6 +1270,7 @@ function renderHistoryTab(d) {
         } else if (samples > 0) {
           metaStr = `当日 ${samples} 次样本`;
         }
+        if (sd.projected) metaStr = "随池换算 · "+metaStr;
         return `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val">${valParts.join(" · ") || "—"}</span><span class="tt-meta">${metaStr}</span></div>`;
       }
       return `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">无样本</span></div>`;

@@ -1,6 +1,64 @@
 (() => {
   const root = typeof window !== "undefined" ? window : globalThis;
 
+  // 单色矢量图标，随主题自适应纯白/深炭
+  const MONO_LOGOS = {
+    codex: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--mono-icon)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="3" width="20" height="18" rx="5"/><path d="m6.5 8 4 4-4 4M13 16h4"/>
+    </svg>`,
+    // 1. Gemini 官方饱满四芒星（去色单色）
+    gem: `<svg width="13" height="13" viewBox="0 0 28 28" fill="var(--mono-icon)">
+      <path d="M13.2 1.8 Q14 0.5 14.8 1.8 Q17.5 10.5 26.2 13.2 Q27.5 14 26.2 14.8 Q17.5 17.5 14.8 26.2 Q14 27.5 13.2 26.2 Q10.5 17.5 1.8 14.8 Q0.5 14 1.8 13.2 Q10.5 10.5 13.2 1.8 Z"/>
+    </svg>`,
+    // 2. Antigravity 官方圆润拱形 A 桥（对照图 2）
+    ag_gem: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
+      <path d="M12 3.2C8.7 3.2 7.2 7.6 5.4 13.4C4.4 16.5 3.4 18.6 2.8 19.6C2.4 20.3 2.9 21.1 3.7 21.1C5.2 21.1 6.7 19.5 8.1 17.5C9.3 15.8 10.5 14.2 12 14.2C13.5 14.2 14.7 15.8 15.9 17.5C17.3 19.5 18.8 21.1 20.3 21.1C21.1 21.1 21.6 20.3 21.2 19.6C20.6 18.6 19.6 16.5 18.6 13.4C16.8 7.6 15.3 3.2 12 3.2Z"/>
+    </svg>`,
+    // 3. Claude 官方有机 11 瓣圆头星芒（对照图 3）
+    ag_cg: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
+      <g transform="translate(12,12)">
+        <circle r="3.4"/>
+        <rect x="-1.1" y="-9.6" width="2.2" height="7.5" rx="1.1" transform="rotate(-18)"/>
+        <rect x="-1.0" y="-9.0" width="2.0" height="7.0" rx="1.0" transform="rotate(14)"/>
+        <rect x="-1.1" y="-9.3" width="2.2" height="7.3" rx="1.1" transform="rotate(44)"/>
+        <rect x="-0.95" y="-9.2" width="1.9" height="7.2" rx="0.95" transform="rotate(78)"/>
+        <rect x="-1.0" y="-8.6" width="2.0" height="6.6" rx="1.0" transform="rotate(106)"/>
+        <rect x="-0.9" y="-9.1" width="1.8" height="7.1" rx="0.9" transform="rotate(138)"/>
+        <rect x="-0.95" y="-9.5" width="1.9" height="7.5" rx="0.95" transform="rotate(174)"/>
+        <rect x="-1.0" y="-9.0" width="2.0" height="7.0" rx="1.0" transform="rotate(208)"/>
+        <rect x="-1.05" y="-9.2" width="2.1" height="7.2" rx="1.05" transform="rotate(238)"/>
+        <rect x="-0.95" y="-9.4" width="1.9" height="7.4" rx="0.95" transform="rotate(272)"/>
+        <rect x="-1.05" y="-9.0" width="2.1" height="7.0" rx="1.05" transform="rotate(306)"/>
+      </g>
+    </svg>`,
+    // 4. Google AI Studio 官方双斜切圆角水滴块（对照图 4）
+    studio: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
+      <path d="M5.2 3.8H18.4C20.2 3.8 21.0 5.9 19.6 7.0L10.4 11.4C7.0 13.0 3.6 10.5 3.6 6.8V5.4C3.6 4.5 4.3 3.8 5.2 3.8Z"/>
+      <path d="M18.8 20.2H5.6C3.8 20.2 3.0 18.1 4.4 17.0L13.6 12.6C17.0 11.0 20.4 13.5 20.4 17.2V18.6C20.4 19.5 19.7 20.2 18.8 20.2Z"/>
+    </svg>`,
+    // 5. WorkBuddy 官方斜向猫耳兜帽剪影（无外框，约 -20° 倾斜，空心脸内含斜向药丸双眼）
+    wb: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
+      <g transform="rotate(-20 12 12)">
+        <path d="M5.4 18.2C3.8 14.8 4.0 10.2 5.2 6.5C5.8 4.2 7.4 4.2 8.9 5.8Q10.4 7.1 12.0 7.1Q13.6 7.1 15.1 5.8C16.6 4.2 18.2 4.2 18.8 6.5C20.0 10.2 20.2 14.8 18.6 18.2" fill="none" stroke="var(--mono-icon)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="8.1" y="11.2" width="2.4" height="4.8" rx="1.2" fill="var(--mono-icon)"/>
+        <rect x="13.5" y="11.2" width="2.4" height="4.8" rx="1.2" fill="var(--mono-icon)"/>
+      </g>
+    </svg>`,
+  };
+  Object.freeze(MONO_LOGOS);
+  function logoSvg(id) {
+    const key = id === "agy" ? "ag_gem" : id;
+    return Object.hasOwn(MONO_LOGOS, key) ? MONO_LOGOS[key] : "";
+  }
+  function setLogo(el, id) {
+    if (el.dataset.logoId === id) return;
+    el.innerHTML = logoSvg(id);
+    el.dataset.logoId = id;
+  }
+  root.document?.querySelectorAll("[data-source-logo]").forEach(el => {
+    setLogo(el, el.dataset.sourceLogo);
+  });
+
   const invoke = (cmd, args = {}) => root.__TAURI__?.core?.invoke(cmd, args);
   const getWin = () => root.__TAURI__?.window?.getCurrentWindow();
   const listen = (ev, cb) => root.__TAURI__?.event?.listen(ev, cb);
@@ -16,6 +74,7 @@
     ag_gem: Object.freeze({ dark: "#9D7BFF", light: "#7C3AED" }),
     ag_cg: Object.freeze({ dark: "#F06A9E", light: "#DB2777" }),
     wb: Object.freeze({ dark: "#2ED1B2", light: "#0D9488" }),
+    codex: Object.freeze({ dark: "#788493", light: "#788493" }),
     studio: Object.freeze({ dark: "#34C78A", light: "#059669" }),
   });
 
@@ -407,6 +466,7 @@
   root.sortWbPackagesByExpire = sortWbPackagesByExpire;
 
   root.LQCommon = Object.freeze({
+    MONO_LOGOS, logoSvg, setLogo,
     invoke,
     getWin,
     listen,

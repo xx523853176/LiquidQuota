@@ -56,8 +56,7 @@ let capSpanDays = 30;
 let capVisible = {};
 let wbRateVisible = {};
 let wbShowNominalRef = true;
-let capAllViewMode = "ag";
-let estFocusPool = "ag_gem";
+
 let wbBatchesDrawerOpen = false;
 let rateVendorFilter = "all";
 let rateFilterText = "";
@@ -181,7 +180,7 @@ function showToast(msg) {
 function fmtTok(n) {
   const v = Number(n || 0);
   if (v >= 1_000_000_000) return `${(v / 1_000_000_000).toFixed(2)}B`;
-  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 999_500) return `${(v / 1_000_000).toFixed(1)}M`;
   if (v >= 1_000) return `${Math.round(v / 1_000)}K`;
   return `${Math.round(v)}`;
 }
@@ -275,7 +274,8 @@ function stateLedClass(workState, fallbackActive = false) {
     return "warn";
   }
   if (workState === "running") return "run";
-  if (workState === "just_done" || workState === "idle") return "idle";
+  if (workState === "just_done") return "done";
+  if (workState === "idle") return "idle";
   return fallbackActive ? "run" : "idle";
 }
 
@@ -353,11 +353,11 @@ function renderKPIs(d) {
     : "";
   const cards = [
     {
-      lbl: "总 Token",
-      val: fmtTok(d?.total_tokens || 0),
+      lbl: isGemOnly || (gemEstTotal && !d.total_tokens) ? "估算 Token" : gemEstTotal ? "实测 Token" : "总 Token",
+      val: fmtTok(d?.total_tokens || gemEstTotal),
       cls: "",
       tip: gemCardTip,
-      sub: isGemOnly
+      sub: isGemOnly || (gemEstTotal && !d.total_tokens)
         ? "估算口径 · 含可见思考"
         : `未命中 ${fmtTok(d?.input_tokens || 0)} · 输出 ${fmtTok(d?.output_tokens || 0)}${gemNote}`,
     },
@@ -384,26 +384,44 @@ function renderKPIs(d) {
       sub: costSub,
     },
   ];
+  if (activePool === "codex") {
+    cards[2] = { lbl: "模型调用", val: Number(d.turns).toLocaleString(), cls: "",
+      sub: `${d.turn_count == null ? "" : d.turn_count + " 轮 · "}${d.task_count} 个主任务 · ${d.pool_badges.codex.running_count ? d.pool_badges.codex.running_count+" 运行中" : d.pool_badges.codex.just_done_count ? "已完成" : "空闲"}` };
+    const missing = d.models.reduce((sum,m)=>sum+(m.unpriced||0),0);
+    if (missing && missing === d.turns) cards[3].val = "缺价";
+    cards[3].sub = missing ? `${missing} 次缺价 · 只计已定价调用` : "按 API 公开价折算";
+    if (latestCodexLocal?.skipped) cards[2].sub += " · 部分不可读";
+  } else if (activePool === "all" && d.pool_badges?.codex) {
+    cards[2].sub = `${d.turns} 条用量记录 · ${d.task_count} 个任务`;
+    const missing = d.models.reduce((n, m) => n + (m.unpriced || 0), 0);
+    cards[3].sub = missing ? `${missing} 次缺价未计入 · 仅计已定价调用` : "仅按已定价调用折算";
+    if (missing && !d.equiv_usd && missing === d.turns) cards[3].val = "缺价";
+  }
+  if (isGemOnly && !d?.equiv_usd) {
+    cards[3].val = "未提供";
+    cards[3].sub = "仅估算可见文本，费用未计入";
+  }
   grid.innerHTML = cards.map((c) => `
     <div class="kpi-card"${c.tip || ""}>
       <div class="kpi-lbl">${c.lbl}</div>
       <div class="kpi-val ${c.cls}">${c.val}</div>
-      <div class="kpi-sub">${c.sub}</div>
+      <div class="kpi-sub" title="${esc(c.sub)}">${c.sub}</div>
     </div>
   `).join("");
 }
 
 function syncWinTabsState() {
-  const isAllPool = activePool === "all" || activePool === "wb";
-  if (isAllPool) {
-    if (activeWin === "cycle_5h") activeWin = "5h";
-    else if (activeWin === "cycle_7d") activeWin = "7d";
-  }
+  const isCodex = activePool === "codex";
+  const available = w => isCodex ? codexCycleStart(w) != null : !["all", "wb", "gem"].includes(activePool);
+  if (activeWin.startsWith("cycle_") && !available(activeWin)) activeWin = activeWin.slice(6);
+  const sep = document.querySelector("#winTabs .seg-sep");
+  if (sep) sep.style.display = !available("cycle_5h") && !available("cycle_7d") ? "none" : "";
   document.querySelectorAll("#winTabs .seg-btn").forEach((b) => {
     const w = b.dataset.win;
     if (w === "cycle_5h" || w === "cycle_7d") {
-      b.disabled = isAllPool;
-      b.title = isAllPool
+      b.disabled = !available(w);
+      b.style.display = b.disabled ? "none" : "";
+      b.title = b.disabled
         ? "选择具体额度池后可用"
         : (w === "cycle_5h" ? "本轮 5h 重置至今" : "本轮 7d 重置至今");
     }
@@ -562,7 +580,7 @@ function wbWindowCutoff(winKey) {
     case "week":
       return nowSec - 7 * 86400;
     case "month":
-      return nowSec - 30 * 86400;
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate()-29).getTime()/1000;
     case "year":
       return new Date(d.getFullYear(), 0, 1).getTime() / 1000;
     default:
@@ -632,8 +650,13 @@ function computeClusterActiveSecs(requests) {
 }
 
 function adaptWbSlice(summary, winKey, granKey) {
+  return adaptRequestSlice(summary, winKey, granKey, "wb");
+}
+
+function adaptRequestSlice(summary, winKey, granKey, source) {
   const s = summary || {};
-  const cutoff = wbWindowCutoff(winKey);
+  const cycleStart = source === "codex" ? codexCycleStart(winKey) : null;
+  const cutoff = cycleStart ?? wbWindowCutoff(winKey);
   const gran = wbResolveGranularity(winKey, granKey);
   const allReqs = Array.isArray(s.requests) ? s.requests : [];
   const requests = allReqs.filter((r) => cutoff === null || Number(r.ts || 0) >= cutoff);
@@ -643,7 +666,7 @@ function adaptWbSlice(summary, winKey, granKey) {
   const activeSidSet = new Set(Array.isArray(s.active_session_ids) ? s.active_session_ids.map(String) : []);
   const sessStates = (s.session_states && typeof s.session_states === "object") ? s.session_states : {};
   const sessMetaMap = (s.session_meta_map && typeof s.session_meta_map === "object") ? s.session_meta_map : {};
-  const isWbSessionActive = (rawSid) => activeSidSet.has(rawSid)
+  const isSessionActive = (rawSid) => activeSidSet.has(rawSid)
     || String(sessStates[rawSid] || "").toLowerCase() === "working";
 
   let input = 0, cache = 0, output = 0, credits = 0, equivUsd = 0, dropCount = 0;
@@ -663,10 +686,10 @@ function adaptWbSlice(summary, winKey, granKey) {
     const steps = Number(r.steps || 0);
     const mid = r.model || "unknown";
     const meta = metaByModel.get(mid) || {};
-    const disp = r.display_name || meta.display_name || mid;
-    const isDrop = Boolean(r.is_cache_drop ?? (hit === 0 && miss >= 20000));
+    const disp = source==="codex" && isCodexReview(mid) ? "自动审批" : r.display_name || meta.display_name || mid;
+    const isDrop = source === "wb" && Boolean(r.is_cache_drop ?? (hit === 0 && miss >= 20000));
     const sid = r.session_id || "未归属会话";
-    const shortId = sid.length > 12 ? `${sid.slice(0, 8)}…` : sid;
+    const shortId = source === "codex" ? sid.slice(-8) : sid.length > 12 ? `${sid.slice(0, 8)}…` : sid;
 
     input += miss;
     cache += hit;
@@ -698,23 +721,24 @@ function adaptWbSlice(summary, winKey, granKey) {
     b.output_tokens += comp;
     b.total_tokens += miss + hit + comp;
     b.equiv_usd += usd;
+    if (source === "codex" && r.api_equiv_usd == null) b.unpriced = (b.unpriced || 0) + 1;
     b.wb_credits += cr;
     b.turns += 1;
 
     let sa = sessMap.get(sid);
     if (!sa) {
-      const saWorking = isWbSessionActive(sid);
+      const saWorking = isSessionActive(sid);
       sa = {
         raw_sid: sid,
-        session_id: `wb:${sid}`,
+        session_id: `${source}:${sid}`,
         short_id: shortId,
         title: (r.title || r.session_title || "").trim() || shortId,
         workspace_name: String(r.workspace_name || r.project_name || r.cwd || "").trim() || null,
         last_ts: 0,
         is_active: saWorking,
-        pool: "wb",
-        pools_used: ["wb"],
-        source: "wb",
+        pool: source,
+        pools_used: [source],
+        source,
         work_state: saWorking ? "running" : "idle",
         action_label: saWorking ? "生成中" : "",
         state_secs: 0,
@@ -749,6 +773,7 @@ function adaptWbSlice(summary, winKey, granKey) {
     sa.total_tokens += miss + hit + comp;
     sa.credits += cr;
     sa.equiv_usd += usd;
+    if(source==="codex" && r.api_equiv_usd==null) sa.unpriced=(sa.unpriced||0)+1;
 
     let sm = sa.modelMap.get(mid);
     if (!sm) {
@@ -774,8 +799,8 @@ function adaptWbSlice(summary, winKey, granKey) {
     let ma = modelMap.get(mid);
     if (!ma) {
       ma = {
-        source: "wb",
-        pool: "wb",
+        source,
+        pool: source,
         model_id: mid,
         display_name: disp,
         vendor: meta.vendor || "",
@@ -804,10 +829,16 @@ function adaptWbSlice(summary, winKey, granKey) {
       modelMap.set(mid, ma);
     }
     ma.turns += 1;
+    if (source === "codex" && r.api_equiv_usd == null) ma.unpriced = (ma.unpriced || 0) + 1;
     ma.input_tokens += miss;
     ma.cache_read_tokens += hit;
     ma.output_tokens += comp;
     ma.total_tokens += miss + hit + comp;
+    if (source === "codex" && r.reasoning_tokens != null) {
+      // 推理是输出的子集，只做分类展示，不重复计入输出或总量。
+      ma.reasoning_tokens = (ma.reasoning_tokens || 0) + r.reasoning_tokens;
+      ma.reasoning_count = (ma.reasoning_count || 0) + 1;
+    }
     ma.credits += cr;
     ma.equiv_usd += usd;
     ma.steps += steps;
@@ -816,10 +847,17 @@ function adaptWbSlice(summary, winKey, granKey) {
     turnDetails.push({
       ts,
       model_id: mid,
-      pool: "wb",
-      source: "wb",
-      session_id: `wb:${sid}`,
+      pool: source,
+      source,
+      session_id: `${source}:${sid}`,
       session_short: shortId,
+      turn: r.turn,
+      ...(source === "codex" ? {
+        effort: r.effort ?? null,
+        speed: r.speed ?? null,
+        reasoning_tokens: r.reasoning_tokens ?? null,
+        unpriced: r.api_equiv_usd == null,
+      } : {}),
       input_tokens: miss,
       cache_read_tokens: hit,
       output_tokens: comp,
@@ -849,7 +887,7 @@ function adaptWbSlice(summary, winKey, granKey) {
         const den = sm.input_tokens + sm.cache_read_tokens;
         return { ...sm, cache_hit_pct: den > 0 ? (sm.cache_read_tokens / den) * 100 : 0 };
       });
-    const topModel = breakdown[0];
+    const topModel = source==="codex" ? breakdown.find(m=>!isCodexReview(m.model_id)) : breakdown[0];
     const den = sa.input_tokens + sa.cache_read_tokens;
     const isWorking = Boolean(sa.is_active || sa.work_state === "running");
     const sMeta = (sessMetaMap[sa.raw_sid] && typeof sessMetaMap[sa.raw_sid] === "object")
@@ -871,9 +909,9 @@ function adaptWbSlice(summary, winKey, granKey) {
       workspace_name: finalWs,
       last_ts: sa.last_ts,
       is_active: isWorking,
-      pool: "wb",
-      pools_used: ["wb"],
-      source: "wb",
+      pool: source,
+      pools_used: [source],
+      source,
       work_state: isWorking ? "running" : "idle",
       action_label: isWorking ? "生成中" : "",
       state_secs: 0,
@@ -891,6 +929,7 @@ function adaptWbSlice(summary, winKey, granKey) {
       cache_hit_pct: den > 0 ? (sa.cache_read_tokens / den) * 100 : 0,
       credits: sa.credits,
       equiv_usd: sa.equiv_usd,
+      unpriced: sa.unpriced || 0,
       context_tokens: ctxUsed,
       context_limit: ctxLimit,
       context_pct: ctxPct,
@@ -915,6 +954,7 @@ function adaptWbSlice(summary, winKey, granKey) {
     ? Number(s.active_secs)
     : computeClusterActiveSecs(requests);
   return {
+    cycle_aligned: cycleStart != null,
     granularity: gran,
     has_data: requests.length > 0,
     input_tokens: input,
@@ -941,6 +981,7 @@ function syncGemTabVisibility(enabled, totalTurns = 0, skipRefresh = false) {
   if (btn) btn.style.display = show ? "" : "none";
   if (!show && activePool === "gem") {
     activePool = "all";
+    restoreAllTab();
     document.querySelectorAll("#poolTabs .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.pool === "all");
     });
@@ -963,7 +1004,7 @@ function adaptGeminiSlice(gemSync, winKey, granKey) {
   } else if (winKey === "7d" || winKey === "cycle_7d" || winKey === "week") {
     cutoff = nowSec - 7 * 86400;
   } else if (winKey === "month" || winKey === "30d") {
-    cutoff = nowSec - 30 * 86400;
+    cutoff = wbWindowCutoff("month");
   } else if (winKey === "year") {
     cutoff = Math.floor(new Date(nowDate.getFullYear(), 0, 1).getTime() / 1000);
   } else {
@@ -1213,7 +1254,17 @@ function buildUnifiedInsights(agData, wbSummary, pool, winKey, granKey) {
       ...wb,
     };
   }
-  const ag = agData || {};
+  if (pool === "codex") return adaptCodexSlice(winKey, granKey);
+  let ag = agData || {};
+  if (pool === "all" && codexSource() && latestCodexLocal) {
+    const cx = adaptCodexSlice(winKey, ag.granularity || granKey);
+    ag = mergeUsageSlices(ag, cx, winKey, cx.granularity);
+  }
+  // Web text estimates belong in the model list. The KPI shows them separately.
+  if (pool === "all" && Number(latestGemSync?.total_turns || 0) > 0) {
+    const web = adaptGeminiSlice(latestGemSync, winKey, granKey);
+    ag = {...ag, models: [...(ag.models || []), ...web.models]};
+  }
   if (pool !== "all" || !wbTabEnabled) {
     return {
       ...ag,
@@ -1228,10 +1279,14 @@ function buildUnifiedInsights(agData, wbSummary, pool, winKey, granKey) {
 
   const resolvedGran = ag.granularity || wbResolveGranularity(winKey, granKey);
   const wb = adaptWbSlice(wbSummary, winKey, resolvedGran);
+  return mergeUsageSlices(ag, wb, winKey, resolvedGran);
+}
 
-  const input = Number(ag.input_tokens || 0) + wb.input_tokens;
-  const cache = Number(ag.cache_read_tokens || 0) + wb.cache_read_tokens;
-  const output = Number(ag.output_tokens || 0) + wb.output_tokens;
+function mergeUsageSlices(base, extra, winKey, resolvedGran) {
+
+  const input = Number(base.input_tokens || 0) + extra.input_tokens;
+  const cache = Number(base.cache_read_tokens || 0) + extra.cache_read_tokens;
+  const output = Number(base.output_tokens || 0) + extra.output_tokens;
   const total = input + cache + output;
   const hitDen = input + cache;
 
@@ -1263,10 +1318,11 @@ function buildUnifiedInsights(agData, wbSummary, pool, winKey, granKey) {
     b.output_tokens += Number(src.output_tokens || 0);
     b.total_tokens += Number(src.total_tokens || 0);
     b.equiv_usd += Number(src.equiv_usd || 0);
+    b.unpriced = (b.unpriced || 0) + Number(src.unpriced || 0);
     b.wb_credits += Number(src.wb_credits || 0);
   };
-  (Array.isArray(ag.series) ? ag.series : []).forEach(addBucket);
-  wb.series.forEach(addBucket);
+  (Array.isArray(base.series) ? base.series : []).forEach(addBucket);
+  extra.series.forEach(addBucket);
 
   const series = [...bucketMap.values()]
     .sort((a, b) => isDayOrMonth
@@ -1278,8 +1334,8 @@ function buildUnifiedInsights(agData, wbSummary, pool, winKey, granKey) {
     });
 
   const sessions = [
-    ...(Array.isArray(ag.sessions) ? ag.sessions : []),
-    ...wb.sessions,
+    ...(Array.isArray(base.sessions) ? base.sessions : []),
+    ...extra.sessions,
   ].sort((a, b) => {
     const aBusy = isBusyWorkState(a.work_state) || (!a.work_state && a.is_active) ? 1 : 0;
     const bBusy = isBusyWorkState(b.work_state) || (!b.work_state && b.is_active) ? 1 : 0;
@@ -1288,38 +1344,35 @@ function buildUnifiedInsights(agData, wbSummary, pool, winKey, granKey) {
   });
 
   const modelTotal = (m) => Number(m.total_tokens || (Number(m.input_tokens || 0) + Number(m.cache_read_tokens || 0) + Number(m.output_tokens || 0)));
-  const gemModels = (latestGemSync && Number(latestGemSync.total_turns || 0) > 0)
-    ? adaptGeminiSlice(latestGemSync, winKey, granKey).models
-    : [];
   const models = [
-    ...(Array.isArray(ag.models) ? ag.models : []),
-    ...wb.models,
-    ...gemModels,
+    ...(Array.isArray(base.models) ? base.models : []),
+    ...extra.models,
   ].sort((a, b) => (Number(b.equiv_usd || 0) - Number(a.equiv_usd || 0)) || (modelTotal(b) - modelTotal(a)));
 
   const turnDetails = [
-    ...(Array.isArray(ag.turn_details) ? ag.turn_details : []),
-    ...wb.turn_details,
+    ...(Array.isArray(base.turn_details) ? base.turn_details : []),
+    ...extra.turn_details,
   ].sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
 
   return {
-    ...ag,
+    ...base,
     pool: "all",
-    window: ag.window || winKey,
+    window: base.window || winKey,
     granularity: resolvedGran,
     cycle_aligned: false,
-    has_data: Boolean(ag.has_data) || wb.has_data,
+    has_data: Boolean(base.has_data) || extra.has_data,
     input_tokens: input,
     cache_read_tokens: cache,
     output_tokens: output,
     total_tokens: total,
     cache_hit_pct: hitDen > 0 ? (cache / hitDen) * 100 : 0,
-    cache_drop_count: Number(ag.cache_drop_count || 0) + wb.cache_drop_count,
-    turns: Number(ag.turns || 0) + wb.turns,
-    active_secs: Number(ag.active_secs || 0) + Number(wb.active_secs || 0),
-    equiv_usd: Number(ag.equiv_usd || 0) + wb.equiv_usd,
-    wb_credits: wb.wb_credits,
-    task_count: Number(ag.task_count || 0) + wb.task_count,
+    cache_drop_count: Number(base.cache_drop_count || 0) + extra.cache_drop_count,
+    turns: Number(base.turns || 0) + extra.turns,
+    active_secs: Number(base.active_secs || 0) + Number(extra.active_secs || 0),
+    equiv_usd: Number(base.equiv_usd || 0) + extra.equiv_usd,
+    pool_badges: { ...base.pool_badges, ...extra.pool_badges },
+    wb_credits: Number(base.wb_credits || 0) + extra.wb_credits,
+    task_count: Number(base.task_count || 0) + extra.task_count,
     series,
     sessions,
     models,
@@ -1364,6 +1417,7 @@ function syncWbTabVisibility(enabled, skipRefresh = false) {
   if (tab) tab.style.display = wbTabEnabled ? "" : "none";
   if (!wbTabEnabled && activePool === "wb") {
     activePool = "all";
+    restoreAllTab();
     document.querySelectorAll("#poolTabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.pool === "all"));
     syncWinTabsState();
     refreshInsights();
@@ -1375,6 +1429,7 @@ function syncWbTabVisibility(enabled, skipRefresh = false) {
 }
 
 function renderActiveTab(d) {
+  if (activePool==="all" && isAnalysis(activeTab)) restoreAllTab();
   saveMountedScrollPositions();
   const hint = document.getElementById("subHint");
   const privBtn = document.getElementById("btnPrivacyToggle");
@@ -1388,15 +1443,16 @@ function renderActiveTab(d) {
     }
     renderFlowTab(d);
   } else if (activeTab === "models") {
-    hint.textContent = "点击模型行左侧箭头展开逐轮明细（未命中 · 缓存命中 · 输出）";
+    hint.textContent = "展开查看明细 · 未命中、缓存命中与输出";
     if (privBtn) privBtn.style.display = "none";
+    if (activePool === "codex") hint.textContent = "展开查看调用明细 · 推理已计入输出";
     renderModelsTab(d);
   } else if (activeTab === "estimate") {
     hint.textContent = activePool === "wb"
       ? "积分池三项费率、实测倍率与各档位可用 Token 上限"
       : (activePool === "gem"
           ? "基于云端对话与思考文本估算"
-          : "基于三项独立回归的每 1M Token 消耗与 5h/7d 容量预估");
+          : "按周期估算满池容量与每百万 Token 消耗");
     if (privBtn) privBtn.style.display = "none";
     renderEstimateTab(d);
   } else {
@@ -1404,14 +1460,17 @@ function renderActiveTab(d) {
       ? "每日每模型实测倍率折线与官方标称对比 · 防隐性涨价监控"
       : (activePool === "gem"
           ? ""
-          : "实测美元容量与模型等效容量按天走势");
+          : "按天对比满池容量 · 点击图例可切换曲线");
     if (privBtn) privBtn.style.display = "none";
-    renderHistoryTab(d);
+    if (activePool === "codex") {
+      renderCodexHistory(d);
+    } else renderHistoryTab(d);
   }
   updateBackTopButton();
 }
 
 function applyUnifiedRender() {
+  if (activePool === "codex") syncWinTabsState();
   const unified = buildUnifiedInsights(latestInsights, latestWbSummary, activePool, activeWin, activeGran);
   latestUnified = unified;
   renderKPIs(unified);
@@ -1441,6 +1500,12 @@ async function refreshInsights() {
   const seq = ++insightsReqSeq;
   const reqPool = activePool;
   try {
+    if (reqPool === "codex" || reqPool === "all") await refreshCodexLocal();
+    if (activePool !== reqPool) return;
+    if (reqPool === "codex") {
+      applyUnifiedRender();
+      return;
+    }
     if (reqPool === "gem") {
       const gSync = await invoke("get_gemini_sync_summary").catch(() => null);
       if (seq !== insightsReqSeq || activePool !== "gem") return;
@@ -1551,21 +1616,22 @@ function renderPricingModal(pricing) {
       footLinks.innerHTML = `<button type="button" class="tool-btn" data-ext-url="https://www.exchangerate-api.com/">ExchangeRate-API (open.er-api.com)</button>`;
       if (footHint) footHint.textContent = "实时汇率失败时保留上次成功值";
     } else {
-      const offList = Array.isArray(pricing.official_sources) && pricing.official_sources.length > 0
-        ? pricing.official_sources
-        : [{
-            provider: "google",
-            name: "Google AI Studio 官方定价",
-            url: "https://aistudio.google.com/docs/pricing",
-            ok: false,
-            models_count: 0,
-            fallback_note: "尚未同步 Google AI Studio 官方定价，当前使用后续聚合/内置参考价",
-          }];
+      const sources = pricing.official_sources || [];
+      const offList = [
+        ["google","Google","https://aistudio.google.com/docs/pricing"],
+        ["openai","OpenAI","https://developers.openai.com/api/docs/pricing"],
+        ["anthropic","Anthropic","https://platform.claude.com/docs/en/about-claude/pricing"],
+        ["bigmodel","智谱国内","https://docs.bigmodel.cn/cn/guide/start/pricing"],
+        ["zai","Z.AI 国际","https://docs.z.ai/guides/overview/pricing"]
+      ].map(([provider,name,url]) => {
+        const s = sources.find(x=>x.provider===provider || x.url===url);
+        return {...s,provider,name,url,pending:!s};
+      });
       const offButtons = offList.map((src) => {
         const shortName = String(src.name || "官方定价").replace(/\s*定价$/, "");
-        const badge = src.ok
+        const badge = src.pending ? " · 待同步" : src.ok
           ? `<span style="color:var(--c-ok-txt);margin-left:3px;">✓ ${Number(src.models_count || 0)}</span>`
-          : `<span style="color:var(--c-warn-txt);margin-left:3px;" title="${esc(src.fallback_note || "官方定价获取失败，当前使用后续聚合/内置参考价")}">⚠ 降级</span>`;
+          : `<span style="color:var(--c-warn-txt);margin-left:3px;" title="${esc(src.fallback_note || "官方定价获取失败，当前使用后续聚合/内置参考价")}">${src.models_count?"缓存":"备用"}</span>`;
         return `<button type="button" class="tool-btn" style="padding:2px 7px;white-space:nowrap;" data-ext-url="${esc(src.url || "https://aistudio.google.com/docs/pricing")}">${esc(shortName)}${badge}</button>`;
       });
       footLinks.innerHTML = [
@@ -1574,14 +1640,20 @@ function renderPricingModal(pricing) {
         `<button type="button" class="tool-btn" style="padding:2px 7px;white-space:nowrap;" data-ext-url="https://openrouter.ai/models">OpenRouter</button>`,
       ].join("");
       if (footHint) {
-        footHint.textContent = "单位: $/1M Tokens · 官方优先";
+        footHint.textContent = "每百万 Token · 官方优先";
         footHint.style.whiteSpace = "nowrap";
         footHint.style.flexShrink = "0";
       }
     }
   }
 
-  const rawList = Array.isArray(pricing.prices) ? pricing.prices : [];
+  const rawList = Array.isArray(pricing.prices) ? [...pricing.prices] : [];
+  for (const [key,rates] of Object.entries(pricing.tables?.openai?.rates||{})) {
+    const [id,tier,context]=key.split("|");
+    if (!context || (tier==="standard" && context==="short")) continue;
+    const suffix=[tier==="standard"?"标准":tier.toUpperCase(),context==="long"?"长上下文":"短上下文"].join(" · ");
+    rawList.push({model_key:key,display_name:id+" · "+suffix,input_per_m:rates[0],cache_read_per_m:rates[1],output_per_m:rates[2]});
+  }
   const vendorOrder = VENDOR_ORDER;
   const vendorCounts = new Map();
   rawList.forEach((p) => {
@@ -1687,16 +1759,103 @@ function renderPricingModal(pricing) {
 }
 
 /* ==================== 事件绑定 ==================== */
-document.getElementById("poolTabs").addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-pool]");
+const analysisPicker = document.getElementById("analysisPicker");
+let allReturnTab = "flow";
+let lastAnalysisPool = "";
+try { lastAnalysisPool = localStorage.getItem("lq.insights.lastAnalysisPool") || ""; } catch {}
+const isAnalysis = tab => tab === "history" || tab === "estimate";
+function updateTab(tab) {
+  activeTab=tab;
+  document.querySelectorAll("#subTabs [data-tab]").forEach(b=>b.classList.toggle("active",b.dataset.tab===tab));
+  if (activePool==="all" && !isAnalysis(tab)) allReturnTab=tab;
+  if (isAnalysis(tab) && activePool!=="all" && enabledAnalysisButtons().some(b=>b.dataset.pool===activePool) && lastAnalysisPool!==activePool) {
+    lastAnalysisPool=activePool;
+    try { localStorage.setItem("lq.insights.lastAnalysisPool",activePool); } catch {}
+  }
+}
+function restoreAllTab() {
+  analysisPicker.hidden=true;
+  if (isAnalysis(activeTab)) updateTab(allReturnTab);
+  syncWinTabsState();
+}
+function enabledAnalysisButtons() {
+  const flags={ag_gem:"show_ag_gemini",ag_cg:"show_ag_cg",codex:"show_codex",wb:"show_workbuddy",gem:"show_gemini"};
+  return [...document.querySelectorAll("#poolTabs [data-pool]")].filter(b=>{
+    const k=b.dataset.pool;
+    if (!flags[k] || b.style.display==="none" || b.disabled) return false;
+    if (k==="gem") return latestConfig?.gemini_sync_enabled || latestConfig?.show_gemini!==false;
+    if (latestConfig?.[flags[k]]===false) return false;
+    return k==="wb" || !latestSnap || latestSnap.sources?.some(s=>s.id===k);
+  });
+}
+function openAnalysis(tab, pool) {
+  analysisPicker.hidden=true;
+  if (!enabledAnalysisButtons().some(b=>b.dataset.pool===pool)) return showToast("该来源已停用，请重新选择");
+  saveMountedScrollPositions();
+  selectInsightsPool(pool,true);
+  updateTab(tab);
+  document.getElementById("bottomBody").replaceChildren();
+  if (pool==="codex") applyUnifiedRender();
+  refreshInsights();
+}
+function chooseAnalysisPool(btn) {
+  const choices=enabledAnalysisButtons();
+  if (!choices.length) return showToast("暂无可分析的额度池，请先启用数据源");
+  const last=choices.find(b=>b.dataset.pool===lastAnalysisPool);
+  if (last || choices.length===1) return openAnalysis(btn.dataset.tab,(last||choices[0]).dataset.pool);
+  if (!analysisPicker.hidden && analysisPicker.dataset.tab===btn.dataset.tab) {
+    analysisPicker.hidden=true;
+    return;
+  }
+  analysisPicker.dataset.tab=btn.dataset.tab;
+  analysisPicker.replaceChildren(...choices.map(src=>{
+    const option=document.createElement("button");
+    option.type="button";
+    option.dataset.choice=src.dataset.pool;
+    option.innerHTML=src.innerHTML;
+    option.onclick=()=>openAnalysis(btn.dataset.tab,src.dataset.pool);
+    return option;
+  }));
+  analysisPicker.hidden=false;
+  const rect=btn.getBoundingClientRect();
+  analysisPicker.style.left=Math.max(8,Math.min(rect.left,innerWidth-analysisPicker.offsetWidth-8))+"px";
+  analysisPicker.style.top=(rect.bottom+analysisPicker.offsetHeight+8<innerHeight ? rect.bottom+5 : Math.max(8,rect.top-analysisPicker.offsetHeight-5))+"px";
+  analysisPicker.querySelector("button").focus({preventScroll:true});
+}
+document.addEventListener("pointerdown",e=>{
+  if (!e.target.closest("#analysisPicker,#subTabs")) analysisPicker.hidden=true;
+});
+
+function selectInsightsPool(pool, boot = false) {
+  const btn = Array.from(document.querySelectorAll("#poolTabs [data-pool]"))
+    .find(b => b.dataset.pool === pool && b.style.display !== "none");
   if (!btn) return;
+  if (!boot && activePool === "codex" && pool === activePool) return;
+  if (activePool === "codex" || btn.dataset.pool === "codex" || isAnalysis(activeTab)) {
+    saveMountedScrollPositions();
+    unpinAllChartTooltips();
+    document.getElementById("bottomBody").replaceChildren();
+  }
+  if (activePool==="all" && !isAnalysis(activeTab)) allReturnTab=activeTab;
   activePool = btn.dataset.pool;
+  analysisPicker.hidden=true;
+  if (activePool==="all") restoreAllTab();
+  else if(isAnalysis(activeTab)) updateTab(activeTab);
+  if (activePool === "codex") stopFlowFiberAnim();
+  syncCodexView();
   flowPoolHighlight = "all";
   focusedSessionId = "";
   selectedInstanceId = "";
   document.querySelectorAll("#poolTabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.pool === activePool));
   syncWinTabsState();
+  if (boot) return;
+  if (activePool === "codex") applyUnifiedRender();
   refreshInsights();
+}
+
+document.getElementById("poolTabs").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-pool]");
+  if (btn) selectInsightsPool(btn.dataset.pool);
 });
 
 document.getElementById("winTabs").addEventListener("click", (e) => {
@@ -1722,8 +1881,9 @@ document.getElementById("subTabs").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-tab]");
   if (!btn) return;
   saveMountedScrollPositions();
-  activeTab = btn.dataset.tab;
-  document.querySelectorAll("#subTabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === activeTab));
+  if (activePool==="all" && isAnalysis(btn.dataset.tab)) return chooseAnalysisPool(btn);
+  analysisPicker.hidden=true;
+  updateTab(btn.dataset.tab);
   if (latestUnified) renderActiveTab(latestUnified);
 });
 
@@ -1758,8 +1918,21 @@ exportPop.addEventListener("click", async (e) => {
   if (!btn) return;
   exportPop.classList.remove("open");
   try {
-    const path = await invoke("export_telemetry_data", { format: btn.dataset.fmt });
-    showToast(`已导出：${path}`);
+    const format = btn.dataset.fmt;
+    let path;
+    if (btn.hasAttribute("data-filtered")) {
+      const all = latestUnified?.models || [];
+      const rows = (activeTab==="models" ? filterModelRows(all) : all).map(m=>({
+        pool:m.pool||m.source||activePool,model:m.model_id||m.display_name||"—",records:m.turns||0,
+        input:m.input_tokens||0,cached:m.pool==="gem"?null:m.cache_read_tokens??null,output:m.output_tokens||0,
+        reasoning:m.reasoning_tokens??null,reasoning_records:m.reasoning_count||0,
+        api_usd:m.pool==="gem"||m.unpriced===m.turns?null:m.equiv_usd??null,
+        unpriced:m.unpriced||0,credits:m.pool==="wb"?m.credits??null:null,
+      }));
+      if (!rows.length) return showToast("当前筛选没有模型记录");
+      path = await invoke("export_filtered_models",{period:latestUnified.window||activeWin,format,rows});
+    } else path = await invoke("export_telemetry_data", { format });
+    if (path) showToast(`已导出：${path}`);
   } catch (err) {
     showToast(typeof err === "string" ? err : "导出失败");
   }
@@ -1895,6 +2068,9 @@ window.unpinAllChartTooltips = () => {
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if (document.getElementById("ruleDialog")?.open) return;
+    if (!analysisPicker.hidden) { analysisPicker.hidden=true; document.querySelector(`#subTabs [data-tab="${analysisPicker.dataset.tab}"]`)?.focus(); return; }
+    if (document.getElementById("forecastDialog").open) return;
     if (rateModal.classList.contains("open")) {
       rateModal.classList.remove("open");
       return;
@@ -1973,6 +2149,7 @@ bindThemeSync({
       currentMaterial = window.applyWindowMaterial(cfg.window_material, glass);
     }
     if (cfg) {
+      latestConfig={...latestConfig,...cfg};
       glass?.setColorScheme(cfg.color_scheme || "system");
       if (typeof cfg.show_workbuddy === "boolean") {
         syncWbTabVisibility(cfg.show_workbuddy);
@@ -1993,11 +2170,21 @@ if (window.__TAURI__) {
   listen("quota-updated", (e) => {
     if (e.payload) {
       latestSnap = e.payload;
+      syncCodexTab();
+      if (activePool === "codex" && !isWindowHidden) {
+        refreshInsights();
+        return;
+      }
     }
     if (!isWindowHidden) scheduleRefreshInsights(300);
   });
   listen("work-status-updated", (e) => {
-    if (e.payload) latestWorkSummary = e.payload;
+    const changed = codexWorkChanged(latestWorkSummary?.by_source?.codex, e.payload?.by_source?.codex);
+    latestWorkSummary = e.payload || null;
+    if (changed && !isWindowHidden && ["codex", "all"].includes(activePool)) {
+      refreshInsights();
+      return;
+    }
     if (!isWindowHidden) scheduleRefreshInsights(400);
   });
   listen("telemetry-updated", () => {
@@ -2039,12 +2226,12 @@ if (window.__TAURI__) {
     if (!isWindowHidden) applyUnifiedRender();
   });
 
-  async function loadInsightsBootData() {
-    const reqPool = activePool;
+  async function loadInsightsBootData(requestedPool) {
+    const reqPool = requestedPool || activePool;
     const [cfgRes, snapRes, insRes, workRes, wbRes, wbBillRes, gemSyncRes, priceRes] = await Promise.allSettled([
       invoke("get_config"),
       invoke("get_quota_snapshot"),
-      (reqPool === "wb" || reqPool === "gem")
+      (reqPool === "wb" || reqPool === "gem" || reqPool === "codex")
         ? Promise.resolve(null)
         : invoke("get_insights_data", { pool: reqPool, window: activeWin, granularity: activeGran }),
       invoke("get_live_work_summary"),
@@ -2087,17 +2274,26 @@ if (window.__TAURI__) {
     }
     if (snapRes.status === "fulfilled" && snapRes.value) {
       latestSnap = snapRes.value;
+      syncCodexTab();
+      if (requestedPool) selectInsightsPool(requestedPool, true);
+      await refreshCodexLocal();
     }
-    if (insRes.status === "fulfilled" && insRes.value) {
+    if (activePool !== reqPool && !["wb", "gem", "codex"].includes(activePool)) {
+      await refreshInsights();
+      return;
+    }
+    if (insRes.status === "fulfilled" && insRes.value && activePool === reqPool) {
       latestInsights = insRes.value;
     }
-    if (latestInsights || latestWbSummary) {
+    if (latestInsights || latestWbSummary || latestGemSync || activePool === "codex" || latestCodexLocal) {
       applyUnifiedRender();
     }
   }
 
   listenWin("window-hidden", () => {
     isWindowHidden = true;
+    analysisPicker.hidden=true;
+    document.getElementById("forecastDialog").close();
     reopenSeq++;
     rateModal?.classList.remove("open");
     exportPop?.classList.remove("open");
@@ -2109,6 +2305,7 @@ if (window.__TAURI__) {
   listenWin("window-reopen", async () => {
     const seq = ++reopenSeq;
     isWindowHidden = false;
+    codexReadAt = 0;
     await loadInsightsBootData();
     if (isWindowHidden || seq !== reopenSeq) return;
     startInsightsTimers();
@@ -2140,8 +2337,10 @@ if (window.__TAURI__) {
     }, 120);
   });
 
-  (async () => {
-    await loadInsightsBootData();
+  // The tab renderers load after core.js. A fast cached response can otherwise
+  // arrive before the requested pool has a renderer on first open.
+  document.addEventListener("DOMContentLoaded", async () => {
+    await loadInsightsBootData(window.__LQ_INITIAL_POOL__);
     if (isWindowHidden) {
       stopInsightsTimers();
       glass?.pause();
@@ -2164,5 +2363,5 @@ if (window.__TAURI__) {
     }
     await invoke("reveal_insights_window", { height: 640 }).catch(() => {});
     requestAnimationFrame(rerenderChartsForTheme);
-  })();
+  }, { once: true });
 }

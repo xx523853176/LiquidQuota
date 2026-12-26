@@ -1,8 +1,9 @@
 /* ==================== Tab 3: 额度预估（insights-tab-estimate.js） ==================== */
 let wbEstSubTab = "rates";
 const CAP_POOL_META = {
+  codex: { name:"Codex", short:"Codex", color:"var(--c-codex)" },
   ag_gem: { name: "AGY·Gemini", short: "AGY·Gem", color: "var(--c-gem)" },
-  ag_cg: { name: "AGY·C&G", short: "AGY·C&G", color: "var(--c-cg)" },
+  ag_cg: { name: "AGY·Claude", short: "AGY·Claude", color: "var(--c-cg)" },
 };
 
 function getCapPoolMeta(pid) {
@@ -31,37 +32,63 @@ function fmtRatePerM(v, suffix = "", emptyTip = "") {
   return `${str}${suffix}`;
 }
 
-function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "", displayRSquared = null) {
+function capacityCard(pid, heading, slots) {
+  const meta = getCapPoolMeta(pid);
+  return `<div class="cap-mini"><div class="cap-mini-head">
+    <span class="cap-mini-name"><span class="source-logo" aria-hidden="true" style="color:${meta.color}">${window.LQCommon.logoSvg(pid)}</span>${esc(meta.name)}</span>
+    ${heading}</div>
+    <div class="cap-mini-dual" style="grid-template-columns:repeat(${slots.length},minmax(0,1fr))">
+      ${slots.map(s=>`<div class="cap-slot" title="${esc(s.tip)}">
+        <div class="cap-slot-top"><span class="cap-slot-lbl">${esc(s.label)} 容量</span><span class="cap-slot-val">${esc(s.value)}</span></div>
+        <div class="cap-slot-sub">${esc(s.hint)}</div></div>`).join("")}
+    </div></div>`;
+}
+
+function renderRateHead(period, windows) {
+  const cols = [["未命中","未命中输入"],["缓存命中","缓存命中输入"],["输出","输出"],["综合消耗","按 95% 缓存命中、1% 输出折算的"]];
+  return `${cols.map(([label, detail]) => `<th title="每 100 万${detail} Token 消耗的 ${esc(period)} 额度百分比"><div class="th-dual"><span>${label}</span><span class="th-sub">${esc(period)}(%)/1MToken</span></div></th>`).join("")}
+    <th title="相对池内基准模型的综合消耗倍率">综合倍率</th>
+    ${windows.map(p=>`<th title="按标准配比折算满额 Token。等效费用优先按实际用量配比估算，具体依据见单元格。">单模型 ${esc(p)} 预估容量</th>`).join("")}
+    <th>拟合度</th>`;
+}
+
+function rateMultiplier(value, baseline, tip) {
+  if (value == null) return "—";
+  const cls = baseline ? "base" : value >= 3 ? "high" : "gt";
+  return `<span class="mult-pill ${cls}" title="${esc(tip)}">${baseline ? "基准 " : ""}${Number(value).toFixed(2)}×</span>`;
+}
+
+function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "", displayRSquared = null, validationError = null) {
   const samples = Number(fitSamples || 0);
-  const shownRaw = (displayRSquared !== null && displayRSquared !== undefined && Number.isFinite(Number(displayRSquared)))
-    ? displayRSquared
-    : rSquared;
-  if (shownRaw === null || shownRaw === undefined || !Number.isFinite(Number(shownRaw)) || samples <= 0) {
-    if (samples >= 6) {
-      const failTip = fitMode === "composite_only"
-        ? `已采集 ${samples} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
-        : `已采集 ${samples} 次有效样本，因样本退化暂无法完成拟合`;
-      return `<span class="fit-badge none" title="${esc(failTip)}">暂无法拟合</span>`;
-    }
-    const emptyTip = fitMode === "composite_only"
-      ? `已采集 ${samples} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
-      : `当前已采集 ${samples}/6 次有效样本（满 6 次后自动反推三项单价与拟合度）`;
-    return `<span class="fit-badge none" title="${esc(emptyTip)}">待拟合 (${samples}/6)</span>`;
+  const valid = n => n != null && Number.isFinite(Number(n));
+  const r2 = valid(rSquared) ? Number(rSquared).toFixed(2) : null;
+  const display = displayRSquared ?? rSquared;
+  const pct = valid(display) && samples > 0 ? Math.round(Math.max(0,Math.min(1, Number(display)))*100)+"%" : null;
+  const error = Number.isFinite(validationError) ? (validationError*100).toFixed(1)+"%" : null;
+  const mode = ({price_scale:"按价折算", joint:"联合推断", composite_only:"综合估算", prior_ratio:"价格比例辅助"})[fitMode] || "三项拟合";
+  let label = pct ? pct+" · "+samples+" 组" : samples>=6 ? "暂无法拟合" : "待拟合 "+samples+"/6";
+  let note = "根据未命中输入、缓存命中和输出的用量，分别估计三项消耗。";
+  if (fitMode==="price_scale") {
+    label="按价折算";
+    note="不到 6 组，暂按参考单价的比例拆分三项消耗。";
+  } else if (fitMode==="joint") {
+    label="联合推断";
+    note="用不同模型的混合比例推算综合消耗，并用后续区间检验。三项消耗暂时无法单独验证。";
+  } else if (fitMode==="composite_only") {
+    if (!pct && samples) label="综合估算";
+    note="输入、缓存和输出的占比变化较小，目前只能估算综合消耗。";
+  } else if (fitMode==="prior_ratio") {
+    note="各组的用量配比接近，三项消耗参考了 API 单价比例。";
+  } else if (!pct) {
+    note=samples<6 ? "至少需要 6 组有效样本才能尝试三项拟合。" : "现有样本无法可靠区分三项消耗，等待更多不同配比的记录。";
   }
-  const dispR2 = Math.max(0, Math.min(1, Number(shownRaw)));
-  const statR2 = (rSquared !== null && rSquared !== undefined && Number.isFinite(Number(rSquared)))
-    ? Math.max(0, Math.min(1, Number(rSquared)))
-    : dispR2;
-  const pct = Math.round(dispR2 * 100);
-  const cls = fitConfidence === "high" ? "high" : (fitConfidence === "medium" ? "med" : "low");
-  const dualTip = `统计拟合度 R² = ${statR2.toFixed(2)} · 稳健吻合度 = ${Math.round(dispR2 * 100)}%`;
-  if (fitMode === "prior_ratio") {
-    const tip = `${dualTip}（官方比例估算）· 基于 ${samples} 次样本拟合`;
-    const priorTip = "缓存命中率高度接近或样本呈台阶分布，已采用官方定价比例先验中心岭回归估算三项单价";
-    return `<div class="fit-cell-stack"><span class="fit-badge ${cls}" title="${esc(tip)}">${pct}% (${samples})</span><span class="fit-prior-tag" title="${esc(priorTip)}">官方比例估算</span></div>`;
+  if (r2!=null && pct && Math.abs(Number(r2)*100-parseFloat(pct))>20) {
+    note+=" 各组扣额差别很小时，R² 可能偏低。吻合度反映过去的偏差，判断预测效果请看回测误差。";
   }
-  const modeTag = fitMode === "composite_only" ? "（综合实测）" : "";
-  return `<span class="fit-badge ${cls}" title="${esc(`${dualTip}${modeTag} · 基于 ${samples} 次样本拟合`)}">${pct}% (${samples})</span>`;
+  const cls = pct ? (fitConfidence==="high"?"high":fitConfidence==="medium"?"med":"low") : "none";
+  const data=esc(JSON.stringify({mode,samples,pct,r2,error,note}));
+  return `<button type="button" class="fit-toggle" aria-label="${esc(label)}，拟合详情" aria-expanded="false" data-fit="${data}">
+    <span class="fit-badge ${cls}">${esc(label)}<svg width="8" height="6" viewBox="0 0 8 6" aria-hidden="true"><path d="M1 1.5 4 4.5 7 1.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></span></button>`;
 }
 
 function fmtEstCapCell(tok, usd, pool) {
@@ -81,6 +108,7 @@ function staleDaysFromTs(ts) {
 function renderEstimateTab(d) {
   stopFlowFiberAnim();
   saveMountedScrollPositions();
+  if (activePool === "codex") return renderCodexEstimate(d);
   if (activePool === "gem") {
     const qm = getPoolQuotaMetrics("gem");
     const curStr = qm.cur !== null ? `${qm.cur.toFixed(1)}%` : "—";
@@ -115,7 +143,7 @@ function renderEstimateTab(d) {
           }
           return `
             <tr>
-              <td title="${esc(m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:var(--c-gem-web)"></span>${nameHtml}</td>
+              <td title="${esc(m.model_id)}"><span class="source-logo" aria-hidden="true" style="margin-right:5px;color:var(--c-gem-web)">${window.LQCommon.logoSvg("gem")}</span>${nameHtml}</td>
               <td>${mTurns}</td>
               <td>${fmtTok(inTok)}</td>
               <td>${fmtTok(outTok)}</td>
@@ -130,7 +158,7 @@ function renderEstimateTab(d) {
         <div class="cap-top-row">
           <div class="cap-mini est-active">
             <div class="cap-mini-head">
-              <span class="cap-mini-name"><span class="pool-dot" style="background:var(--c-gem-web)"></span>Gemini</span>
+              <span class="cap-mini-name"><span class="source-logo" aria-hidden="true" style="color:var(--c-gem-web)">${window.LQCommon.logoSvg("gem")}</span>Gemini</span>
               <span class="pc-badge ${badgeCls}">${badgeTxt}</span>
             </div>
             <div class="cap-mini-dual" style="grid-template-columns:repeat(3,minmax(0,1fr));">
@@ -178,39 +206,25 @@ function renderEstimateTab(d) {
             </table>
           </div>
         </div>
-        <div class="formula-strip">
-          <span>估算口径 · 按文本与思考内容估算，不含服务端缓存，同步完整后自动更新</span>
-          <span class="est-sec-sub">自动校准</span>
-        </div>
+        <button type="button" class="forecast-line" id="poolForecast" hidden></button>
       </div>
     `;
+    ForecastPanel.mount(document.getElementById("poolForecast"), "gem");
     restoreTabScroll("estimate");
     return;
   }
   const showAg = activePool !== "wb";
-  const showWb = activePool === "wb" || (activePool === "all" && wbTabEnabled);
+  const showWb = activePool === "wb";
   const caps5h = d?.pool_caps || {};
   const capsWk = d?.pool_caps_weekly || {};
 
-  const discoveredPools = showAg
-    ? (activePool === "ag_gem" || activePool === "ag_cg" ? [activePool] : ["ag_gem", "ag_cg"])
-    : [];
-  if (activePool === "all") {
-    for (const k of [...Object.keys(caps5h), ...Object.keys(capsWk)]) {
-      if (k && k !== "wb" && !discoveredPools.includes(k)) discoveredPools.push(k);
-    }
-  }
-
-  const availPools = [...discoveredPools];
-  if (showWb) availPools.push("wb");
-  if (activePool === "all") {
-    if (!availPools.includes(estFocusPool)) {
-      estFocusPool = availPools[0] || "ag_gem";
-    }
-  }
-  const resolvedEstPool = activePool === "all" ? estFocusPool : activePool;
+  const discoveredPools = showAg ? [activePool] : [];
+  const resolvedEstPool = activePool;
 
   const capValStr = (c, isWeekly = false, pool = "") => {
+    if(c?.fee_check?.usd>0 && !c.est_capacity_usd) return c.fee_check.level+" "+formatMoney(c.fee_check.usd,{pool});
+    if(c?.price_since>0 && !c.est_capacity_usd) return "新价采集中";
+    if(c?.est_capacity_usd>0) return "≈ "+formatMoney(c.est_capacity_usd,{pool});
     if (!isCapQualified(c)) {
       const cnt = Number(c?.total_samples || 0);
       const sumPct = Number(c?.total_sum_pct || 0);
@@ -227,7 +241,7 @@ function renderEstimateTab(d) {
   const capPlanLabel = (c) => {
     if (!c || !c.plan) return "";
     const epochTxt = Number(c.plan_epoch || 0) > 1 ? ` · 纪元 ${c.plan_epoch}` : "";
-    return `套餐 ${esc(c.plan)}${epochTxt}`;
+    return `套餐 ${c.plan}${epochTxt}`;
   };
   const fmtWinStart = (ymd) => {
     const s = String(ymd || "").trim();
@@ -238,7 +252,12 @@ function renderEstimateTab(d) {
     return "近 7 天";
   };
   const capSubStr = (c, isWeekly = false) => {
-    const planTxt = capPlanLabel(c);
+    const check=c?.fee_check;
+    const planTxt = [capPlanLabel(c), c?.price_since>Date.now()/1000-14*86400 ? new Date(c.price_since*1000).toLocaleDateString("zh-CN")+" 起按新价" : ""].filter(Boolean).join(" · ");
+    if (check && (check.count>=2 || c.price_since)) {
+      const quality=check.level==="回测偏差大"?"待复核":check.level;
+      return [planTxt, "近 14 天 "+check.count+" 组",quality, check.error!=null?"误差 "+(check.error*100).toFixed(1)+"%":""].filter(Boolean).join(" · ");
+    }
     const winTxt = fmtWinStart(c?.window_start_ymd);
     const totalCnt = Number(c?.total_samples || 0);
     const winCnt = Number(c?.window_samples || 0) > 0 ? Number(c.window_samples) : totalCnt;
@@ -257,6 +276,7 @@ function renderEstimateTab(d) {
     const totalCnt = Number(c?.total_samples || 0);
     const winCnt = Number(c?.window_samples || 0) > 0 ? Number(c.window_samples) : totalCnt;
     const totalSuffix = totalCnt > winCnt ? ` · 累计 ${totalCnt} 次校准` : "";
+    if (c?.fee_check?.count>=2) return capSubStr(c,isWeekly)+" · 累计 "+c.fee_check.steps+" 个步长，每步 "+c.fee_check.tick+" 个百分点"+totalSuffix;
     if (isCapQualified(c)) return `${capSubStr(c, isWeekly)}${totalSuffix}`;
     const sumPct = Number(c?.total_sum_pct || 0).toFixed(1);
     const threshDesc = isWeekly
@@ -266,7 +286,6 @@ function renderEstimateTab(d) {
   };
 
   const agCardsHtml = discoveredPools.map((pid) => {
-    const meta = getCapPoolMeta(pid);
     const c5 = caps5h[pid] || {};
     const c7 = capsWk[pid] || {};
     const kVal = Number(c7.ratio_5h_7d_k || 0);
@@ -280,32 +299,14 @@ function renderEstimateTab(d) {
       : ((t5 > 0 && t7 > 0) ? (t7 / t5) : 0);
     const kRefTxt = kVal > 0 ? ` · 同步掉电参考倍率 K = ${kVal.toFixed(2)}x` : "";
     const ratioTip = actualRatio > 0
-      ? `实际容量比来源于 5h 与 7d 各自独立实测${kRefTxt} · 大步长窗口已采集 ${wCnt}/2`
+      ? `按 5h 与 7d 容量结果计算，周容量可能含联动推算${kRefTxt} · 大步长窗口已采集 ${wCnt}/2`
       : `5h / 7d 容量联动倍率 K · 高精度大步长窗口已采集 ${wCnt}/2 个（单窗累计 ≥15% 计 1 次，满 2 次后优先采用窗口级联动）`;
-    const kHtml = actualRatio > 0
-      ? `<span class="est-sec-sub" title="${esc(ratioTip)}">7d/5h ≈ ${actualRatio.toFixed(2)}x</span>`
-      : (kVal > 0
-          ? `<span class="est-sec-sub" title="${esc(ratioTip)}">7d/5h 倍率 ${kVal.toFixed(2)}x</span>`
-          : `<span class="est-sec-sub" title="${esc(ratioTip)}">窗口联动 ${wCnt}/2</span>`);
-    const isCardAct = activePool === "all" && resolvedEstPool === pid;
-    return `
-      <div class="cap-mini ${isCardAct ? "est-active" : ""}" ${activePool === "all" ? `data-est-pool="${esc(pid)}"` : ""}>
-        <div class="cap-mini-head">
-          <span class="cap-mini-name"><span class="pool-dot" style="background:${meta.color}"></span>${esc(meta.name)}</span>
-          ${kHtml}
-        </div>
-        <div class="cap-mini-dual">
-          <div class="cap-slot" title="${esc(capSlotTip(c5, false))}">
-            <div class="cap-slot-top"><span class="cap-slot-lbl">5h 容量</span><span class="cap-slot-val">${capValStr(c5, false, pid)}</span></div>
-            <div class="cap-slot-sub" title="${esc(capSlotTip(c5, false))}">${capSubStr(c5, false)}</div>
-          </div>
-          <div class="cap-slot" title="${esc(capSlotTip(c7, true))}">
-            <div class="cap-slot-top"><span class="cap-slot-lbl">7d 容量</span><span class="cap-slot-val">${capValStr(c7, true, pid)}</span></div>
-            <div class="cap-slot-sub" title="${esc(capSlotTip(c7, true))}">${capSubStr(c7, true)}</div>
-          </div>
-        </div>
-      </div>
-    `;
+    const ratioLabel = actualRatio > 0 ? `7d/5h ≈ ${actualRatio.toFixed(2)}×`
+      : kVal > 0 ? `7d/5h 倍率 ${kVal.toFixed(2)}×` : `窗口联动 ${wCnt}/2`;
+    const heading = `<span class="est-sec-sub" title="${esc(ratioTip)}">${ratioLabel}</span>`;
+    return capacityCard(pid,heading,[c5,c7].map((c,i)=>({
+      label:i?"7d":"5h", tip:capSlotTip(c,!!i), value:capValStr(c,!!i,pid), hint:capSubStr(c,!!i)
+    })));
   }).join("");
 
   const wbSummary = latestWbSummary || {};
@@ -366,12 +367,11 @@ function renderEstimateTab(d) {
         }).join("")}
       </div>`
     : "";
-  const wbCardAct = activePool === "all" && resolvedEstPool === "wb";
   const wbCardHtml = showWb
     ? `
-      <div class="cap-mini ${wbCardAct ? "est-active" : ""}" ${activePool === "all" ? `data-est-pool="wb"` : ""}${wbBatchesTip ? ` title="${esc(wbBatchesTip)}"` : ""}>
+      <div class="cap-mini"${wbBatchesTip ? ` title="${esc(wbBatchesTip)}"` : ""}>
         <div class="cap-mini-head">
-          <span class="cap-mini-name"><span class="pool-dot" style="background:var(--c-wb)"></span>WorkBuddy 积分池</span>
+          <span class="cap-mini-name"><span class="source-logo" aria-hidden="true" style="color:var(--c-wb)">${window.LQCommon.logoSvg("wb")}</span>WorkBuddy 积分池</span>
           <span style="display:inline-flex;align-items:center;gap:6px;">
             ${wbSortedPkgs.length > 0 ? `<button type="button" class="wb-batch-drawer-btn" id="btnToggleWbDrawer">${wbSortedPkgs.length} 批次 ${wbBatchesDrawerOpen ? "▴" : "▾"}</button>` : ""}
           </span>
@@ -386,19 +386,6 @@ function renderEstimateTab(d) {
         ${wbDrawerHtml}
       </div>
     `
-    : "";
-
-  const estPoolSwitchHtml = (activePool === "all" && availPools.length > 1)
-    ? `<div class="seg-group" id="estPoolSwitch">
-        ${availPools.map((pid) => {
-          if (pid === "wb") {
-            return `<button type="button" class="seg-btn ${resolvedEstPool === "wb" ? "active" : ""}" data-est-switch="wb"><span class="pool-dot" style="background:var(--c-wb)"></span>WorkBuddy</button>`;
-          }
-          const meta = getCapPoolMeta(pid);
-          const lbl = pid === "ag_gem" ? "AGY·Gemini" : (pid === "ag_cg" ? "AGY·C&G" : meta.short);
-          return `<button type="button" class="seg-btn ${resolvedEstPool === pid ? "active" : ""}" data-est-switch="${esc(pid)}"><span class="pool-dot" style="background:${meta.color}"></span>${esc(lbl)}</button>`;
-        }).join("")}
-      </div>`
     : "";
 
   const showAgTable = resolvedEstPool !== "wb";
@@ -416,28 +403,30 @@ function renderEstimateTab(d) {
               const isCollinear = m.fit_mode === "composite_only";
               const isPriorRatio = m.fit_mode === "prior_ratio";
               const fitObsCnt = Number(m.fit_samples > 0 ? m.fit_samples : (m.weight_sample_count || 0));
-              const rateEmptyTip = isCollinear
+              const rateEmptyTip = m.fit_mode === "joint"
+                ? "混合用量只推断综合消耗，暂不拆分输入、缓存和输出单价"
+                : isCollinear
                 ? `已采集 ${fitObsCnt} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
                 : (isPriorRatio
-                    ? "官方比例估算：缓存命中率高度接近或样本呈台阶分布，已按官方定价比例先验中心岭回归测算三项单价"
+                    ? "价格比例辅助：缓存命中率高度接近或样本呈台阶分布，按参考单价比例辅助拟合三项消耗"
                     : (m.in_per_m == null ? `当前已采集 ${fitObsCnt}/6 次有效样本（满 6 次后自动反推三项单价与拟合度）` : ""));
               const tdTipAttr = rateEmptyTip ? ` title="${esc(rateEmptyTip)}"` : "";
               let multHtml;
               if (m.est_multiplier === null || m.est_multiplier === undefined) {
                 const sc = Number(m.sample_count || 0);
                 const badgeTxt = sc < 3 ? `采集中 (${sc}/3)` : (sc < 5 ? `采集中 (${sc}/5)` : `采集中 (${sc}次)`);
-                const multTip = `当前已采集 ${sc} 次单模型校准（5h 需满 5 次且累计 ≥3.0%，或满 3 次且累计 ≥5.0%，满足后自动计算倍率与容量）`;
+                const multTip = m.tokens_per_pct != null
+                  ? "已锁定的基准模型暂无有效估算，等待新样本"
+                  : `已有 ${sc} 次单模型校准。5h 满 5 次且累计 ≥3%，或满 3 次且累计 ≥5% 后可直算。混用时需至少 8 个配比有变化的有效区间并通过预测检验。`;
                 multHtml = `<span class="mult-pill pending" title="${esc(multTip)}">${badgeTxt}</span>`;
-              } else if (m.is_baseline) {
-                multHtml = `<span class="mult-pill base" title="1% ≈ ${fmtTok(m.tokens_per_pct)}">基准 1.0x</span>`;
               } else {
-                const mv = Number(m.est_multiplier);
-                const cls = mv >= 3.0 ? "high" : "gt";
-                multHtml = `<span class="mult-pill ${cls}" title="1% ≈ ${fmtTok(m.tokens_per_pct)}">${mv.toFixed(2)}x</span>`;
+                multHtml = rateMultiplier(m.est_multiplier, m.is_baseline, `${m.is_baseline ? "本周期基准已锁定，" : ""}1% ≈ ${fmtTok(m.tokens_per_pct)} 加权 Token`);
               }
               const cap7dTip = m.cap_7d_source === "direct"
                 ? "7d 实测直推（基于本机纯模型 7d 掉电样本，美元按实际缓存命中率折算）"
-                : (m.cap_7d_source === "pool_ratio"
+                : m.cap_7d_source === "joint"
+                  ? "由本池 7d 混合用量独立推断"
+                  : (m.cap_7d_source === "pool_ratio"
                     ? "按当前池 7d/5h 倍率推算（该模型 7d 独立样本尚不足）"
                     : "");
               const cap7dTipAttr = cap7dTip ? ` title="${esc(cap7dTip)}"` : "";
@@ -447,13 +436,13 @@ function renderEstimateTab(d) {
                 : "";
               return `
                 <tr>
-                  <td title="${esc(m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${esc(m.display_name || m.model_id)}${staleObsTag}</td>
+                  <td title="${esc(m.model_id)}"><span class="source-logo" aria-hidden="true" style="margin-right:5px;color:${dotCol}">${window.LQCommon.logoSvg(m.pool)}</span>${esc(m.display_name || m.model_id)}${staleObsTag}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.in_per_m, "%", rateEmptyTip)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.cache_per_m, "%", rateEmptyTip)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.out_per_m, "%", rateEmptyTip)}</td>
                   <td><b>${fmtRatePerM(m.composite_per_m, "%")}</b></td>
                   <td>${multHtml}</td>
-                  <td>${fmtEstCapCell(m.cap_5h_tokens, m.cap_5h_usd, m.pool)}</td>
+                  <td title="5h 满额 Token 按标准配比折算，费用优先按实际消耗计算">${fmtEstCapCell(m.cap_5h_tokens, m.cap_5h_usd, m.pool)}</td>
                   <td${cap7dTipAttr}>${fmtEstCapCell(m.cap_7d_tokens, m.cap_7d_usd, m.pool)}</td>
                   <td class="fit-td">${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
                 </tr>
@@ -464,7 +453,7 @@ function renderEstimateTab(d) {
             <div class="est-sec-hdr">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span class="est-sec-title">单模型额度预估</span>
-                ${estPoolSwitchHtml}
+
               </div>
               <span class="est-sec-sub">基于近期实测加权反推</span>
             </div>
@@ -484,14 +473,7 @@ function renderEstimateTab(d) {
                 <thead>
                   <tr>
                     <th>模型</th>
-                    <th title="每 100 万未命中输入 Token 消耗的 5 小时额度百分比"><div class="th-dual"><span>未命中</span><span class="th-sub">5h(%)/1MToken</span></div></th>
-                    <th title="每 100 万缓存命中输入 Token 消耗的 5 小时额度百分比"><div class="th-dual"><span>缓存命中</span><span class="th-sub">5h(%)/1MToken</span></div></th>
-                    <th title="每 100 万输出 Token 消耗的 5 小时额度百分比"><div class="th-dual"><span>输出</span><span class="th-sub">5h(%)/1MToken</span></div></th>
-                    <th title="按 95% 缓存命中、1% 输出占比折算的每 100 万 Token 5 小时额度消耗"><div class="th-dual"><span>综合消耗</span><span class="th-sub">5h(%)/1MToken</span></div></th>
-                    <th title="相对池内基准模型的综合消耗倍率">综合倍率</th>
-                    <th title="按综合消耗与 95% 命中混合单价折算的 5 小时周期满额可用 Token 与等效美元">单模型 5h 预估容量</th>
-                    <th title="按 7 天周期联动倍率折算的 7 天周期满额可用 Token 与等效美元">单模型 7d 预估容量</th>
-                    <th title="R² 拟合优度与校准样本数">拟合度</th>
+                    ${renderRateHead("5h", ["5h","7d"])}
                   </tr>
                 </thead>
                 <tbody>${rows}</tbody>
@@ -513,7 +495,7 @@ function renderEstimateTab(d) {
               const rateEmptyTip = isCollinear
                 ? `已采集 ${fitObsCnt} 次样本，因缓存命中率高度接近暂无法拆出三项（已用综合实测兜底）`
                 : (isPriorRatio
-                    ? "官方比例估算：缓存命中率高度接近或样本呈台阶分布，已按官方定价比例先验中心岭回归测算三项单价"
+                    ? "价格比例辅助：缓存命中率高度接近或样本呈台阶分布，按参考单价比例辅助拟合三项消耗"
                     : (m.in_per_m == null ? `当前已采集 ${fitObsCnt}/6 次有效样本（满 6 次后自动反推三项单价与拟合度）` : ""));
               const tdTipAttr = rateEmptyTip ? ` title="${esc(rateEmptyTip)}"` : "";
               const nom = m.nominal_multiplier;
@@ -575,11 +557,11 @@ function renderEstimateTab(d) {
                 multHtml = nomPill ? `${nomPill} ${reasonHtml}` : reasonHtml;
               }
               const fitCellHtml = isFreeModel
-                ? `<span class="fit-badge high" title="免费模型不消耗积分，无需拟合积分单价">免费</span>`
+                ? `<span class="fit-badge high">免费</span>`
                 : renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared);
               return `
                 <tr>
-                  <td title="${esc(m.model || m.model_id)}"><span class="pool-dot" style="display:inline-block;margin-right:5px;background:var(--c-wb)"></span>${esc(m.display_name || m.model || m.model_id)}</td>
+                  <td title="${esc(m.model || m.model_id)}"><span class="source-logo" aria-hidden="true" style="margin-right:5px;color:var(--c-wb)">${window.LQCommon.logoSvg("wb")}</span>${esc(m.display_name || m.model || m.model_id)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.in_per_m, "", rateEmptyTip)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.cache_per_m, "", rateEmptyTip)}</td>
                   <td${tdTipAttr}>${fmtRatePerM(isCollinear ? null : m.out_per_m, "", rateEmptyTip)}</td>
@@ -672,7 +654,7 @@ function renderEstimateTab(d) {
                     <th title="每 1M 输出消耗的积分"><div class="th-dual"><span>输出</span><span class="th-sub">(积分)/1MToken</span></div></th>
                     <th title="95% 缓存命中、1% 输出占比下的综合积分消耗"><div class="th-dual"><span>综合消耗</span><span class="th-sub">(积分)/1MToken</span></div></th>
                     <th title="基于综合消耗与 1.0x 基准反推的实测倍率，并对比官方标称倍率">实测倍率</th>
-                    <th title="R² 拟合优度与校准样本数">拟合度</th>
+                    <th>拟合度</th>
                   </tr>
                 </thead>
                 <tbody>${rows}</tbody>
@@ -685,7 +667,7 @@ function renderEstimateTab(d) {
             <div class="est-sec-hdr">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 ${wbSubTabsHtml}
-                ${estPoolSwitchHtml}
+
               </div>
               <span class="est-sec-sub">${isTiers ? "按综合消耗折算 · 单位 M（百万 Token）" : "每 1M Token 消耗积分"}</span>
             </div>
@@ -700,13 +682,11 @@ function renderEstimateTab(d) {
       <div class="cap-top-row">${agCardsHtml}${wbCardHtml}</div>
       ${agTableHtml}
       ${wbTableHtml}
-      <div class="formula-strip">
-        <span>${COMPOSITE_FORMULA_TEXT}</span>
-        <span class="est-sec-sub">自动校准</span>
-      </div>
+      <button type="button" class="forecast-line" id="poolForecast" hidden></button>
     </div>
   `;
 
+  ForecastPanel.mount(document.getElementById("poolForecast"),resolvedEstPool,caps5h[resolvedEstPool]);
   document.getElementById("btnToggleWbDrawer")?.addEventListener("click", (e) => {
     e.stopPropagation();
     wbBatchesDrawerOpen = !wbBatchesDrawerOpen;
@@ -719,22 +699,6 @@ function renderEstimateTab(d) {
     if (!nextTab || nextTab === wbEstSubTab) return;
     wbEstSubTab = nextTab;
     tabScrollCache.estimate = 0;
-    renderEstimateTab(d);
-  });
-  document.querySelectorAll("[data-est-pool]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const pid = el.dataset.estPool;
-      if (!pid || pid === estFocusPool) return;
-      estFocusPool = pid;
-      renderEstimateTab(d);
-    });
-  });
-  document.getElementById("estPoolSwitch")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-est-switch]");
-    if (!btn) return;
-    const pid = btn.dataset.estSwitch;
-    if (!pid || pid === estFocusPool) return;
-    estFocusPool = pid;
     renderEstimateTab(d);
   });
   restoreTabScroll("estimate");

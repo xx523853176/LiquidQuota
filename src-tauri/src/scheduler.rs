@@ -7,6 +7,8 @@ use std::collections::HashSet;
 pub const TARGET_GEM: u8 = 1 << 0;
 pub const TARGET_AGY: u8 = 1 << 1;
 pub const TARGET_STUDIO: u8 = 1 << 2;
+pub const TARGET_CODEX: u8 = 1 << 3;
+pub const TARGETS: [u8; 4] = [TARGET_GEM, TARGET_AGY, TARGET_STUDIO, TARGET_CODEX];
 
 /// 离席判定：系统级键鼠无输入满 5 分钟（且没有匹配的 AI 前台窗口豁免）。
 pub const AWAY_IDLE_SECS: u64 = 300;
@@ -30,6 +32,7 @@ pub struct RefreshSchedulerState {
     pub gem: PoolState,
     pub agy: PoolState,
     pub studio: PoolState,
+    pub codex: PoolState,
     pub was_away: bool,
     pub triggered_reset_ts: HashSet<i64>,
     pub backoff_failures: u32,
@@ -46,6 +49,7 @@ impl RefreshSchedulerState {
             TARGET_GEM => Some(&self.gem),
             TARGET_AGY => Some(&self.agy),
             TARGET_STUDIO => Some(&self.studio),
+            TARGET_CODEX => Some(&self.codex),
             _ => None,
         }
     }
@@ -55,6 +59,7 @@ impl RefreshSchedulerState {
             TARGET_GEM => Some(&mut self.gem),
             TARGET_AGY => Some(&mut self.agy),
             TARGET_STUDIO => Some(&mut self.studio),
+            TARGET_CODEX => Some(&mut self.codex),
             _ => None,
         }
     }
@@ -62,7 +67,7 @@ impl RefreshSchedulerState {
     /// 记录匹配前台的 W 组池子最近可见时间（用于离开前台后的粘滞宽限）。
     pub fn note_foreground(&mut self, now: f64, fg_mask: u8) {
         self.last_fg_mask = fg_mask;
-        for target in [TARGET_GEM, TARGET_AGY, TARGET_STUDIO] {
+        for target in TARGETS {
             if fg_mask & target != 0 {
                 if let Some(pool) = self.pool_mut(target) {
                     pool.last_fg_seen_ts = now;
@@ -174,7 +179,7 @@ pub fn compute_due_mask(
     }
 
     let mut due = 0u8;
-    for target in [TARGET_GEM, TARGET_AGY, TARGET_STUDIO] {
+    for target in TARGETS {
         if cfg_enabled_mask & target == 0 {
             continue;
         }
@@ -217,7 +222,7 @@ pub fn compute_due_mask(
     if due != 0 && sched.was_away && idle_secs < 60 {
         sched.was_away = false;
     }
-    let any_fg = fg_mask & (TARGET_GEM | TARGET_AGY | TARGET_STUDIO) != 0;
+    let any_fg = fg_mask & (TARGET_GEM | TARGET_AGY | TARGET_STUDIO | TARGET_CODEX) != 0;
     sched.was_away = idle_secs >= AWAY_IDLE_SECS && !any_fg;
     due
 }
@@ -230,7 +235,7 @@ pub fn record_success(
     track_activity: bool,
     fingerprints: &[(u8, String)],
 ) {
-    for target in [TARGET_GEM, TARGET_AGY, TARGET_STUDIO] {
+    for target in TARGETS {
         if targets & target == 0 {
             continue;
         }
@@ -268,7 +273,7 @@ pub fn record_failure(sched: &mut RefreshSchedulerState, now: f64) {
 mod tests {
     use super::*;
 
-    const ALL: u8 = TARGET_GEM | TARGET_AGY | TARGET_STUDIO;
+    const ALL: u8 = TARGET_GEM | TARGET_AGY | TARGET_STUDIO | TARGET_CODEX;
 
     #[test]
     fn adaptive_ranges_match_baseline() {
@@ -367,7 +372,7 @@ mod tests {
 
     #[test]
     fn mask_smoke() {
-        assert_eq!(TARGET_GEM | TARGET_AGY | TARGET_STUDIO, ALL);
+        assert_eq!(TARGET_GEM | TARGET_AGY | TARGET_STUDIO | TARGET_CODEX, ALL);
     }
 
     #[test]

@@ -651,7 +651,7 @@ impl super::LocalTelemetry {
     }
 
     pub fn pricing_needs_sync(&self) -> bool {
-        if self.pricing.is_fallback || self.pricing.updated_at <= 0.0 {
+        if self.pricing.is_fallback || self.pricing.updated_at <= 0.0 || self.pricing.official_sources.len()<5 {
             return true;
         }
         if !self.pricing.prices.iter().any(|p| p.pool == "ag_gem") {
@@ -1046,7 +1046,7 @@ impl super::LocalTelemetry {
                     }
                 }
                 let equiv_usd = estimate_event_usd_with_pricing(
-                    &self.pricing,
+                    self.pricing.at(ts),
                     &model,
                     input_tokens,
                     cache_read_tokens,

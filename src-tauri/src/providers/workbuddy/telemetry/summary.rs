@@ -780,7 +780,21 @@ impl WorkbuddyTelemetry {
             0.0
         };
 
+        // A quiet request or a timeout is not proof of task completion.
+        let done_until = if active_session_ids.is_empty() && latest_status == "completed"
+            && !latest_sid.is_empty() && !session_meta_map.get(&latest_sid).is_some_and(|s|s.interrupted)
+        {
+            let session = live_sessions.iter().find(|s|s.id.trim()==latest_sid);
+            let completed = session.filter(|s|s.status.eq_ignore_ascii_case("completed"))
+                .map(|s|s.last_activity_ms.max(s.updated_ms));
+            let billed = latest_request_entry.filter(|(rid,r)|r.session_id.trim()==latest_sid
+                && self.credits.contains_key(*rid) && session.is_none())
+                .map(|(_,r)|r.last_ts_ms);
+            completed.or(billed).filter(|ts| *ts>0 && *ts<=now_ms)
+                .map(|ts| ts as f64 / 1000. + crate::providers::antigravity::WORK_DONE_SECS)
+        } else { None };
         WorkbuddySummary {
+            done_until,
             available: self.root.is_some() && (!self.credits.is_empty() || !self.sessions.is_empty()),
             updated_at: self.updated_at,
             total_credits: round2(total_credits),
@@ -813,12 +827,13 @@ impl WorkbuddyTelemetry {
 
     pub(super) fn signature_of(s: &WorkbuddySummary) -> String {
         format!(
-            "{}:{}:{}:{}:{}:{:?}:{:?}",
+            "{}:{}:{}:{}:{}:{:?}:{:?}:{:?}",
             s.total_requests,
             s.total_credits,
             s.today_credits,
             s.working_sessions,
             s.latest_status,
+            s.done_until,
             s.active_session_ids,
             s.models
                 .iter()

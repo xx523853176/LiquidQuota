@@ -1,5 +1,7 @@
 mod calibration;
+pub(crate) use calibration::{estimate_trimmed_pool_cap,assess_fees};
 mod insights;
+pub(crate) mod joint;
 mod session_flow;
 mod telemetry;
 
@@ -18,7 +20,7 @@ const FOURTEEN_DAYS_SECS: f64 = 14.0 * 86_400.0;
 const FIVE_HOURS_SECS: f64 = 5.0 * 3_600.0;
 const CACHE_DROP_INPUT_THRESHOLD: u64 = 20_000;
 const ACTIVE_GAP_SECS: f64 = 600.0;
-const MIN_PURE_DOMINANT_RATIO: f64 = 0.85;
+pub(crate) const WORK_DONE_SECS: f64 = 60.0;
 const MIN_CALIB_SAMPLES: u32 = 5;
 const MIN_CALIB_SUM_PCT: f64 = 3.0;
 const FAST_CALIB_SAMPLES: u32 = 3;
@@ -97,6 +99,14 @@ pub struct PlanChangePoint {
     pub plan: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineChange {
+    ts: f64,
+    epoch: u32,
+    from: Option<String>,
+    to: String,
+}
+
 /// 每个额度池的套餐纪元：套餐变化时开启新纪元，旧纪元校准不再混入当前容量预估。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -110,6 +120,11 @@ pub struct PoolPlanEpoch {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TelemetryCalib {
+    pub price_models: HashMap<String,std::collections::BTreeSet<String>>,
+    // 按额度池和周期隔离。切换套餐时清除该池两个周期的联合样本与基准。
+    joint_samples: HashMap<String, Vec<joint::Sample>>,
+    baseline_ids: HashMap<String, String>,
+    baseline_history: HashMap<String, Vec<BaselineChange>>,
     pub models: HashMap<String, ModelCalibEntry>,
     pub weekly_models: HashMap<String, ModelCalibEntry>,
     #[serde(default)]
@@ -388,6 +403,8 @@ pub struct InsightModelRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cap_7d_source: Option<String>,
     pub cap_7d_samples: u32,
+    pub daily_series:Vec<DailyCapPoint>,
+    pub weekly_series:Vec<DailyCapPoint>,
     #[serde(default)]
     pub latest_obs_ts: Option<f64>,
 }
@@ -407,7 +424,13 @@ pub struct DailyCapPoint {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct PoolCapacitySummary {
+    pub price_since:f64,
+    pub priced_samples:usize,
+    pub fee_check:serde_json::Value,
     pub pool: String,
+    pub reference_id: Option<String>,
+    pub reference_options: Vec<String>,
+    pub reference_history: Vec<BaselineChange>,
     pub est_capacity_tokens: Option<f64>,
     pub est_capacity_usd: Option<f64>,
     pub baseline_model: Option<String>,
@@ -689,10 +712,17 @@ fn week_start_ymd() -> String {
 
 fn month_start_ymd() -> String {
     let today = Local::now().date_naive();
-    NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+    today.checked_sub_days(chrono::Days::new(29))
         .unwrap_or(today)
         .format("%Y-%m-%d")
         .to_string()
+}
+
+fn calendar_start(ymd: String) -> Option<f64> {
+    NaiveDate::parse_from_str(&ymd, "%Y-%m-%d").ok()?
+        .and_hms_opt(0, 0, 0)
+        .and_then(|t| Local.from_local_datetime(&t).earliest())
+        .map(|t| t.timestamp() as f64)
 }
 
 fn year_start_ymd() -> String {

@@ -22,6 +22,8 @@ let currentConfig = {
   show_ag_gemini: true,
   show_ag_cg: true,
   show_studio: false,
+  show_codex: false,
+  prefer_agy_cli: false,
   show_workbuddy: false,
   gemini_sync_enabled: false,
   sparkline_window: "5h",
@@ -75,6 +77,7 @@ function switchSettingsTab(target) {
 
 document.querySelectorAll("#tabBar .tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
+    if (btn.dataset.tab === "sources" && sourcePage) showSourcePage("");
     switchSettingsTab(btn.dataset.tab);
   });
 });
@@ -156,11 +159,32 @@ btnCloseEl.addEventListener("click", (e) => {
   hideSettingsWindow();
 });
 
+// 单个平台只显示自身的错误或正在进行的操作，整批结果保留在刷新记录中。
+let sourceAction = null;
+window.__TAURI__?.app?.getVersion?.().then(v=>{
+  document.getElementById("appVersion").textContent = "LiquidQuota v"+v;
+}).catch(()=>{});
+let settingToastTimer;
+function showSettingToast(message, kind) {
+  const el = document.getElementById("settingToast");
+  el.textContent = message;
+  el.dataset.kind = kind;
+  el.hidden = false;
+  clearTimeout(settingToastTimer);
+  settingToastTimer = setTimeout(()=>{el.hidden=true},kind==="err"?5200:3000);
+}
+
 function setStatusMsg(msg, kind = "", title = "") {
-  const txt = msg || "就绪";
-  statusMsgEl.textContent = txt;
-  statusMsgEl.className = kind ? `status-msg ${kind}` : "status-msg";
-  statusMsgEl.title = title || "";
+  sourceAction = msg ? { msg, kind, title } : null;
+  renderGoogleStatus();
+}
+
+function renderGoogleStatus(error = "") {
+  const message = sourceAction?.msg || formatFriendlyChannelError(error);
+  const kind = sourceAction?.kind ?? (error ? "err" : "");
+  if (statusMsgEl.textContent !== message) statusMsgEl.textContent = message;
+  statusMsgEl.className = "status-msg " + kind;
+  statusMsgEl.title = sourceAction?.title || error;
 }
 
 function isAuthFailureText(rawErr) {
@@ -176,36 +200,19 @@ function formatFriendlyChannelError(rawErr) {
     if (/Gemini(?!\s*Web\s*ok)/i.test(txt) && !/Antigravity/i.test(txt)) parts.push("Gemini Web");
     if (/AI\s*Studio|studio/i.test(txt)) parts.push("AI Studio");
     const who = parts.length > 0 ? parts.join(" / ") : "账号";
-    return `${who} 登录已过期，请点击上方蓝色「登录 / 切换账号」按钮重新登录即可恢复`;
+    return `${who} 需要重新登录，请点击「登录 / 切换账号」。`;
   }
   return txt;
 }
 
 function applySnapshotMessage(snap, fallbackOk = "") {
-  if (!snap) {
-    if (fallbackOk) setStatusMsg(fallbackOk, "ok");
-    return;
-  }
-  const msg = (snap.message || "").trim();
-  if (msg) {
-    const isErr = snap.status === "need_login"
-      || /失败|错误|超时|未登录|NEED_LOGIN|HTTP\s*[45]|GetUserQuotaSummary/i.test(msg);
-    const friendly = formatFriendlyChannelError(msg);
-    setStatusMsg(friendly, isErr ? "err" : "info");
-    statusMsgEl.title = friendly !== msg ? msg : "";
-  } else if (fallbackOk) {
-    setStatusMsg(fallbackOk, "ok");
-    statusMsgEl.title = "";
-  } else if (snap.status === "live") {
-    setStatusMsg("已直连同步", "ok");
-    statusMsgEl.title = "";
-  } else if (snap.status === "cached") {
-    setStatusMsg("使用本地缓存", "info");
-    statusMsgEl.title = "";
-  } else {
-    setStatusMsg("就绪");
-    statusMsgEl.title = "";
-  }
+  const msg = (snap?.message || "").trim();
+  const batch = document.getElementById("batchStatus");
+  const failed = snap?.status === "need_login" || /失败|错误|超时|未登录|NEED_LOGIN|HTTP\s*[45]|GetUserQuotaSummary/i.test(msg);
+  batch.textContent = msg ? formatFriendlyChannelError(msg) : fallbackOk;
+  batch.className = "status-msg " + (failed ? "err" : "info");
+  if (loginState !== "waiting") sourceAction = null;
+  renderPlatforms();
 }
 
 function applyBadge(el, state, errText = "") {
@@ -225,68 +232,24 @@ function applyBadge(el, state, errText = "") {
   el.title = errStr ? `${formatFriendlyChannelError(errStr)}\n(${errStr})` : "";
 }
 
+function renderCliChannels() {
+  const enabled = Boolean(currentConfig.show_codex);
+  const label = enabled ? (lastChannels.codex || "待检测") : "未启用";
+  const error = enabled ? lastChannels.codex_err : "";
+  applyBadge(document.getElementById("chCodex"), label, error);
+  document.getElementById("codexHint").textContent = !enabled
+    ? "请返回平台列表启用 Codex。"
+    : (error || "切换账号后，请点「重新检测并刷新」。");
+  document.getElementById("agyCliHint").textContent = currentConfig.prefer_agy_cli
+    ? (lastChannels.agy_cli_hint || "下次同步时检测 agy usage --json") : "";
+}
+
 function renderChannels() {
-  const override = loginState === "waiting"
-    ? "登录中..."
-    : (loginState === "calibrating" ? "校准中..." : null);
-  applyBadge(document.getElementById("chGem"), override || lastChannels.gemini, override ? "" : lastChannels.gemini_err);
-  applyBadge(document.getElementById("chAgy"), override || lastChannels.agy, override ? "" : lastChannels.agy_err);
-  applyBadge(document.getElementById("chStudio"), override || lastChannels.studio, override ? "" : lastChannels.studio_err);
-  updateAcctHealth();
-}
-
-let acctInitDone = false;
-let acctExpanded = false;
-let acctUserToggled = false;
-
-function applyAcctExpanded(expanded, fromUser) {
-  acctExpanded = Boolean(expanded);
-  const body = document.getElementById("acctBody");
-  const btn = document.getElementById("btnAcctToggle");
-  if (body) body.hidden = !acctExpanded;
-  if (btn) btn.textContent = acctExpanded ? "折叠" : "展开";
-  if (fromUser) acctUserToggled = true;
-}
-
-function updateAcctHealth() {
-  const el = document.getElementById("acctHealth");
-  if (!el) return;
-  const googleChans = [
-    { on: Boolean(currentConfig.show_gemini), s: lastChannels.gemini, err: lastChannels.gemini_err || "" },
-    { on: Boolean(currentConfig.show_ag_gemini || currentConfig.show_ag_cg), s: lastChannels.agy, err: lastChannels.agy_err || "" },
-    { on: Boolean(currentConfig.show_studio), s: lastChannels.studio, err: lastChannels.studio_err || "" },
-  ].filter((x) => x.on);
-  const wbOn = Boolean(currentConfig.show_workbuddy);
-  const totalOn = googleChans.length + (wbOn ? 1 : 0);
-  if (totalOn === 0) {
-    el.textContent = "未启用数据源";
-    el.className = "acct-health";
-    if (!acctUserToggled) applyAcctExpanded(false);
-    return;
-  }
-  const googleKnown = googleChans.some((x) => x.s && x.s !== "需登录" && x.s !== "—");
-  const wbKnown = wbOn && wbBillingCache !== null;
-  const known = googleKnown || wbKnown;
-  const isChanAuthBad = (x) => !x.s || x.s === "需登录" || x.s === "—" || (x.s === "缓存" && isAuthFailureText(x.err));
-  const isChanAnyBad = (x) => isChanAuthBad(x) || (x.s === "缓存" && Boolean(String(x.err || "").trim()));
-  const authBadGoogle = googleChans.filter(isChanAuthBad).length;
-  const anyBadGoogle = googleChans.filter(isChanAnyBad).length;
-  const badWb = (wbOn && (!wbBillingCache || !wbBillingCache.logged_in)) ? 1 : 0;
-  const badAuth = authBadGoogle + badWb;
-  const badAny = anyBadGoogle + badWb;
-  if (badAny > 0) {
-    el.textContent = badAuth > 0 ? `${badAuth} 项需重新登录` : `${badAny} 项同步异常`;
-    el.className = "acct-health warn";
-    if (known) acctInitDone = true;
-    if (!acctUserToggled) applyAcctExpanded(true);
-  } else {
-    el.textContent = `已登录 · ${totalOn} 项正常`;
-    el.className = "acct-health";
-    if (known && !acctInitDone) {
-      acctInitDone = true;
-      if (!acctUserToggled) applyAcctExpanded(false);
-    }
-  }
+  renderCliChannels();
+  applyBadge(document.getElementById("chGem"), lastChannels.gemini, lastChannels.gemini_err);
+  applyBadge(document.getElementById("chAgy"), lastChannels.agy, lastChannels.agy_err);
+  applyBadge(document.getElementById("chStudio"), lastChannels.studio, lastChannels.studio_err);
+  renderPlatforms();
 }
 
 let wbBillingCache = null;
@@ -348,7 +311,7 @@ function renderWbBilling() {
     setWbHint(meta.hint, meta.kind);
     if (btnLogin) btnLogin.disabled = true;
     if (btnRefresh) btnRefresh.disabled = true;
-    updateAcctHealth();
+    renderPlatforms();
     return;
   }
   if (btnLogin) btnLogin.disabled = false;
@@ -369,7 +332,7 @@ function renderWbBilling() {
         btnLogin.classList.add("primary");
       }
     }
-    updateAcctHealth();
+    renderPlatforms();
     return;
   }
   if (!b || (!b.logged_in && !b.updated_at && !b.error)) {
@@ -379,7 +342,7 @@ function renderWbBilling() {
       btnLogin.textContent = "登录 WorkBuddy 账号";
       btnLogin.classList.add("primary");
     }
-    updateAcctHealth();
+    renderPlatforms();
     return;
   }
   if (!b.logged_in) {
@@ -390,22 +353,26 @@ function renderWbBilling() {
       btnLogin.textContent = "重新登录 WorkBuddy";
       btnLogin.classList.add("primary");
     }
-    updateAcctHealth();
+    renderPlatforms();
+    return;
+  }
+  if (b.error) {
+    applyWbBadge("缓存", "cached");
+    setWbHint(b.error, "err");
+    renderPlatforms();
     return;
   }
   const rem = Number(b.remaining || 0);
   const near = b.nearest_expire_at ? `${fmtWbDate(b.nearest_expire_at)} ${wbExpireDayText(b.nearest_expire_at, Boolean(b.nearest_is_reset))}` : "";
   applyWbBadge("已直连", "live");
   const parts = [`余额 ${rem.toFixed(1)} 积分`];
-  if (b.plan_name) parts.push(`套餐 ${b.plan_name}`);
   if (b.nearest_expire_at) parts.push(`${b.nearest_is_reset ? "最近刷新" : "最近到期"} ${near}`);
-  if (b.updated_at) parts.push(`更新于 ${fmtWbDate(b.updated_at).slice(6)}`);
   setWbHint(parts.join(" · "), "ok");
   if (btnLogin) {
     btnLogin.textContent = "重新登录 WorkBuddy";
     btnLogin.classList.remove("primary");
   }
-  updateAcctHealth();
+  renderPlatforms();
 }
 
 async function loadWbBilling() {
@@ -416,9 +383,7 @@ async function loadWbBilling() {
 }
 
 function refreshActionButtons() {
-  const busy = isSyncing || loginState === "waiting" || loginState === "calibrating";
-  btnLoginEl.disabled = busy;
-  btnCalEl.disabled = busy;
+  renderPlatforms();
 }
 
 function applyColorSchemeUI(scheme, mat) {
@@ -477,6 +442,7 @@ const SCHED_POOL_META = {
   gem: { label: "Gemini 网页", family: "W" },
   agy: { label: "Antigravity", family: "L" },
   studio: { label: "AI Studio", family: "W" },
+  codex: { label: "Codex", family: "W" },
 };
 let lastSchedStatus = null;
 
@@ -556,7 +522,7 @@ function renderRefreshSchedStatus(st) {
     const stateTxt = schedPoolStateText(st, meta, pool);
     if (!stateTxt) continue;
     const clock = fmtSchedClock(pool.last_refresh_ts);
-    const lastTxt = clock ? `上次刷新 ${clock}` : "尚未刷新";
+    const lastTxt = clock ? `上次尝试 ${clock}` : "尚未刷新";
     rows.push(
       `<div class="sched-row"><span class="sched-pool">${meta.label}</span><span class="sched-last">${lastTxt}</span><span class="sched-state">${stateTxt}</span></div>`
     );
@@ -577,6 +543,7 @@ async function pollRefreshSchedStatus() {
     if (st && typeof st === "object") {
       lastSchedStatus = st;
       renderRefreshSchedStatus(st);
+      acceptProgress(st.progress);
     }
   } catch (_) {
     /* 忽略瞬时调用失败 */
@@ -599,17 +566,18 @@ function stopSchedPoll() {
 function syncConfigControls(cfg) {
   if (!cfg) return;
   currentConfig = { ...currentConfig, ...cfg };
-  document.getElementById("swGem").checked = Boolean(currentConfig.show_gemini);
+
   document.getElementById("swAgGem").checked = Boolean(currentConfig.show_ag_gemini);
   document.getElementById("swAgCg").checked = Boolean(currentConfig.show_ag_cg);
-  document.getElementById("swStudio").checked = Boolean(currentConfig.show_studio);
-  document.getElementById("swWorkbuddy").checked = Boolean(currentConfig.show_workbuddy);
+
+  document.getElementById("swAgyCli").checked = Boolean(currentConfig.prefer_agy_cli);
+  renderCliChannels();
   const chkGemSync = document.getElementById("chkGeminiSync");
   if (chkGemSync) chkGemSync.checked = Boolean(currentConfig.gemini_sync_enabled);
   const btnGemSyncNow = document.getElementById("btnGemSyncNow");
   if (btnGemSyncNow) btnGemSyncNow.disabled = !currentConfig.gemini_sync_enabled;
-  if (!currentConfig.gemini_sync_enabled) updateGeminiSyncUI(null);
-  updateAcctHealth();
+  updateGeminiSyncUI(null);
+  renderPlatforms();
   const normRefresh = normalizeRefreshSecOption(currentConfig.refresh_seconds ?? -1);
   document.getElementById("selRefreshSec").value = String(normRefresh);
   updateRefreshHint(normRefresh);
@@ -667,18 +635,16 @@ async function persistConfigPatch(patch) {
     const saved = await invoke("save_config", { newConfig: currentConfig });
     if (saved) syncConfigControls(saved);
   } catch (err) {
-    setStatusMsg(typeof err === "string" ? err : (err?.message || "保存配置失败"), "err");
+    sourceEl("sourceNotice").textContent = String(err || "保存配置失败");
+    try { syncConfigControls(await invoke("get_config")); } catch (_) {}
   }
 }
 
-// 绑定来源开关
-document.getElementById("swGem").addEventListener("change", (e) => persistConfigPatch({ show_gemini: e.target.checked }));
+// 平台开关与详情中的独立选项
+initPlatforms();
+document.getElementById("swAgyCli").addEventListener("change", (e) => persistConfigPatch({ prefer_agy_cli: e.target.checked }));
 document.getElementById("swAgGem").addEventListener("change", (e) => persistConfigPatch({ show_ag_gemini: e.target.checked }));
 document.getElementById("swAgCg").addEventListener("change", (e) => persistConfigPatch({ show_ag_cg: e.target.checked }));
-document.getElementById("swStudio").addEventListener("change", (e) => persistConfigPatch({ show_studio: e.target.checked }));
-document.getElementById("swWorkbuddy").addEventListener("change", (e) => {
-  persistConfigPatch({ show_workbuddy: e.target.checked });
-});
 let lastGemSyncInfo = null;
 let gemSyncToggleTimer = 0;
 
@@ -688,15 +654,16 @@ function updateGeminiSyncUI(syncInfo) {
   const statusEl = document.getElementById("gemSyncStatus");
   const btnEl = document.getElementById("btnGemSyncNow");
   const enabled = Boolean(currentConfig.gemini_sync_enabled);
-  if (btnEl) btnEl.disabled = !enabled || Boolean(info?.syncing);
+  const stage = syncProgress.active.gem_sync;
+  if (btnEl) btnEl.disabled = !enabled || Boolean(stage || info?.syncing);
   if (!statusEl) return;
   if (!enabled) {
     statusEl.textContent = "未开启";
     return;
   }
   const nowSec = Date.now() / 1000;
-  if (info?.syncing) {
-    statusEl.textContent = "同步中...";
+  if (stage || info?.syncing) {
+    statusEl.textContent = stage || "同步中…";
   } else if (Number(info?.backoff_until_ts || 0) > nowSec) {
     statusEl.textContent = "风控退避中";
   } else if (info) {
@@ -728,10 +695,6 @@ document.getElementById("btnGemSyncNow")?.addEventListener("click", async (e) =>
     setStatusMsg(typeof err === "string" ? err : (err?.message || "触发同步失败"), "err");
   }
 });
-document.getElementById("btnAcctToggle").addEventListener("click", () => {
-  applyAcctExpanded(!acctExpanded, true);
-});
-applyAcctExpanded(false, false);
 
 // 绑定周期下拉框
 document.getElementById("selRefreshSec").addEventListener("change", (e) => {
@@ -808,7 +771,7 @@ document.getElementById("btnTestBubble").addEventListener("click", async () => {
   try {
     await invoke("test_bubble_cycle");
   } catch (err) {
-    setStatusMsg(typeof err === "string" ? err : (err?.message || "测试气泡触发失败"), "err");
+    showSettingToast(typeof err === "string" ? err : (err?.message || "测试气泡触发失败"), "err");
   }
 });
 
@@ -816,9 +779,9 @@ document.getElementById("btnEditBubbles").addEventListener("click", async () => 
   if (!window.__TAURI__) return;
   try {
     await invoke("open_bubbles_file");
-    setStatusMsg("已打开语录文件 bubbles.json，保存即自动热重载", "info");
+    showSettingToast("已打开语录文件 bubbles.json，保存即自动热重载", "info");
   } catch (err) {
-    setStatusMsg(typeof err === "string" ? err : (err?.message || "打开语录文件失败"), "err");
+    showSettingToast(typeof err === "string" ? err : (err?.message || "打开语录文件失败"), "err");
   }
 });
 
@@ -834,21 +797,6 @@ document.getElementById("btnWbLogin")?.addEventListener("click", async () => {
     wbLoginState = "error";
     renderWbBilling();
     setWbHint(String(err || "启动登录窗口失败"), "err");
-  }
-});
-
-document.getElementById("btnWbRefresh")?.addEventListener("click", async () => {
-  wbLoginState = "refreshing";
-  applyWbBadge("同步中", "active");
-  setWbHint("正在刷新 WorkBuddy 余额...", "info");
-  try {
-    wbBillingCache = await invoke("refresh_wb_billing");
-    wbLoginState = "";
-    renderWbBilling();
-  } catch (err) {
-    wbLoginState = "error";
-    renderWbBilling();
-    setWbHint(String(err || "刷新失败"), "err");
   }
 });
 
@@ -869,7 +817,7 @@ btnCalEl.addEventListener("click", async () => {
   if (!window.__TAURI__ || isSyncing) return;
   isSyncing = true;
   refreshActionButtons();
-  setStatusMsg("正在通过无头内核校准全部来源...", "info");
+  setStatusMsg("正在从网页同步已启用的 Google 服务…", "info");
   try {
     const snap = await invoke("calibrate_all");
     lastSnap = snap || lastSnap;
@@ -877,9 +825,9 @@ btnCalEl.addEventListener("click", async () => {
       lastChannels = snap.channels;
       renderChannels();
     }
-    applySnapshotMessage(snap, "强制校准完成");
+    applySnapshotMessage(snap, "网页同步完成");
   } catch (err) {
-    setStatusMsg(typeof err === "string" ? err : (err?.message || "校准失败"), "err");
+    setStatusMsg(typeof err === "string" ? err : (err?.message || "网页同步失败"), "err");
   } finally {
     isSyncing = false;
     refreshActionButtons();
@@ -938,7 +886,7 @@ window.addEventListener("keydown", (e) => {
       btnHotkeyEl.classList.remove("recording");
       btnHotkeyEl.textContent = combo;
       persistConfigPatch({ screenshot_hotkey: combo });
-      setStatusMsg(`截图快捷键已更新为 ${combo}`, "ok");
+      showSettingToast(`截图快捷键已更新为 ${combo}`, "ok");
     }
     return;
   }
@@ -954,8 +902,8 @@ bindScreenshotHotkey({
   getHotkey: () => currentConfig.screenshot_hotkey || "Ctrl+Shift+S",
   isRecording: () => recordingHotkey,
   glass,
-  onCaptured: () => setStatusMsg("设置窗口画面已复制到剪贴板", "ok"),
-  onError: (err) => setStatusMsg(typeof err === "string" ? err : "截图失败", "err"),
+  onCaptured: () => showSettingToast("设置窗口画面已复制到剪贴板", "ok"),
+  onError: (err) => showSettingToast(typeof err === "string" ? err : "截图失败", "err"),
 });
 
 // 事件订阅
@@ -980,6 +928,7 @@ bindThemeSync({
 });
 
 if (window.__TAURI__) {
+  listen("sync-progress", e => acceptProgress(e.payload));
   listen("debug-mock-cleared", () => {
     if (typeof updateDbgBanner === "function") updateDbgBanner(false);
   });
@@ -987,11 +936,6 @@ if (window.__TAURI__) {
   listen("quota-syncing", () => {
     isSyncing = true;
     refreshActionButtons();
-    if (loginState === "calibrating") {
-      setStatusMsg("正在自动定标并同步所有已启用来源...", "info");
-    } else if (!loginState) {
-      setStatusMsg("正在后台同步用量数据...", "info");
-    }
   });
 
   listen("refresh-status", (e) => {
@@ -999,7 +943,7 @@ if (window.__TAURI__) {
     if (st === "checking" && !loginState) {
       isSyncing = true;
       refreshActionButtons();
-      setStatusMsg("正在连接已启用的 Google 服务并同步数据...", "info");
+      setStatusMsg("");
     } else if (st === "done" && !loginState) {
       isSyncing = false;
       refreshActionButtons();
@@ -1008,7 +952,7 @@ if (window.__TAURI__) {
 
   listen("calibrate-progress", (e) => {
     const msg = typeof e.payload === "string" ? e.payload.trim() : "";
-    if (msg && (isSyncing || loginState === "calibrating")) {
+    if (msg && loginState === "calibrating") {
       setStatusMsg(msg, "info");
     }
   });
@@ -1016,6 +960,7 @@ if (window.__TAURI__) {
   listen("quota-updated", (e) => {
     isSyncing = false;
     const snap = e.payload;
+    if (!isWindowHidden) pollRefreshSchedStatus();
     lastSnap = snap || lastSnap;
     if (snap?.channels) {
       lastChannels = snap.channels;
@@ -1104,7 +1049,7 @@ if (window.__TAURI__) {
         if (snap?.status === "syncing") {
           isSyncing = true;
           refreshActionButtons();
-          setStatusMsg("正在同步用量数据...", "info");
+          setStatusMsg("");
         } else {
           applySnapshotMessage(snap);
         }

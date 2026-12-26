@@ -110,7 +110,47 @@ fn json_str_list(v: Option<&serde_json::Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn workbuddy_detail(b: &crate::workbuddy_billing::WbBilling) -> SourceDetail {
+    let mut detail = SourceDetail {
+        source_id: "wb".into(),
+        head: "WorkBuddy".into(),
+        dot_color: "#2ED1B2".into(),
+        sub: b.plan_name.clone(),
+        cards: Vec::new(),
+        usage_details: Vec::new(),
+        model_groups: Vec::new(),
+    };
+    if !b.logged_in {
+        detail.sub = "积分余额未同步，请在偏好设置中登录 WorkBuddy".into();
+        return detail;
+    }
+    if b.error.is_some() {
+        detail.sub = "同步失败，显示上次余额".into();
+    }
+    let next = b.nearest_expire_at.map(|ts| {
+        let label = if b.nearest_is_reset { "下次刷新" } else { "最近到期" };
+        format!("{} · {}", label, api_client::format_reset_countdown(Some(ts), "—"))
+    }).unwrap_or_default();
+    for (title, value, reset) in [
+        ("剩余积分", b.remaining, next),
+        ("已用积分", b.used, format!("总计 {} 积分", fmt_credits(&b.total.to_string()))),
+    ] {
+        detail.cards.push(DetailCard {
+            title: title.into(),
+            pct: fmt_credits(&value.to_string()),
+            color: pct_color_hex(Some(0.0), false),
+            qty: String::new(),
+            reset,
+        });
+    }
+    detail
+}
+
 pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> SourceDetail {
+    if source_id == "wb" {
+        let billing = state.wb_billing.lock().unwrap_or_else(|err| err.into_inner());
+        return workbuddy_detail(&billing);
+    }
     let cache = state
         .cache
         .lock()
@@ -118,6 +158,37 @@ pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> Sou
         .unwrap_or_default();
 
     match source_id {
+        "codex" => {
+            let c = &cache.codex;
+            let cards = [(false, c.cur, c.cur_reset_ts), (true, c.wk, c.wk_reset_ts)]
+                .into_iter()
+                .filter_map(|(weekly, used, ts)| {
+                    let v = used?;
+                    Some(DetailCard {
+                        title: format!("{} 已用", c.label(weekly)),
+                        pct: format!("{v:.1}%"),
+                        color: pct_color_hex(Some(v), v >= 100.0),
+                        qty: format!("剩余 {:.1}%", 100.0 - v),
+                        reset: format_reset_with_cd(ts, &c.reset(weekly), "暂无重置时间"),
+                    })
+                })
+                .collect();
+            let channels = state.last_channels.lock().map(|g| g.clone()).unwrap_or_default();
+            let sub = if !channels.codex_err.is_empty() {
+                channels.codex_err
+            } else {
+                format!("{} · {}", channels.codex, c.plan.to_uppercase())
+            };
+            SourceDetail {
+                source_id: "codex".into(),
+                head: "Codex".into(),
+                dot_color: "#788493".into(),
+                sub,
+                cards,
+                usage_details: Vec::new(),
+                model_groups: Vec::new(),
+            }
+        }
         "gem" => {
             let cp = cache.current_pct;
             let wp = cache.weekly_pct;
@@ -363,7 +434,7 @@ pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> Sou
                 .collect();
 
             let mgroups = vec![DetailModelGroup {
-                group: "Claude & GPT 系列（可用 · 含思考深度）".to_string(),
+                group: "Claude 系列（可用 · 含思考深度）".to_string(),
                 locked: false,
                 items: if items.is_empty() {
                     vec![DetailModelItem {
@@ -377,7 +448,7 @@ pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> Sou
 
             SourceDetail {
                 source_id: "ag_cg".to_string(),
-                head: "Antigravity · Claude & GPT".to_string(),
+                head: "Antigravity · Claude".to_string(),
                 dot_color: "#F06A9E".to_string(),
                 sub: String::new(),
                 cards: vec![
@@ -588,7 +659,7 @@ fn build_detail_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .shadow(false)
     .always_on_top(true)
     .skip_taskbar(true)
-    .focused(true)
+    .focused(false)
     .visible(false);
 
     if let Some((tx, ty)) = pos_opt {
@@ -617,6 +688,11 @@ pub(crate) async fn toggle_source_detail(
     state: tauri::State<'_, Arc<AppState>>,
     source_id: String,
 ) -> Result<(), String> {
+    if !state.debug_mock_active.load(std::sync::atomic::Ordering::SeqCst)
+        && !state.config.lock().is_ok_and(|cfg| crate::source_enabled(&cfg, &source_id))
+    {
+        return Ok(());
+    }
     if let Some(win) = app.get_webview_window("detail") {
         let is_vis = win.is_visible().unwrap_or(false);
         let cur_active = state
@@ -624,13 +700,8 @@ pub(crate) async fn toggle_source_detail(
             .lock()
             .ok()
             .and_then(|g| g.clone());
-        if is_vis && cur_active.as_deref() == Some(source_id.as_str()) {
-            if let Ok(mut g) = state.active_detail_source.lock() {
-                *g = None;
-            }
-            let _ = win.hide();
-            let _ = app.emit_to("detail", "window-hidden", ());
-            return Ok(());
+        if cur_active.as_deref() == Some(source_id.as_str()) {
+            return close_detail_window(app, state);
         }
         if let Ok(mut g) = state.active_detail_source.lock() {
             *g = Some(source_id.clone());
@@ -639,7 +710,7 @@ pub(crate) async fn toggle_source_detail(
             let w_hide = win.clone();
             let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
             let _ = app.run_on_main_thread(move || {
-                let _ = w_hide.hide();
+                window_ops::show_window_noactivate(&w_hide, false);
                 let _ = done_tx.send(());
             });
             let _ = done_rx.recv();
@@ -653,16 +724,27 @@ pub(crate) async fn toggle_source_detail(
     if let Ok(mut g) = state.active_detail_source.lock() {
         *g = Some(source_id);
     }
-    build_detail_window(&app)?;
+    if let Err(err) = build_detail_window(&app) {
+        if let Ok(mut g) = state.active_detail_source.lock() {
+            *g = None;
+        }
+        return Err(err);
+    }
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn reveal_detail_window(
     app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    source_id: String,
     height: f64,
     focus: Option<bool>,
 ) -> Result<(), String> {
+    // A queued first paint must never reopen a cancelled or replaced selection.
+    if !state.active_detail_source.lock().is_ok_and(|g| g.as_deref() == Some(source_id.as_str())) {
+        return Ok(());
+    }
     window_ops::reveal_popup_window(
         &app,
         "detail",
@@ -670,7 +752,7 @@ pub(crate) fn reveal_detail_window(
         180.0,
         540.0,
         height,
-        focus.unwrap_or(true),
+        focus.unwrap_or(false),
     )
 }
 

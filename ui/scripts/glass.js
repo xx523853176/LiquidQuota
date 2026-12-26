@@ -1561,7 +1561,7 @@
       setDraggingClass(true);
       releaseClickPulse();
       startDragSnapLoop();
-      const dragPromise = getWin()?.startDragging();
+      const dragPromise = opts.startDragging ? opts.startDragging() : getWin()?.startDragging();
       if (dragPromise && typeof dragPromise.catch === "function") {
         dragPromise.catch(() => {
           isDragging = false;

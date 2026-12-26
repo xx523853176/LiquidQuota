@@ -44,7 +44,6 @@
           </g>
         </svg>
         <span class="brand-label" id="heroLabel">LIQUIDQUOTA</span>
-        <span class="plan-badge" id="planBadge"></span>
         <button class="unpin-btn" id="btnUnpin"><svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
       </div>
       <div class="live-pill" id="livePill">
@@ -61,7 +60,7 @@
         </div>
         <div class="peak-sub-row">
           <span class="peak-src" id="peakSrc" style="display:none;">
-            <span class="peak-src-dot" id="peakSrcDot"></span>
+            <span class="source-logo" aria-hidden="true" id="peakSrcDot"></span>
             <span id="peakSrcTxt"></span>
             <span class="peak-src-sep">·</span>
           </span>
@@ -119,10 +118,10 @@
     <div class="wb-mini" id="wbMini" style="display:none;" title="WorkBuddy 积分池">
       <div class="wb-mini-head">
         <span class="src-name-wrap">
-          <span class="wb-mini-dot"></span>
+          <span class="source-logo" aria-hidden="true" data-source-logo="wb" style="color:var(--c-wb)"></span>
           <span class="wb-mini-name">WorkBuddy</span>
         </span>
-        <span class="wb-mini-hint" id="wbMiniHint"></span>
+        <div class="src-head-right"><button type="button" class="src-work-pill" id="work_wb" style="display:none"></button><span class="wb-mini-hint" id="wbMiniHint"></span></div>
       </div>
       <div class="v-row">
         <span class="v-lbl" id="wbMiniLbl">WB</span>

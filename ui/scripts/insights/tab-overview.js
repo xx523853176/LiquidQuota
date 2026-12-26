@@ -52,7 +52,7 @@ function renderRatioAndLineChart(d) {
   }
 
   const maxVal = Math.max(1, ...series.map((s) => Number(s.total_tokens || 0))) * 1.14;
-  const accent = activePool === "ag_gem"
+  const accent = activePool === "codex" ? "var(--c-codex)" : activePool === "ag_gem"
     ? "var(--c-gem)"
     : activePool === "ag_cg"
       ? "var(--c-cg)"
@@ -190,7 +190,7 @@ function renderRatioAndLineChart(d) {
       <div class="tt-row"><span>缓存命中</span><b>${fmtTok(b.cache_read_tokens)} (${Number(b.cache_hit_pct || 0).toFixed(2)}%)</b></div>
       <div class="tt-row"><span>未命中</span><b>${fmtTok(b.input_tokens)}</b></div>
       <div class="tt-row"><span>输出</span><b>${fmtTok(b.output_tokens)}</b></div>
-      <div class="tt-row"><span>估算价值</span><b>${formatMoney(b.equiv_usd || 0)}</b></div>
+      <div class="tt-row"><span>估算价值${b.unpriced ? "（仅计已定价）" : ""}</span><b>${activePool==="gem" && !b.equiv_usd ? "未提供" : b.unpriced && !b.equiv_usd ? "缺价" : formatMoney(b.equiv_usd || 0, activePool === "all" ? {} : { pool: activePool })}</b></div>
       ${Number(b.wb_credits || 0) > 0 ? `<div class="tt-row"><span>WB 积分</span><b>${fmtWbCredits(b.wb_credits)} 积分</b></div>` : ""}
     `;
     const sameContent = isRefreshRestore
@@ -279,23 +279,35 @@ const MODEL_LOG_COLGROUP_HTML = `
 
 function renderTurnExpandHtml(m, d, expKey) {
   const allTurns = Array.isArray(d?.turn_details) ? d.turn_details : [];
-  const turns = allTurns
+  const modelTurns = allTurns
     .filter((t) => t.model_id === m.model_id && t.pool === m.pool)
     .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+  const codex = m.pool === "codex" ? codexCallView(modelTurns, expKey) : null;
+  const turns = codex?.turns || modelTurns;
   const sessMap = new Map();
   (Array.isArray(d?.sessions) ? d.sessions : []).forEach((row) => {
     if (row.short_id) sessMap.set(row.short_id, row);
     if (row.session_id) sessMap.set(row.session_id, row);
+    if (row.pool === "codex") for (const inst of row.instances || []) sessMap.set(inst.session_id, row);
   });
   if (!turns.length) {
-    return `<div class="turn-note">该时间范围内暂无逐轮明细（或超出 365 天保留范围）</div>`;
+    return `<div class="turn-note">该时间范围内暂无明细（或超出 365 天保留范围）</div>`;
   }
 
   const shownLimit = Number(expandedModelLimits.get(expKey) || 10);
   const shown = turns.slice(0, shownLimit);
   const remainingCount = Math.max(0, turns.length - shown.length);
   const isWb = m.source === "wb" || m.pool === "wb";
-  const avgHit = Number(m.cache_hit_pct || 0);
+  // The header covers the filtered list, not just its first page.
+  const sums = codex && turns.reduce((v,t) => {
+    v.hit += t.cache_read_tokens;
+    v.prompt += t.input_tokens + t.cache_read_tokens;
+    if (t.unpriced) v.missing++;
+    else v.usd += t.equiv_usd;
+    return v;
+  }, { hit: 0, prompt: 0, missing: 0, usd: 0 });
+  const webText = m.pool === "gem";
+  const avgHit = webText ? null : sums ? (sums.prompt ? 100 * sums.hit / sums.prompt : null) : Number(m.cache_hit_pct || 0);
   const defaultRulerPack = (Array.isArray(latestPricing?.credit_packs) ? latestPricing.credit_packs : [])
     .find((p) => p.is_default_ruler) || { unit_price_cny: 0.05 };
   const wbPackUsdPerCredit = cnyToUsd(Number(defaultRulerPack.unit_price_cny || 0.05));
@@ -338,12 +350,20 @@ function renderTurnExpandHtml(m, d, expKey) {
       routeAggHtml = ` · 相对底层 API ${aggRatio.toFixed(2)}×（${aggTag}）· 覆盖 ${pricedTurns.length}/${turns.length} 轮有价样本`;
     }
   }
+  const unit = codex ? "次调用" : "轮";
+  const roundNote = codex && !isCodexReview(m.model_id) && turns.length && turns.every(t => t.session_id && t.turn)
+    ? "，涉及 " + new Set(turns.map(t => JSON.stringify([t.session_id, t.turn]))).size + " 轮" : "";
   const summaryCost = isWb
     ? `累计 ${fmtWbCredits(m.credits || 0)} 积分${Number(m.equiv_usd || 0) > 0 ? ` · 估算 ${formatMoney(m.equiv_usd, { pool: "wb" })}` : ""}`
     : `累计估算 ${formatMoney(m.equiv_usd || 0, { pool: m.pool })}`;
+  const title = codex && isCodexReview(m.model_id) ? "自动审批 · 系统" : m.display_name || m.model_id;
+  const hitSummary = avgHit == null ? "—" : avgHit.toFixed(1) + "%";
+  const cost = webText && !m.equiv_usd ? "费用未提供" : !sums ? summaryCost : sums.missing === turns.length ? "缺价，未计入费用"
+    : `累计估算 ${formatMoney(sums.usd, { pool: m.pool })}${sums.missing ? " · " + sums.missing + " 次缺价未计入" : ""}`;
   const summaryBar = `
     <div class="turn-summary-bar">
-      <span>${esc(m.display_name || m.model_id)} · 近 ${shown.length} 轮明细（共 ${turns.length} 轮 · 平均命中率 ${avgHit.toFixed(1)}% · ${summaryCost}${esc(routeAggHtml)}）</span>
+      <span>${esc(title)} · 近 ${shown.length} ${unit}明细（${modelTurns.length !== turns.length ? "筛选后" : ""}共 ${turns.length} ${unit}${roundNote} · 平均命中率 ${hitSummary} · ${cost}${esc(routeAggHtml)}）</span>
+      ${codex?.filter || ""}
     </div>
   `;
 
@@ -367,10 +387,16 @@ function renderTurnExpandHtml(m, d, expKey) {
     const turnCr = Number(t.cache_read_tokens || 0);
     const turnOut = Number(t.output_tokens || 0);
     const turnTot = Number(t.total_tokens || (turnIn + turnCr + turnOut));
-    const hitHtml = `${Number(t.cache_hit_pct || 0).toFixed(1)}%${t.is_cache_drop ? '<span class="drop-tag">掉缓存</span>' : ""}`;
+    const hitHtml = webText ? "—" : `${Number(t.cache_hit_pct || 0).toFixed(1)}%${t.is_cache_drop ? '<span class="drop-tag">掉缓存</span>' : ""}`;
     let costHtml;
     let costTitle;
-    if (isWb && rmPretty) {
+    if (webText && !t.equiv_usd) {
+      costHtml = "—";
+      costTitle = "网页对话缺少完整的计费信息";
+    } else if (codex) {
+      costHtml = t.unpriced ? "缺价" : "≈ " + getActiveModelCostStr(t.equiv_usd, 4);
+      costTitle = t.unpriced ? "无对应模型单价" : "按输入、缓存和输出折算 · " + (codexSpeedNames[t.speed] || "未记录服务档位，参考标准价");
+    } else if (isWb && rmPretty) {
       const creditsStr = `${fmtWbCredits(t.credits || 0)} 积分`;
       const eqUsd = Number(t.equiv_usd || 0);
       const crVal = Number(t.credits || 0);
@@ -394,10 +420,10 @@ function renderTurnExpandHtml(m, d, expKey) {
       : (isMissingDetail ? `${taskLabel} · ${missingDetailTitle}` : taskLabel);
     return `<tr>
       <td title="${esc(tdTitle)}">${esc(fmtWbClock(t.ts))}${esc(stepTag)} · ${esc(taskLabel)}${routeSubHtml}</td>
-      <td></td>
+      ${codex ? `<td title="${esc(t.effort || "强度未记录")}">${esc(codexEffortNames[t.effort] || "—")}${codex.hasSpeed ? `<div class="turn-sub-ratio">${esc(codexSpeedNames[t.speed] || "—")}</div>` : ""}</td>` : "<td></td>"}
       <td>${fmtTok(turnIn)}</td>
-      <td>${fmtTok(turnCr)}</td>
-      <td>${fmtTok(turnOut)}</td>
+      <td>${webText ? "—" : fmtTok(turnCr)}</td>
+      <td>${fmtTok(turnOut)}${codex ? `<div class="turn-sub-ratio" title="推理已含在输出中">推理 ${t.reasoning_tokens == null ? "—" : fmtTok(t.reasoning_tokens)}</div>` : ""}</td>
       <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;">${hitHtml}</td>
       <td>${fmtTok(turnTot)}</td>
       <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;" title="${esc(costTitle)}">${costHtml}</td>
@@ -405,18 +431,18 @@ function renderTurnExpandHtml(m, d, expKey) {
   }).join("");
 
   const collapseBtnHtml = shownLimit > 10
-    ? `<button type="button" class="tool-btn" data-collapse-turns="${esc(expKey)}">收起至 10 轮</button>`
+    ? `<button type="button" class="tool-btn" data-collapse-turns="${esc(expKey)}">收起至 10 ${unit}</button>`
     : "";
   const footerMoreHtml = remainingCount > 0
     ? `<div class="turn-more-row">
-        <span style="font-size:9.6px;color:var(--text-muted);">当前展示最近 ${shown.length} / ${turns.length} 轮，缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</span>
+        <span style="font-size:9.6px;color:var(--text-muted);">当前展示最近 ${shown.length} / ${turns.length} ${unit}，缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</span>
         <span style="display:inline-flex;align-items:center;gap:6px;">
           ${collapseBtnHtml}
-          <button type="button" class="tool-btn" data-expand-more-turns="${esc(expKey)}">加载更多 100 轮（剩余 ${remainingCount} 轮）</button>
+          <button type="button" class="tool-btn" data-expand-more-turns="${esc(expKey)}">加载更多 100 ${unit}（剩余 ${remainingCount} ${unit}）</button>
         </span>
       </div>`
     : `<div class="turn-more-row">
-        <span style="font-size:9.6px;color:var(--text-muted);">共 ${turns.length} 轮 · 缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</span>
+        <span style="font-size:9.6px;color:var(--text-muted);">共 ${turns.length} ${unit} · 缓存命中率 = 缓存命中 / (未命中 + 缓存命中)</span>
         ${collapseBtnHtml}
       </div>`;
 
@@ -427,13 +453,13 @@ function renderTurnExpandHtml(m, d, expKey) {
       <thead>
         <tr>
           <th title="请求时间与所属任务会话（多步自动合并会标注步数）">时间 · 任务</th>
-          <th></th>
+          ${codex ? '<th title="本次调用的思考强度">强度</th>' : "<th></th>"}
           <th title="未命中 KV 缓存、需重新处理的输入 Token">未命中</th>
           <th title="命中 KV 缓存直接复用的输入 Token">缓存命中</th>
           <th title="模型生成的 Token">输出</th>
           <th title="缓存命中占总输入的比例；出现异常骤降时会高亮掉缓存">命中率</th>
-          <th title="本轮总 Token（未命中 + 缓存命中 + 输出）">总 Token</th>
-          <th title="本轮估算成本或积分消耗">本轮消耗</th>
+          <th title="总 Token（未命中 + 缓存命中 + 输出）">总 Token</th>
+          <th title="估算成本或积分消耗">${codex ? "本次消耗" : "本轮消耗"}</th>
         </tr>
       </thead>
       <tbody>${rows}</tbody>
@@ -442,7 +468,19 @@ function renderTurnExpandHtml(m, d, expKey) {
   `;
 }
 
+function filterModelRows(rawModels) {
+  const q = modelFilterText.trim().toLowerCase();
+  return rawModels.filter((m) => {
+    if (modelVendorFilter !== "all" && classifyModelVendor(m.model_id, m.display_name) !== modelVendorFilter) return false;
+    if (hideLowModels && Number(m.turns || 0) < 5) return false;
+    if (q && !(m.display_name || "").toLowerCase().includes(q) && !(m.model_id || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
 function renderModelsTab(d) {
+  // 后台刷新会替换整个表格。用户选择档位时保留原生下拉菜单。
+  if (document.activeElement?.matches("select[data-codex-mode]")) return;
   stopFlowFiberAnim();
   saveMountedScrollPositions();
   const rawModels = Array.isArray(d?.models) ? d.models : [];
@@ -457,13 +495,7 @@ function renderModelsTab(d) {
     modelVendorFilter = "all";
   }
 
-  const q = modelFilterText.trim().toLowerCase();
-  const models = rawModels.filter((m) => {
-    if (modelVendorFilter !== "all" && classifyModelVendor(m.model_id, m.display_name) !== modelVendorFilter) return false;
-    if (hideLowModels && Number(m.turns || 0) < 5) return false;
-    if (q && !(m.display_name || "").toLowerCase().includes(q) && !(m.model_id || "").toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const models = filterModelRows(rawModels);
 
   const vendorTabsHtml = [
     `<button type="button" class="seg-btn ${modelVendorFilter === "all" ? "active" : ""}" data-vendor="all">全部${rawModels.length > 0 ? ` (${rawModels.length})` : ""}</button>`,
@@ -471,14 +503,13 @@ function renderModelsTab(d) {
   ].join("");
 
   const viewMode = activePool === "wb" ? "wb" : (activePool === "all" ? "all" : (activePool === "gem" ? "gem" : "ag"));
-  const showSrcBadge = viewMode === "all" && rawModels.some((m) => m.pool === "wb" || m.pool === "gem");
 
   const rowsHtml = models.length === 0
     ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:24px;">暂无匹配的模型记录</td></tr>`
     : models.map((m) => {
         const isWb = m.source === "wb" || m.pool === "wb";
         const isGem = m.source === "gem" || m.pool === "gem";
-        const dotCol = isWb ? "var(--c-wb)" : (isGem ? "var(--c-gem-web)" : (m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)"));
+        const dotCol = m.pool === "codex" ? "var(--c-codex)" : isWb ? "var(--c-wb)" : (isGem ? "var(--c-gem-web)" : (m.pool === "ag_cg" ? "var(--c-cg)" : "var(--c-gem)"));
         const hitPctStr = isGem ? "—" : `${Number(m.cache_hit_pct || 0).toFixed(1)}%`;
         const hitTipAttr = isGem ? ` title="官方未上报缓存 · 估算口径"` : "";
         const inTok = Number(m.input_tokens || 0);
@@ -487,7 +518,7 @@ function renderModelsTab(d) {
         const totTok = Number(m.total_tokens || (inTok + crTok + outTok));
         const usdVal = Number(m.equiv_usd || 0);
         const avgCr = Number(m.turns || 0) > 0 ? Number(m.credits || 0) / Number(m.turns) : 0;
-        const costHtml = isGem
+        const costHtml = m.pool === "codex" ? (m.unpriced === m.turns ? "缺价" : `<span title="${m.unpriced ? m.unpriced + " 次缺价未计入" : "按 API 单价折算"}">${formatMoney(m.equiv_usd, {pool:m.pool})}</span>`) : isGem
           ? `<span title="估算口径 · 不含隐藏成本">—</span>`
           : (isWb
               ? (usdVal > 0
@@ -497,10 +528,9 @@ function renderModelsTab(d) {
 
         const expKey = `${m.pool}:${m.model_id}`;
         const isOpen = expandedModels.has(expKey);
-        const badgeHtml = showSrcBadge
-          ? `<span class="src-badge ${isWb ? "wb" : "ag"}" style="margin-right:4px;">${isWb ? "WB" : (isGem ? "GEM" : "AGY")}</span>`
-          : "";
+        const badgeHtml = sourceBadge(m);
         let nameHtml = esc(m.display_name || m.model_id);
+        if (m.pool==="codex" && isCodexReview(m.model_id)) nameHtml = '自动审批<span class="system-model">系统</span>';
         let editBtnHtml = "";
         if (isGem && typeof resolveGeminiModelDisplay === "function") {
           const info = resolveGeminiModelDisplay(m.model_id, m.display_name);
@@ -513,11 +543,11 @@ function renderModelsTab(d) {
         }
         const mainRow = `
           <tr class="${isOpen ? "model-row-open" : ""}">
-            <td title="${esc(m.model_id)}"><button type="button" class="model-toggle" data-model-toggle="${esc(expKey)}">${isOpen ? "▾" : "▸"}</button><span class="pool-dot" style="display:inline-block;margin-right:5px;background:${dotCol}"></span>${badgeHtml}${nameHtml}${editBtnHtml}</td>
+            <td title="${esc(m.model_id)}"><button type="button" class="model-toggle" data-model-toggle="${esc(expKey)}">${isOpen ? "▾" : "▸"}</button><span class="source-logo" aria-hidden="true" style="margin-right:5px;color:${dotCol}">${window.LQCommon.logoSvg(m.pool)}</span>${badgeHtml}${nameHtml}${editBtnHtml}</td>
             <td>${m.turns}</td>
             <td>${fmtTok(inTok)}</td>
             <td>${fmtTok(crTok)}</td>
-            <td>${fmtTok(outTok)}</td>
+            <td>${fmtTok(outTok)}${m.pool === "codex" ? `<div class="turn-sub-ratio">推理 ${codexReasoningSummary(m)}</div>` : ""}</td>
             <td${hitTipAttr}>${hitPctStr}</td>
             <td>${fmtTok(totTok)}</td>
             <td style="overflow:visible;text-overflow:clip;white-space:nowrap;padding-left:4px;">${costHtml}</td>
@@ -536,7 +566,7 @@ function renderModelsTab(d) {
           <input type="text" class="search-input" id="modelSearchInp" placeholder="筛选模型..." value="${modelFilterText.replace(/"/g, "&quot;")}" />
           <label class="chk-label">
             <input type="checkbox" id="chkHideLow" ${hideLowModels ? "checked" : ""} />
-            <span>隐藏低用量 (&lt;5轮)</span>
+            <span>隐藏低用量 (&lt;5${activePool === "codex" ? "次调用" : activePool === "all" ? "条" : "轮"})</span>
           </label>
         </div>
       </div>
@@ -545,14 +575,14 @@ function renderModelsTab(d) {
           ${MODEL_LOG_COLGROUP_HTML}
           <thead>
             <tr>
-              <th title="模型显示名称（点击左侧箭头展开近 10 轮逐轮明细）">模型</th>
-              <th title="该时间范围内的对话请求轮次">轮次</th>
+              <th title="点击箭头展开最近 10 条明细">模型</th>
+              <th title="Codex 按模型调用计数">${activePool === "codex" ? "调用" : activePool === "all" && d.pool_badges?.codex ? "次数" : "轮次"}</th>
               <th title="未命中 KV 缓存、需重新处理的输入 Token">未命中</th>
               <th title="命中 KV 缓存直接复用的输入 Token">缓存命中</th>
               <th title="模型生成的 Token">输出</th>
               <th title="缓存命中 / (未命中 + 缓存命中)">命中率</th>
               <th title="总 Token（未命中 + 缓存命中 + 输出）">总 Token</th>
-              <th title="按公开 API 单价折算的估算等值美元（WorkBuddy 同步附带消耗积分）">估算费用</th>
+              <th title="按公开 API 单价折算，缺价调用不计入，WorkBuddy 另列积分">估算费用</th>
             </tr>
           </thead>
           <tbody id="modelTableBody">${rowsHtml}</tbody>
@@ -561,6 +591,16 @@ function renderModelsTab(d) {
     </div>
   `;
 
+  document.getElementById("modelTableBody")?.addEventListener("change", (e) => {
+    const filter = e.target.closest("[data-codex-mode]");
+    if (!filter) return;
+    const key = filter.dataset.codexMode;
+    if (filter.value) codexModeFilter.set(key, filter.value);
+    else codexModeFilter.delete(key);
+    expandedModelLimits.delete(key);
+    filter.blur();
+    renderModelsTab(latestUnified || d);
+  });
   document.getElementById("modelTableBody")?.addEventListener("click", (e) => {
     const moreBtn = e.target.closest("[data-expand-more-turns]");
     if (moreBtn) {

@@ -6,7 +6,65 @@ use crate::pricing::{
 };
 use std::collections::BTreeMap;
 use std::path::Path;
-pub(super) fn estimate_trimmed_pool_cap(
+/// Same currency estimator for direct AGY and Codex observations. A fractional
+/// step is accepted only after two independent, clean sub-unit increments.
+pub(crate) fn assess_fees(rows: &[&PoolCapSample]) -> serde_json::Value {
+    use serde_json::json;
+    let n = rows.len();
+    let fine = rows
+        .iter()
+        .filter(|s| (s.delta_pct - s.delta_pct.round()).abs() > 1e-5)
+        .count()
+        >= 2;
+    let tick = if fine { 0.1 } else { 1. };
+    let points = rows.iter().map(|s| s.delta_pct).sum::<f64>();
+    let steps = (points / tick + 1e-6).floor() as usize;
+    let mut result = json!({"count":n,"steps":steps,"tick":tick,"level":"采集中"});
+    if n < 2 || steps < 2 || rows.iter().any(|s| s.delta_pct <= 0. || s.delta_usd <= 0.) {
+        return result;
+    }
+    let mut unit = rows
+        .iter()
+        .map(|s| s.delta_usd / s.delta_pct)
+        .collect::<Vec<_>>();
+    unit.sort_by(f64::total_cmp);
+    if n == 2 && unit[1] > unit[0] * 2. {
+        result["level"] = json!("样本分歧大");
+        return result;
+    }
+    let mut level = if n >= 3 && steps >= 5 && unit[n * 3 / 4] <= unit[n / 4] * 2. {
+        "可参考"
+    } else {
+        "初估"
+    };
+    if n >= 5 {
+        let split = n - n.div_ceil(5).max(2);
+        let Some(train) = trimmed_capacity(&rows[..split]).1 else {
+            return result;
+        };
+        let error = rows[split..]
+            .iter()
+            .map(|s| (100. * s.delta_usd / train / s.delta_pct - 1.).abs())
+            .sum::<f64>()
+            / (n - split) as f64;
+        result["error"] = json!(error);
+        if error > 0.35 {
+            result["level"] = json!("回测偏差大");
+            return result;
+        }
+        if error <= 0.20 && steps >= 10 {
+            level = "已验证"
+        }
+        if n >= 10 && steps >= 20 && error <= 0.10 && rows[n - 1].ts - rows[0].ts >= 18000. {
+            level = "稳定"
+        }
+    }
+    result["level"] = json!(level);
+    result["usd"] = json!(trimmed_capacity(rows).1);
+    result
+}
+
+pub(crate) fn estimate_trimmed_pool_cap(
     samples: &[&PoolCapSample],
     _is_weekly: bool,
 ) -> (Option<f64>, Option<f64>) {
@@ -14,6 +72,10 @@ pub(super) fn estimate_trimmed_pool_cap(
     if samples.len() < 3 || sum_pct < 2.0 {
         return (None, None);
     }
+    trimmed_capacity(samples)
+}
+
+fn trimmed_capacity(samples: &[&PoolCapSample]) -> (Option<f64>, Option<f64>) {
     let use_usd_rank = samples.iter().all(|s| s.delta_usd > 0.0);
     let latest_ts = samples.iter().map(|s| s.ts).fold(0.0_f64, f64::max);
     let tau_days = 5.0_f64;
@@ -62,10 +124,7 @@ pub(super) fn estimate_trimmed_pool_cap(
         samples.to_vec()
     };
 
-    let latest_ts = trimmed_refs
-        .iter()
-        .map(|s| s.ts)
-        .fold(0.0_f64, f64::max);
+    let latest_ts = trimmed_refs.iter().map(|s| s.ts).fold(0.0_f64, f64::max);
     let mut w_pct = 0.0_f64;
     let mut w_usd = 0.0_f64;
     let mut w_tok = 0.0_f64;
@@ -330,9 +389,7 @@ impl super::LocalTelemetry {
         reset_ts: Option<f64>,
         now_ts: f64,
     ) -> bool {
-        self.record_quota_observation_with_plan(
-            data_dir, obs_pool, new_pct, reset_ts, now_ts, "",
-        )
+        self.record_quota_observation_with_plan(data_dir, obs_pool, new_pct, reset_ts, now_ts, "")
     }
 
     pub fn record_quota_observation_with_plan(
@@ -402,10 +459,13 @@ impl super::LocalTelemetry {
                         history,
                     },
                 );
-                // 新套餐纪元：只重置额度锚点与容量样本；模型倍率校准保留（历史倍率继续展示）
+                // 历史单模型数据按套餐保留，联合样本与基准只属于当前纪元。
                 for key in [base_pool.to_string(), format!("{base_pool}_wk")] {
                     self.calib.pool_anchors.remove(&key);
+                    self.calib.joint_samples.remove(&key);
+                    self.calib.baseline_ids.remove(&key);
                     self.calib.recent_samples.remove(&key);
+                    self.calib.price_models.remove(&key);
                 }
                 self.calib.ratio_5h_7d_samples.remove(base_pool);
                 self.calib.ratio_window_anchors.remove(base_pool);
@@ -434,12 +494,18 @@ impl super::LocalTelemetry {
             return false;
         };
 
-        let reset_changed = match (prev.reset_ts, reset_ts) {
-            (Some(a), Some(b)) => (a - b).abs() > 120.0,
-            _ => false,
-        };
-        let crossed_prev_reset = matches!(prev.reset_ts, Some(prev_rst) if now_ts > prev_rst + 120.0);
-        if reset_changed || crossed_prev_reset {
+        if now_ts <= prev.ts {
+            return false;
+        }
+        use crate::quota_log::events::{compare, Change};
+        let change = compare(prev.pct, new_pct, prev.reset_ts, reset_ts, now_ts);
+        if matches!(
+            change,
+            Change::Reset | Change::Moved(_) | Change::Recovery(_)
+        ) {
+            // A partial recovery can stay above the original ratio start. Cut
+            // that span too, or it can be counted in a later 5h/7d ratio.
+            self.calib.ratio_window_anchors.remove(base_pool);
             self.calib.pool_anchors.insert(
                 obs_pool.to_string(),
                 PoolObsAnchor {
@@ -453,28 +519,13 @@ impl super::LocalTelemetry {
             save_calib(&self.calib);
             return false;
         }
-        if new_pct < prev.pct {
-            // 同一未重置周期内轻微短暂回弹（<=2.0%）保持单调最大包络，防止读数抖动误触冷锚点
-            if prev.pct - new_pct <= 2.0 {
-                if prev.reset_ts.is_none() && reset_ts.is_some() {
-                    if let Some(a) = self.calib.pool_anchors.get_mut(obs_pool) {
-                        a.reset_ts = reset_ts;
-                        save_calib(&self.calib);
-                    }
+        if new_pct < prev.pct && change == Change::Hold {
+            if prev.reset_ts.is_none() && reset_ts.is_some() {
+                if let Some(a) = self.calib.pool_anchors.get_mut(obs_pool) {
+                    a.reset_ts = reset_ts;
+                    save_calib(&self.calib);
                 }
-                return false;
             }
-            self.calib.pool_anchors.insert(
-                obs_pool.to_string(),
-                PoolObsAnchor {
-                    pct: new_pct,
-                    ts: now_ts,
-                    reset_ts,
-                    cold_anchor: true,
-                },
-            );
-            self.update_ratio_window_state(base_pool, now_ts);
-            save_calib(&self.calib);
             return false;
         }
 
@@ -493,7 +544,10 @@ impl super::LocalTelemetry {
 
         // 额度耗尽（>=99.9%，可能开启了 AI 积分超额）：更新锚点后停止该周期后续容量样本累计
         if new_pct >= 99.9 {
-            if prev.pct < 99.9 || (prev.reset_ts.is_none() && reset_ts.is_some()) || prev.cold_anchor {
+            if prev.pct < 99.9
+                || (prev.reset_ts.is_none() && reset_ts.is_some())
+                || prev.cold_anchor
+            {
                 advance_anchor(&mut self.calib);
                 save_calib(&self.calib);
             }
@@ -526,10 +580,7 @@ impl super::LocalTelemetry {
 
         let event_pool = obs_pool.strip_suffix("_wk").unwrap_or(obs_pool);
 
-        struct IntervalSums {
-            w: f64,
-        }
-        let mut per_model: HashMap<String, IntervalSums> = HashMap::new();
+        let mut per_model = std::collections::BTreeMap::<String, f64>::new();
         let mut total_weighted = 0.0_f64;
         let mut sum_usd = 0.0_f64;
         let mut sum_in = 0.0_f64;
@@ -538,13 +589,10 @@ impl super::LocalTelemetry {
 
         for ev in &self.events {
             if ev.pool == event_pool && ev.ts > prev.ts && ev.ts <= now_ts {
-                let w = weighted_equiv_tokens(
-                    ev.input_tokens,
-                    ev.cache_read_tokens,
-                    ev.output_tokens,
-                );
+                let w =
+                    weighted_equiv_tokens(ev.input_tokens, ev.cache_read_tokens, ev.output_tokens);
                 let usd = estimate_event_usd_with_pricing(
-                    &self.pricing,
+                    self.pricing.at(ev.ts),
                     &ev.model,
                     ev.input_tokens,
                     ev.cache_read_tokens,
@@ -555,39 +603,46 @@ impl super::LocalTelemetry {
                 sum_in += ev.input_tokens as f64;
                 sum_cr += ev.cache_read_tokens as f64;
                 sum_out += ev.output_tokens as f64;
-                let e = per_model.entry(ev.model.clone()).or_insert(IntervalSums { w: 0.0 });
-                e.w += w;
+                if w > 0.0 {
+                    *per_model.entry(ev.model.clone()).or_default() += w;
+                }
             }
         }
 
-        if total_weighted <= 1_000.0 && sum_usd <= 0.0005 {
+        if per_model.is_empty() || (total_weighted <= 1_000.0 && sum_usd <= 0.0005) {
             if delta_pct >= 1.0 {
                 advance_anchor(&mut self.calib);
                 save_calib(&self.calib);
             }
             return false;
         }
+        let attributable = per_model.keys().all(|id| {
+            !matches!(
+                id.trim().to_ascii_lowercase().as_str(),
+                "" | "unknown" | "n/a" | "unknown_model" | "unknown-model"
+            ) && classify_model_pool(id) == event_pool
+        });
+        let pure_model = per_model
+            .keys()
+            .next()
+            .filter(|_| attributable && per_model.len() == 1)
+            .cloned();
 
-        let Some((dominant_model, dom_sums)) = per_model
-            .into_iter()
-            .max_by(|a, b| a.1.w.partial_cmp(&b.1.w).unwrap_or(std::cmp::Ordering::Equal))
-        else {
-            if delta_pct >= 1.0 {
-                advance_anchor(&mut self.calib);
-                save_calib(&self.calib);
-            }
-            return false;
-        };
-
-        if total_weighted <= 0.0 {
-            if delta_pct >= 1.0 {
-                advance_anchor(&mut self.calib);
-                save_calib(&self.calib);
-            }
+        let price_since = per_model
+            .keys()
+            .map(|id| self.pricing.model_since(id, now_ts))
+            .fold(0., f64::max);
+        self.calib
+            .price_models
+            .entry(obs_pool.into())
+            .or_default()
+            .extend(per_model.keys().cloned());
+        if price_since > prev.ts {
+            // No defensible split of the quota delta across different prices.
+            advance_anchor(&mut self.calib);
+            save_calib(&self.calib);
             return false;
         }
-        let is_pure_dominant = dom_sums.w / total_weighted >= MIN_PURE_DOMINANT_RATIO;
-
         let est_usd = (sum_usd / delta_pct) * 100.0;
         let est_tok = (total_weighted / delta_pct) * 100.0;
 
@@ -618,7 +673,7 @@ impl super::LocalTelemetry {
             if existing.len() >= 3 {
                 let mut usd_vals: Vec<f64> = existing
                     .iter()
-                    .filter(|s| s.delta_pct > 0.0 && s.delta_usd > 0.0)
+                    .filter(|s| s.ts >= price_since && s.delta_pct > 0.0 && s.delta_usd > 0.0)
                     .map(|s| (s.delta_usd / s.delta_pct) * 100.0)
                     .collect();
                 if usd_vals.len() >= 3 && est_usd > 0.0 {
@@ -655,7 +710,7 @@ impl super::LocalTelemetry {
         advance_anchor(&mut self.calib);
         self.update_ratio_window_state(base_pool, now_ts);
 
-        if is_pure_dominant {
+        if let Some(model) = pure_model {
             let entry = if !active_plan.is_empty() {
                 let plan_bucket = if is_weekly {
                     &mut self.calib.plan_weekly_models
@@ -665,7 +720,7 @@ impl super::LocalTelemetry {
                 plan_bucket
                     .entry(active_plan.clone())
                     .or_default()
-                    .entry(dominant_model)
+                    .entry(model)
                     .or_default()
             } else {
                 let target_map = if is_weekly {
@@ -673,7 +728,7 @@ impl super::LocalTelemetry {
                 } else {
                     &mut self.calib.models
                 };
-                target_map.entry(dominant_model).or_default()
+                target_map.entry(model).or_default()
             };
             entry.sum_weighted += total_weighted;
             entry.sum_usd += sum_usd;
@@ -693,6 +748,10 @@ impl super::LocalTelemetry {
                 let excess = entry.raw_obs.len() - MAX_RAW_OBS_PER_MODEL;
                 entry.raw_obs.drain(0..excess);
             }
+        }
+
+        if attributable {
+            self.add_joint_sample(obs_pool, now_ts, delta_pct, per_model);
         }
 
         if is_weekly {
@@ -741,6 +800,18 @@ impl super::LocalTelemetry {
             .recent_samples
             .entry(obs_pool.to_string())
             .or_default();
+        crate::quota_log::ledger::record_group(
+            data_dir,
+            obs_pool,
+            &active_plan,
+            prev.ts,
+            now_ts,
+            delta_pct,
+            sum_usd,
+            [sum_in, sum_cr, sum_out],
+            &self.events,
+            event_pool,
+        );
         q.push(PoolCapSample {
             ts: now_ts,
             date_ymd: date_ymd.clone(),
@@ -824,7 +895,7 @@ impl super::LocalTelemetry {
         legacy_map.get(model_id)
     }
 
-    fn active_model_calib_map_for_pool(
+    pub(super) fn active_model_calib_map_for_pool(
         &self,
         pool: &str,
         is_weekly: bool,
@@ -852,44 +923,6 @@ impl super::LocalTelemetry {
         })
     }
 
-    pub(super) fn pool_base_info_in(
-        map: &HashMap<String, ModelCalibEntry>,
-        pool: &str,
-        is_weekly: bool,
-    ) -> Option<(f64, String)> {
-        let mut best: Option<(f64, String)> = None;
-        for (model_id, entry) in map {
-            if classify_model_pool(model_id) != pool {
-                continue;
-            }
-            let ready = if is_weekly {
-                is_weekly_calib_ready(entry.samples, entry.sum_pct)
-            } else {
-                is_calib_ready(entry.samples, entry.sum_pct)
-            };
-            if ready && entry.sum_weighted > 0.0 {
-                let tpp = entry.sum_weighted / entry.sum_pct;
-                let replace = match best {
-                    Some((cur, _)) => tpp > cur,
-                    None => true,
-                };
-                if replace {
-                    best = Some((tpp, model_id.clone()));
-                }
-            }
-        }
-        best
-    }
-
-    pub(super) fn pool_base_info(&self, pool: &str) -> Option<(f64, String)> {
-        self.active_model_calib_map_for_pool(pool, false)
-            .and_then(|map| Self::pool_base_info_in(map, pool, false))
-    }
-
-    pub(super) fn pool_base_tpp(&self, pool: &str) -> Option<f64> {
-        self.pool_base_info(pool).map(|(tpp, _)| tpp)
-    }
-
     pub(super) fn build_pool_caps_pair(
         &self,
     ) -> (
@@ -901,7 +934,10 @@ impl super::LocalTelemetry {
         (caps_5h, caps_wk)
     }
 
-    pub(super) fn build_pool_caps_map(&self, is_weekly: bool) -> HashMap<String, PoolCapacitySummary> {
+    pub(super) fn build_pool_caps_map(
+        &self,
+        is_weekly: bool,
+    ) -> HashMap<String, PoolCapacitySummary> {
         if is_weekly {
             let caps_5h = self.build_pool_caps_map_with_5h(false, None);
             self.build_pool_caps_map_with_5h(true, Some(&caps_5h))
@@ -923,14 +959,11 @@ impl super::LocalTelemetry {
         };
         let mut pool_caps = HashMap::with_capacity(2);
         for pool in ["ag_gem", "ag_cg"] {
-            let plan_state = self
-                .calib
-                .pool_plans
-                .get(pool)
-                .cloned()
-                .unwrap_or_default();
+            let plan_state = self.calib.pool_plans.get(pool).cloned().unwrap_or_default();
             let calib_map_opt = self.active_model_calib_map_for_pool(pool, is_weekly);
-            let base = calib_map_opt.and_then(|m| Self::pool_base_info_in(m, pool, is_weekly));
+            let rates = self.window_rates(pool, is_weekly, now);
+            let reference_id = rates.base.as_ref().map(|(_, id)| id.clone());
+            let base = rates.base;
             let mut total_samples = 0u32;
             let mut total_sum_pct = 0.0_f64;
             let mut total_sum_pct_usd = 0.0_f64;
@@ -953,6 +986,29 @@ impl super::LocalTelemetry {
                 pool.to_string()
             };
             let recent_all = self.calib.recent_samples.get(&cap_pool_key);
+            let mut observed = std::collections::BTreeSet::new();
+            if !self.pricing.snapshots.is_empty() {
+                for e in self.events.iter().filter(|e| {
+                    e.pool == pool && e.ts >= plan_state.since_ts && e.ts >= now - 14. * 86400.
+                }) {
+                    observed.insert(e.model.as_str());
+                }
+                if observed.is_empty() {
+                    observed.extend(
+                        self.calib
+                            .price_models
+                            .get(&cap_pool_key)
+                            .into_iter()
+                            .flatten()
+                            .map(|m| m.as_str()),
+                    );
+                }
+            }
+            let price_since = observed
+                .iter()
+                .map(|id| self.pricing.model_since(id, now))
+                .fold(0., f64::max);
+
             let is_first_epoch = plan_state.epoch <= 1;
             let sample_in_plan = |s: &PoolCapSample| -> bool {
                 let s_plan = s.plan.trim();
@@ -985,6 +1041,17 @@ impl super::LocalTelemetry {
                 total_sum_pct = total_sum_pct.max(r_pct);
             }
 
+            let priced: Vec<_> = recent_all
+                .into_iter()
+                .flatten()
+                .filter(|s| {
+                    s.ts >= price_since.max(now - 14. * 86400.)
+                        && s.delta_usd > 0.
+                        && s.delta_pct > 0.
+                        && sample_in_plan(s)
+                })
+                .collect();
+            let fee_check = assess_fees(&priced);
             let pool_ready = ready_fn(total_samples, total_sum_pct);
             let mut est_capacity_tokens: Option<f64> = None;
             let mut est_capacity_usd: Option<f64> = None;
@@ -1046,7 +1113,8 @@ impl super::LocalTelemetry {
                     if est_capacity_usd.is_none() {
                         if let Some(cap_tok) = legacy_tok.filter(|&v| v > 0.0) {
                             if total_sum_usd > 0.0 && total_sum_pct_usd >= 2.0 {
-                                est_capacity_usd = Some((total_sum_usd / total_sum_pct_usd) * 100.0);
+                                est_capacity_usd =
+                                    Some((total_sum_usd / total_sum_pct_usd) * 100.0);
                             } else if let Some(ref raw_mid) = legacy_raw {
                                 let (input_per_m, _, _) =
                                     model_rates_with_pricing(&self.pricing, raw_mid);
@@ -1062,7 +1130,7 @@ impl super::LocalTelemetry {
                                             ev.output_tokens,
                                         );
                                         sum_usd += estimate_event_usd_with_pricing(
-                                            &self.pricing,
+                                            self.pricing.at(ev.ts),
                                             &ev.model,
                                             ev.input_tokens,
                                             ev.cache_read_tokens,
@@ -1085,8 +1153,7 @@ impl super::LocalTelemetry {
                                 if sum_w > 0.0 && sum_usd > 0.0 {
                                     est_capacity_usd = Some((sum_usd / sum_w) * cap_tok);
                                 } else {
-                                    let fallback_rate =
-                                        if pool == "ag_cg" { 3.0 } else { 1.25 };
+                                    let fallback_rate = if pool == "ag_cg" { 3.0 } else { 1.25 };
                                     est_capacity_usd =
                                         Some((cap_tok / 1_000_000.0) * fallback_rate);
                                 }
@@ -1173,11 +1240,12 @@ impl super::LocalTelemetry {
                     if target_plan == "历史" {
                         return sp.is_empty();
                     }
-                    let plan_ok = if is_first_epoch && target_plan.eq_ignore_ascii_case(&plan_state.plan) {
-                        sp.is_empty() || sp.eq_ignore_ascii_case(target_plan)
-                    } else {
-                        sp.eq_ignore_ascii_case(target_plan)
-                    };
+                    let plan_ok =
+                        if is_first_epoch && target_plan.eq_ignore_ascii_case(&plan_state.plan) {
+                            sp.is_empty() || sp.eq_ignore_ascii_case(target_plan)
+                        } else {
+                            sp.eq_ignore_ascii_case(target_plan)
+                        };
                     if !plan_ok {
                         return false;
                     }
@@ -1272,18 +1340,16 @@ impl super::LocalTelemetry {
                                             || p.plan.trim().is_empty()
                                             || p.plan.eq_ignore_ascii_case(&cap.plan))
                                 });
-                                let tok_5h_day = pt_5h
-                                    .and_then(|p| p.est_capacity_tokens)
-                                    .or_else(|| {
+                                let tok_5h_day =
+                                    pt_5h.and_then(|p| p.est_capacity_tokens).or_else(|| {
                                         if *date_ymd == today_ymd {
                                             cap_5h.est_capacity_tokens
                                         } else {
                                             None
                                         }
                                     });
-                                let usd_5h_day = pt_5h
-                                    .and_then(|p| p.est_capacity_usd)
-                                    .or_else(|| {
+                                let usd_5h_day =
+                                    pt_5h.and_then(|p| p.est_capacity_usd).or_else(|| {
                                         if *date_ymd == today_ymd {
                                             cap_5h.est_capacity_usd
                                         } else {
@@ -1304,6 +1370,28 @@ impl super::LocalTelemetry {
                         }
                     }
 
+                    // A day may be materialized for the first time *after* a price change.
+                    // Reuse its own rates and never let a pre-change daily aggregate backfill it.
+                    if let Some(end) = day_end_ts {
+                        let boundary = observed
+                            .iter()
+                            .map(|id| self.pricing.model_since(id, end))
+                            .fold(0., f64::max);
+                        if boundary > 0. {
+                            let same: Vec<_> = rolling_samples
+                                .iter()
+                                .copied()
+                                .filter(|s| {
+                                    s.ts >= boundary.max(end - 14. * 86400.) && s.delta_usd > 0.
+                                })
+                                .collect();
+                            est_usd_opt = if same.len() >= 5 {
+                                assess_fees(&same)["usd"].as_f64()
+                            } else {
+                                None
+                            };
+                        }
+                    }
                     let Some(est) = est_tok_opt.filter(|&v| v.is_finite() && v > 0.0) else {
                         continue;
                     };
@@ -1356,17 +1444,34 @@ impl super::LocalTelemetry {
                             baseline_model = Some("5h/7d 联动估算".to_string());
                         }
                     }
-                    if let Some(fused_usd) = fuse_5h_7d_cap(
-                        est_capacity_usd,
-                        cap_5h.est_capacity_usd,
-                        k,
-                        n_7d_samples,
-                    ) {
+                    if let Some(fused_usd) =
+                        fuse_5h_7d_cap(est_capacity_usd, cap_5h.est_capacity_usd, k, n_7d_samples)
+                    {
                         est_capacity_usd = Some(fused_usd);
                     }
                 }
             }
 
+            if price_since > 0. {
+                est_capacity_usd = fee_check["usd"].as_f64().filter(|_| priced.len() >= 5);
+                if is_weekly && priced.len() < 15 && est_capacity_usd.is_some() {
+                    if let (Some(k), Some(short)) = (ratio_5h_7d_k, cap_5h_ref) {
+                        if short.price_since == price_since && short.priced_samples >= 5 {
+                            est_capacity_usd = fuse_5h_7d_cap(
+                                est_capacity_usd,
+                                short.est_capacity_usd,
+                                k,
+                                priced.len() as u32,
+                            )
+                            .or(est_capacity_usd);
+                        }
+                    }
+                }
+                // Never apply today's exchange to a historical period after a price change.
+                if let Some(last) = daily_series.last_mut().filter(|p| p.date_ymd == today_ymd) {
+                    last.est_capacity_usd = est_capacity_usd;
+                }
+            }
             if let Some(last) = daily_series.last_mut() {
                 if last.date_ymd == today_ymd
                     && (plan_state.plan.is_empty()
@@ -1408,10 +1513,30 @@ impl super::LocalTelemetry {
                 None
             };
 
+            crate::quota_log::ledger::freeze_agy(
+                &self.data_dir,
+                &cap_pool_key,
+                &today_ymd,
+                &mut daily_series,
+            );
             pool_caps.insert(
                 pool.to_string(),
                 PoolCapacitySummary {
+                    price_since,
+                    priced_samples: priced.len(),
+                    fee_check,
                     pool: pool.to_string(),
+                    reference_id,
+                    reference_options: rates.ids,
+                    reference_history: if is_weekly {
+                        Vec::new()
+                    } else {
+                        self.calib
+                            .baseline_history
+                            .get(pool)
+                            .cloned()
+                            .unwrap_or_default()
+                    },
                     est_capacity_tokens,
                     est_capacity_usd,
                     baseline_model,
@@ -1439,7 +1564,9 @@ impl super::LocalTelemetry {
                                     && sample_in_plan(s)
                             })
                             .map(|s| s.ts)
-                            .fold(None, |acc: Option<f64>, t| Some(acc.map_or(t, |m| m.max(t))))
+                            .fold(None, |acc: Option<f64>, t| {
+                                Some(acc.map_or(t, |m| m.max(t)))
+                            })
                     }),
                 },
             );

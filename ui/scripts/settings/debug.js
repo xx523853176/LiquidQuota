@@ -1,4 +1,4 @@
-// ================= 隐藏调试面板逻辑（纯内存模拟） =================
+// ================= 隐藏调试面板逻辑 =================
 let dbgMockActive = false;
 let dbgSpanSecs = 7200;
 let dbgPointCount = 14;
@@ -137,7 +137,7 @@ function buildMockSnapshot(opts = {}) {
   const sources = [
     makeSrc("gem", "Gemini", "Gem", "--c-gem", v.gem_cur, v.gem_wk, v.gem_rst, true),
     makeSrc("ag_gem", "Antigravity · Gemini", "AGY·Gem", "--c-aggem", v.ag_gem_cur, v.ag_gem_wk, v.ag_gem_rst, true),
-    makeSrc("ag_cg", "Antigravity · Claude & GPT", "AGY·C&G", "--c-agcg", v.ag_cg_cur, v.ag_cg_wk, v.ag_cg_rst, true),
+    makeSrc("ag_cg", "Antigravity · Claude", "AGY·Claude", "--c-agcg", v.ag_cg_cur, v.ag_cg_wk, v.ag_cg_rst, true),
     makeSrc("studio", "AI Studio", "API", "--c-studio", v.studio_cur, null, 0, false, true),
   ];
 
@@ -241,6 +241,39 @@ document.getElementById("btnDbgReset")?.addEventListener("click", async () => {
     setStatusMsg(typeof err === "string" ? err : "重置真实数据失败", "err");
   }
 });
+
+// 清除登录与重置模拟分开确认。只有点击“确认清除”才会修改本机网页会话。
+{
+  const open = document.getElementById("btnDbgForget");
+  const panel = document.getElementById("dbgForgetConfirm");
+  const cancel = document.getElementById("btnDbgForgetCancel");
+  const confirm = document.getElementById("btnDbgForgetConfirm");
+  const result = document.getElementById("dbgForgetResult");
+  const showConfirm = (visible) => {
+    panel.hidden = !visible;
+    open.setAttribute("aria-expanded", String(visible));
+    (visible ? cancel : open).focus();
+  };
+  open.addEventListener("click", () => {
+    result.textContent = "";
+    showConfirm(panel.hidden);
+  });
+  cancel.addEventListener("click", () => showConfirm(false));
+  confirm.addEventListener("click", async () => {
+    if (panel.hidden || confirm.disabled || !window.__TAURI__) return;
+    showConfirm(false);
+    open.disabled = confirm.disabled = true;
+    result.textContent = "正在清除网页登录记忆…";
+    try {
+      await invoke("forget_web_logins");
+      result.textContent = "网页登录记忆已清除，历史数据和设置已保留。";
+    } catch (err) {
+      result.textContent = typeof err === "string" ? err : "清除未完成，请关闭登录窗口后重试。";
+    } finally {
+      open.disabled = confirm.disabled = false;
+    }
+  });
+}
 
 const GLASS_BASE_DEFAULTS = {
   refractPx: 15,

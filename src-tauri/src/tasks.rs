@@ -6,8 +6,8 @@ use crate::dxgi_capture;
 use crate::window_ops;
 use crate::{
     api_client, cdp, collect_enabled_reset_ts, enabled_refresh_mask, enqueue_toast, foreground,
-    get_user_idle_secs, merge_gemini_desktop_live, providers, run_agy_targeted_refresh,
-    run_refresh_inner, try_sync_pricing, workbuddy_billing, workbuddy_telemetry, AppState,
+    get_user_idle_secs, merge_local_work, providers, run_agy_targeted_refresh,
+    run_refresh_inner, try_sync_pricing, workbuddy_telemetry, AppState,
 };
 use crate::scheduler::{compute_due_mask, TARGET_GEM};
 #[cfg(target_os = "windows")]
@@ -130,6 +130,14 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
         )> = None;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
+            if state_tel.config.lock().is_ok_and(|cfg| cfg.show_codex) {
+                let local = Arc::clone(&state_tel);
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if let Ok(mut index) = local.codex_local.lock() {
+                        index.poll_live();
+                    }
+                }).await;
+            }
             let scan_res = state_tel.telemetry.lock().ok().map(|mut tel| {
                 let delta = tel.scan_incremental();
                 let badges = if delta.new_turns > 0 {
@@ -141,7 +149,7 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                 (delta, badges, summary)
             });
             if let Some((delta, badges_opt, mut summary)) = scan_res {
-                merge_gemini_desktop_live(&state_tel, &mut summary);
+                merge_local_work(&state_tel, &mut summary);
                 if delta.new_turns > 0 {
                     if let Some(badges) = badges_opt {
                         let _ = app_tel.emit("telemetry-updated", &badges);
@@ -319,36 +327,8 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                 .lock()
                 .map(|c| c.show_workbuddy)
                 .unwrap_or(false);
-            if !state_wbb.wb_login_watching.load(Ordering::SeqCst)
-                && enabled
-                && workbuddy_billing::has_saved_session(&state_wbb.data_dir)
-            {
-                match workbuddy_billing::fetch_billing(&state_wbb.http_client, &state_wbb.data_dir)
-                    .await
-                {
-                    Ok(b) => {
-                        if let Ok(mut g) = state_wbb.wb_billing.lock() {
-                            *g = b.clone();
-                        }
-                        let _ = app_wbb.emit("wb-billing-updated", &b);
-                    }
-                    Err(e) => {
-                        let prev = state_wbb
-                            .wb_billing
-                            .lock()
-                            .map(|g| g.clone())
-                            .unwrap_or_default();
-                        let next = workbuddy_billing::save_error_billing(
-                            &state_wbb.data_dir,
-                            &prev,
-                            &e,
-                        );
-                        if let Ok(mut g) = state_wbb.wb_billing.lock() {
-                            *g = next.clone();
-                        }
-                        let _ = app_wbb.emit("wb-billing-updated", &next);
-                    }
-                }
+            if enabled {
+                let _ = crate::commands::sync::sync_wb_billing(&app_wbb, &state_wbb, true).await;
             }
             tokio::time::sleep(Duration::from_secs(1800)).await;
         }
@@ -621,7 +601,7 @@ pub(crate) fn spawn_windows_watchers(
                         .lock()
                         .map(|tel| tel.live_work_summary())
                         .unwrap_or_default();
-                    merge_gemini_desktop_live(&state_gem, &mut summary);
+                    merge_local_work(&state_gem, &mut summary);
                     let _ = app_gem.emit("work-status-updated", &summary);
                 }
             }
@@ -680,25 +660,39 @@ pub(crate) fn spawn_windows_watchers(
                     epoch_ref: &state_gsync.gemini_sync_epoch,
                     cancel: &state_gsync.gemini_sync_cancel,
                 };
-                let res = providers::gemini::sync_once(
+                let started = std::sync::atomic::AtomicBool::new(false);
+                let progress = crate::sync_progress::reporter(&app_gsync);
+                let _ = providers::gemini::sync_once(
                     &state_gsync.data_dir,
                     &state_gsync.gemini_sync,
                     Some(&emit_cb),
+                    &|msg| {
+                        started.store(true, Ordering::Relaxed);
+                        progress("gem_sync", msg);
+                    },
                     Some(cancel_ctx),
                 )
                 .await;
-                if res.new_turns > 0 || res.aborted_by_circuit_breaker {
+                if started.load(Ordering::Relaxed) {
                     let st = state_gsync
                         .gemini_sync
                         .lock()
                         .map(|g| g.clone())
                         .unwrap_or_default();
-                    let summary = providers::gemini::build_sync_summary(
-                        &state_gsync.data_dir,
-                        true,
-                        &st,
-                    );
-                    let _ = app_gsync.emit("gemini-sync-updated", &summary);
+                    let cancelled = my_epoch != state_gsync.gemini_sync_epoch.load(Ordering::SeqCst);
+                    let result = if cancelled { "明细同步已取消" }
+                        else if st.backoff_until_ts > api_client::now_unix_secs() { "明细同步暂停" }
+                        else if !st.last_error.is_empty() { "明细同步失败" }
+                        else { "明细同步完成" };
+                    crate::sync_progress::finish(&app_gsync, "gem_sync", result);
+                    if !cancelled {
+                        let summary = providers::gemini::build_sync_summary(
+                            &state_gsync.data_dir,
+                            true,
+                            &st,
+                        );
+                        let _ = app_gsync.emit("gemini-sync-updated", &summary);
+                    }
                 }
             }
             tokio::select! {

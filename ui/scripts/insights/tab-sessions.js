@@ -1,11 +1,25 @@
 /* ==================== Tab 1: 任务关系流（AG + WB 统一三栏框架） ==================== */
+const sourceMarks = {
+  codex:["CODEX","Codex","--c-codex"], gem:["GEM","Gemini Web","--c-gem-web"],
+  ag_gem:["AGY","Antigravity · Gemini","--c-gem"], ag_cg:["AGY","Antigravity · Claude","--c-cg"],
+  wb:["WB","WorkBuddy","--c-wb"]
+};
+function sourceBadge(s) {
+  if (activePool!=="all") return "";
+  const meta = sourceMarks[s.pool] || sourceMarks[s.source] || ["AGY","Antigravity","--c-gem"];
+  return '<span class="src-badge" title="'+meta[1]+'" style="--source-ink:var('+meta[2]+')">'+meta[0]+'</span>';
+}
+
 function renderFlowTab(d) {
   stopFlowFiberAnim();
   saveMountedScrollPositions();
 
   const sessions = Array.isArray(d?.sessions) ? d.sessions : [];
   if (sessions.length === 0) {
-    document.getElementById("bottomBody").innerHTML = `<div class="empty-box">该范围暂无本地会话流记录</div>`;
+    const reason = activePool === "codex"
+      ? latestCodexLocal?.error || (!latestCodexLocal ? "正在读取本机 Codex 会话…" : "所选时段没有本机 Codex 调用记录。可切换时间范围或查看额度预估。")
+      : "该范围暂无本地会话流记录";
+    document.getElementById("bottomBody").innerHTML = `<div class="empty-box">${esc(reason)}</div>`;
     return;
   }
 
@@ -36,11 +50,14 @@ function renderFlowTab(d) {
   if (activePool === "gem") {
     poolDefs.push({ id: "gem", name: "Gemini 云端 (估算)", col: "var(--c-gem-web)" });
   } else {
-    if (activePool !== "wb") {
+    if (activePool !== "wb" && activePool !== "codex") {
       poolDefs.push(
         { id: "ag_gem", name: "AGY·Gemini", col: "var(--c-gem)" },
-        { id: "ag_cg", name: "AGY·C&G", col: "var(--c-cg)" },
+        { id: "ag_cg", name: "AGY·Claude", col: "var(--c-cg)" },
       );
+    }
+    if (activePool === "codex" || (activePool === "all" && poolBadges.codex && sessions.some(s => s.pool === "codex"))) {
+      poolDefs.push({ id: "codex", name: "Codex", col: "var(--c-codex)" });
     }
     if (hasWbPool) {
       poolDefs.push({ id: "wb", name: "WorkBuddy 积分池", col: "var(--c-wb)" });
@@ -70,7 +87,7 @@ function renderFlowTab(d) {
       return `
         <div class="pool-card active" id="poolCard_gem" data-pool-card="gem">
           <div class="pc-top">
-            <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;"><span class="pool-dot" style="background:${p.col}"></span>${p.name}</span>
+            <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;"><span class="source-logo" aria-hidden="true" style="color:${p.col}">${window.LQCommon.logoSvg(p.id)}</span>${p.name}</span>
             <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);flex-shrink:0;">${fmtTok(d?.total_tokens || 0)}</span>
           </div>
           <div class="pc-quota-rows">
@@ -191,7 +208,7 @@ function renderFlowTab(d) {
       return `
         <div class="pool-card ${isAct ? "active" : ""} ${isSpot ? "spotlight" : ""} ${isDim ? "dimmed" : ""}" id="poolCard_wb" data-pool-card="wb">
           <div class="pc-top">
-            <span style="display:inline-flex;align-items:center;gap:5px;"><span class="pool-dot" style="background:var(--c-wb)"></span>${p.name}</span>
+            <span style="display:inline-flex;align-items:center;gap:5px;"><span class="source-logo" aria-hidden="true" style="color:var(--c-wb)">${window.LQCommon.logoSvg("wb")}</span>${p.name}</span>
             <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);">${billOk ? `余 ${fmtWbShort(rem)} 分` : `${fmtWbCredits(wbCredits)} 分`}</span>
           </div>
           <div class="pc-quota-rows"${allPkgsTip ? ` title="${esc(allPkgsTip)}"` : ""}>${slotsHtml}</div>
@@ -216,16 +233,18 @@ function renderFlowTab(d) {
     const wkTone = poolQuotaTone(qm.wk, qm.wkExh, p.col);
 
     const sLive = bySourceLive[p.id];
-    const runCnt = Number(b.running_count || 0);
+    const runCnt = Number(sLive?.running_count ?? b.running_count ?? 0);
     const waitCnt = sLive ? Number(sLive.waiting_count || 0) : Number(b.attention_count || 0);
     const stallCnt = sLive ? Number(sLive.stalled_count || 0) : 0;
     const rateStr = (runCnt > 0 && Number(b.burn_rate_tpm || 0) > 0)
       ? fmtRateTpm(b.burn_rate_tpm)
       : "";
-    const liveRowHtml = (runCnt > 0 || waitCnt > 0 || stallCnt > 0 || rateStr)
+    const completed = !runCnt && !waitCnt && !stallCnt && (sLive ? sLive.top_state === "just_done" : b.just_done_count > 0);
+    const liveRowHtml = (completed || runCnt > 0 || waitCnt > 0 || stallCnt > 0 || rateStr)
       ? `
         <div class="pc-live-row">
           <div class="pc-live-badges">
+            ${completed ? '<span class="pc-badge run">✓ 已完成</span>' : ""}
             ${runCnt > 0 ? `<span class="pc-badge run">${runCnt} 运行</span>` : ""}
             ${waitCnt > 0 ? `<span class="pc-badge wait">${waitCnt} 等待</span>` : ""}
             ${stallCnt > 0 ? `<span class="pc-badge warn">${stallCnt} 卡顿</span>` : ""}
@@ -242,9 +261,9 @@ function renderFlowTab(d) {
       srcMeta.status === "need_login"
       || (Boolean(srcMeta.stale) && (srcMeta.status === "cache" || Boolean(String(srcMeta.error || "").trim())))
     );
-    const staleTip = isPoolStale
-      ? `${p.name} 登录已过期（当前显示旧缓存）。右键挂件 → 偏好设置 → 点击蓝色「登录 / 切换账号」重新登录即可恢复`
-      : "";
+    const staleTip = p.id === "codex"
+      ? "请在 Codex CLI 检查 ChatGPT 登录状态"
+      : `${p.name} 登录已过期（当前显示旧缓存）。右键挂件 → 偏好设置 → 点击蓝色「登录 / 切换账号」重新登录即可恢复`;
     const staleBadgeHtml = isPoolStale
       ? `<span class="pool-stale-badge" title="${esc(staleTip)}">旧缓存 · 需重登</span>`
       : "";
@@ -252,16 +271,16 @@ function renderFlowTab(d) {
     return `
       <div class="pool-card ${isAct ? "active" : ""} ${isSpot ? "spotlight" : ""} ${isDim ? "dimmed" : ""}" id="poolCard_${p.id}" data-pool-card="${p.id}">
         <div class="pc-top">
-          <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;"><span class="pool-dot" style="background:${p.col}"></span>${p.name}${staleBadgeHtml}</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;"><span class="source-logo" aria-hidden="true" style="color:${p.col}">${window.LQCommon.logoSvg(p.id)}</span>${p.name}${staleBadgeHtml}</span>
           <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);flex-shrink:0;">${fmtTok(pTok)}</span>
         </div>
         <div class="pc-quota-rows">
-          <div class="pc-q-row" title="5h 重置 ${esc(qm.curReset)}">
+          <div class="pc-q-row" style="${p.id === "codex" && qm.cur == null ? "display:none" : ""}" title="5h 重置 ${esc(qm.curReset)}">
             <span class="pc-q-lbl">5h</span>
             <div class="pc-bar"><div class="pc-bar-fill" style="width:${curW}%;background:${curTone.bar}"></div></div>
             <span class="pc-q-pct" style="color:${curTone.txt}">${curStr}</span>
           </div>
-          <div class="pc-q-row" title="7d 重置 ${esc(qm.wkReset)}">
+          <div class="pc-q-row" style="${p.id === "codex" && qm.wk == null ? "display:none" : ""}" title="7d 重置 ${esc(qm.wkReset)}">
             <span class="pc-q-lbl">7d</span>
             <div class="pc-bar"><div class="pc-bar-fill" style="width:${wkW}%;background:${wkTone.bar}"></div></div>
             <span class="pc-q-pct" style="color:${wkTone.txt}">${wkStr}</span>
@@ -269,14 +288,14 @@ function renderFlowTab(d) {
         </div>
         <div class="pc-bot">
           <span>${pTasks.length} 主任务</span>
-          <span>5h ${esc(qm.curReset)}</span>
+          <span>${p.id === "codex" && qm.cur == null ? (qm.wk == null ? "本机记录" : `7d ${esc(qm.wkReset)}`) : `5h ${esc(qm.curReset)}`}</span>
         </div>
         ${liveRowHtml}
       </div>
     `;
   }).join("");
 
-  const gemDesktopLive = activePool === "gem" ? null : bySourceLive.gem;
+  const gemDesktopLive = ["gem","codex"].includes(activePool) ? null : bySourceLive.gem;
   const gemDesktopCardHtml = (gemDesktopLive && (gemDesktopLive.top_state === "running" || gemDesktopLive.top_state === "idle"))
     ? (() => {
         const isGemRun = gemDesktopLive.top_state === "running";
@@ -284,7 +303,7 @@ function renderFlowTab(d) {
         return `
           <div class="pool-card" id="poolCard_gem_desktop" style="cursor:default;">
             <div class="pc-top">
-              <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;"><span class="pool-dot" style="background:var(--c-gem)"></span>Gemini 桌面端</span>
+              <span style="display:inline-flex;align-items:center;gap:5px;min-width:0;"><span class="source-logo" aria-hidden="true" style="color:var(--c-gem)">${window.LQCommon.logoSvg("gem")}</span>Gemini 桌面端</span>
               <span class="pc-badge ${isGemRun ? "run" : ""}" style="${isGemRun ? "" : "opacity:.78;"}">${isGemRun ? "活跃" : "在线"}</span>
             </div>
             <div class="pc-bot">
@@ -344,7 +363,7 @@ function renderFlowTab(d) {
       const errStreak = Number(s.error_streak || 0);
       const hasDrop = Boolean(s.recent_cache_drop);
       const wbThoughtLvl = isWb ? String(s.thought_level || "").trim() : "";
-      const isInterrupted = isWb && !isBusyWorkState(wState) && Boolean(s.interrupted);
+      const isInterrupted = (isWb || s.pool === "codex") && !isBusyWorkState(wState) && Boolean(s.interrupted);
       const ctxLimitHint = (lim) => Number(lim || 0) === 512000
         ? "按 512K 窗口估算：Antigravity 客户端内实际可用窗口通常为 512K，本地日志未记录官方实时上限，百分比仅作参考（接近 80% 建议 /compact 压缩）"
         : "按模型经验窗口估算，百分比仅作参考";
@@ -367,9 +386,9 @@ function renderFlowTab(d) {
         `
         : "";
 
-      const srcBadgeHtml = `<span class="src-badge ${isWb ? "wb" : "ag"}">${isWb ? "WB" : "AGY"}</span>`;
+      const srcBadgeHtml = sourceBadge(s);
       const ledOrDotHtml = `<span class="status-led ${ledCls}" title="${esc(s.action_label || (s.is_active ? "活跃中" : "已静默"))}"></span>`;
-      const subParts = [`${Number(s.turns || 0)} 轮`];
+      const subParts = [`${Number(s.turns || 0)} ${s.pool === "codex" ? "次调用" : "轮"}`];
       if (Number(s.subagent_count || 0) > 0) subParts.push(`${s.subagent_count} 子代理`);
       subParts.push(fmtTok(s.total_tokens || 0));
       const costVal = Number(s.equiv_usd || 0);
@@ -381,7 +400,7 @@ function renderFlowTab(d) {
       }
       const subPillHtml = subParts.join(" · ");
       const subPillTip = (!isWb && !isGemSess && costVal > 0)
-        ? ` title="按官方 API 单价折算的等效价值（未命中 / 缓存命中 / 输出分别计价）"`
+        ? ` title="按 API 单价折算，缺价调用未计入"`
         : "";
       const bottomLineHtml = ctxLimit <= 0
         ? `
@@ -493,7 +512,7 @@ function renderFlowTab(d) {
     const iErr = Number(inst.error_streak || 0);
     const iDrop = Boolean(inst.recent_cache_drop);
     const iThoughtLvl = instIsWb ? String(inst.thought_level || "").trim() : "";
-    const iInterrupted = instIsWb && !isBusyWorkState(iState) && Boolean(inst.interrupted);
+    const iInterrupted = (instIsWb || instPool === "codex") && !isBusyWorkState(iState) && Boolean(inst.interrupted);
     const showLiveRow = showInstAct || Boolean(tpsStr) || iErr >= 2 || iDrop || Boolean(iThoughtLvl) || iInterrupted;
     const instLiveHtml = showLiveRow
       ? `
@@ -511,8 +530,8 @@ function renderFlowTab(d) {
     const mRows = (Array.isArray(inst.models) ? inst.models : []).map((m) => `
       <div class="inst-m-row">
         <div class="inst-m-top">
-          <span class="inst-m-name" title="${esc(m.model_id)}">${esc(m.display_name)}</span>
-          <span class="inst-m-mono">${m.turns}轮 · ${fmtTok(m.total_tokens)} · ${Number(m.cache_hit_pct || 0).toFixed(1)}%${Number(m.credits || 0) > 0 ? ` · ${fmtWbCredits(m.credits)}分` : ""}</span>
+          <span class="inst-m-name" title="${esc(m.model_id)}">${instPool==="codex" && isCodexReview(m.model_id)?"自动审批 · 系统":esc(m.display_name)}</span>
+          <span class="inst-m-mono">${m.turns}${instPool === "codex" ? "次" : "轮"} · ${fmtTok(m.total_tokens)} · ${Number(m.cache_hit_pct || 0).toFixed(1)}%${Number(m.credits || 0) > 0 ? ` · ${fmtWbCredits(m.credits)}分` : ""}</span>
         </div>
         <div class="inst-m-split">
           <span>未命中 ${fmtTok(m.input_tokens)}</span>
@@ -577,7 +596,7 @@ function renderFlowTab(d) {
         </div>
         ${instLiveHtml}
         <div class="inst-sum">
-          <span>${inst.turns} 轮 · 命中 ${instAvgHit.toFixed(2)}%${lastHitHtml}</span>
+          <span>${inst.turns} ${instPool === "codex" ? "次调用" : "轮"} · 命中 ${instAvgHit.toFixed(2)}%${lastHitHtml}</span>
           <span${instRightTip}>${instRightVal}</span>
         </div>
         ${instCtxHtml}
@@ -595,7 +614,7 @@ function renderFlowTab(d) {
   document.getElementById("bottomBody").innerHTML = `
     <div class="flow-stage" id="flowStage">
       <svg class="flow-wires" id="flowWires"></svg>
-      <div class="flow-col">
+      <div class="flow-col pool-scroll scroll-y">
         <div class="flow-col-hdr">工作池</div>
         ${poolHtml}
         ${gemDesktopCardHtml}
@@ -608,7 +627,7 @@ function renderFlowTab(d) {
         <div class="flow-col-hdr">主任务实例与模型拆解</div>
         <div class="detail-card" id="flowDetailCard">
           <div class="dc-head">
-            <div class="dc-title"><span class="src-badge ${selIsWb ? "wb" : "ag"}" style="margin-right:5px;">${selIsWb ? "WB" : "AGY"}</span>${esc(selTitle)}</div>
+            <div class="dc-title">${sourceBadge(sel)}${esc(selTitle)}</div>
             <div class="dc-meta">${selMeta}</div>
           </div>
           <div class="dc-nodes scroll-y" id="dcNodes">${nodesHtml}</div>
@@ -683,6 +702,7 @@ function renderFlowTab(d) {
     }
   });
 
+  document.querySelector(".pool-scroll")?.addEventListener("scroll", () => requestAnimationFrame(drawFlowWires));
   taskScrollEl?.addEventListener("scroll", () => {
     requestAnimationFrame(drawFlowWires);
   });
@@ -704,6 +724,7 @@ function wireModeForState(wState, fallbackActive) {
 
 function wireColorForPool(pid) {
   if (pid === "ag_cg") return "var(--c-cg)";
+  if (pid === "codex") return "var(--c-codex)";
   if (pid === "wb") return "var(--c-wb)";
   return "var(--c-gem)";
 }
@@ -796,6 +817,7 @@ function drawFlowWires() {
       if (!pEl) return;
 
       const pr = pEl.getBoundingClientRect();
+      if (pr.bottom <= sRect.top || pr.top >= sRect.bottom) return;
       const x1 = pr.right - sRect.left;
       const y1 = pr.top + pr.height / 2 - sRect.top;
       const x2 = tr.left - sRect.left;

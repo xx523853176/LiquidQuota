@@ -1,48 +1,11 @@
-const { invoke, getWin, listen, listenWin, bindScreenshotHotkey, bindThemeSync } = window.LQCommon;
-
-// 5 个官方标准去色单色矢量 Logo（严格对照参考图绘制，随主题自适应纯白/深炭）
-const MONO_LOGOS = {
-  // 1. Gemini 官方饱满四芒星（去色单色）
-  gem: `<svg width="13" height="13" viewBox="0 0 28 28" fill="var(--mono-icon)">
-    <path d="M13.2 1.8 Q14 0.5 14.8 1.8 Q17.5 10.5 26.2 13.2 Q27.5 14 26.2 14.8 Q17.5 17.5 14.8 26.2 Q14 27.5 13.2 26.2 Q10.5 17.5 1.8 14.8 Q0.5 14 1.8 13.2 Q10.5 10.5 13.2 1.8 Z"/>
-  </svg>`,
-  // 2. Antigravity 官方圆润拱形 A 桥（对照图 2）
-  ag_gem: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
-    <path d="M12 3.2C8.7 3.2 7.2 7.6 5.4 13.4C4.4 16.5 3.4 18.6 2.8 19.6C2.4 20.3 2.9 21.1 3.7 21.1C5.2 21.1 6.7 19.5 8.1 17.5C9.3 15.8 10.5 14.2 12 14.2C13.5 14.2 14.7 15.8 15.9 17.5C17.3 19.5 18.8 21.1 20.3 21.1C21.1 21.1 21.6 20.3 21.2 19.6C20.6 18.6 19.6 16.5 18.6 13.4C16.8 7.6 15.3 3.2 12 3.2Z"/>
-  </svg>`,
-  // 3. Claude 官方有机 11 瓣圆头星芒（对照图 3）
-  ag_cg: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
-    <g transform="translate(12,12)">
-      <circle r="3.4"/>
-      <rect x="-1.1" y="-9.6" width="2.2" height="7.5" rx="1.1" transform="rotate(-18)"/>
-      <rect x="-1.0" y="-9.0" width="2.0" height="7.0" rx="1.0" transform="rotate(14)"/>
-      <rect x="-1.1" y="-9.3" width="2.2" height="7.3" rx="1.1" transform="rotate(44)"/>
-      <rect x="-0.95" y="-9.2" width="1.9" height="7.2" rx="0.95" transform="rotate(78)"/>
-      <rect x="-1.0" y="-8.6" width="2.0" height="6.6" rx="1.0" transform="rotate(106)"/>
-      <rect x="-0.9" y="-9.1" width="1.8" height="7.1" rx="0.9" transform="rotate(138)"/>
-      <rect x="-0.95" y="-9.5" width="1.9" height="7.5" rx="0.95" transform="rotate(174)"/>
-      <rect x="-1.0" y="-9.0" width="2.0" height="7.0" rx="1.0" transform="rotate(208)"/>
-      <rect x="-1.05" y="-9.2" width="2.1" height="7.2" rx="1.05" transform="rotate(238)"/>
-      <rect x="-0.95" y="-9.4" width="1.9" height="7.4" rx="0.95" transform="rotate(272)"/>
-      <rect x="-1.05" y="-9.0" width="2.1" height="7.0" rx="1.05" transform="rotate(306)"/>
-    </g>
-  </svg>`,
-  // 4. Google AI Studio 官方双斜切圆角水滴块（对照图 4）
-  studio: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
-    <path d="M5.2 3.8H18.4C20.2 3.8 21.0 5.9 19.6 7.0L10.4 11.4C7.0 13.0 3.6 10.5 3.6 6.8V5.4C3.6 4.5 4.3 3.8 5.2 3.8Z"/>
-    <path d="M18.8 20.2H5.6C3.8 20.2 3.0 18.1 4.4 17.0L13.6 12.6C17.0 11.0 20.4 13.5 20.4 17.2V18.6C20.4 19.5 19.7 20.2 18.8 20.2Z"/>
-  </svg>`,
-  // 5. WorkBuddy 官方斜向猫耳兜帽剪影（无外框，约 -20° 倾斜，空心脸内含斜向药丸双眼）
-  wb: `<svg width="13" height="13" viewBox="0 0 24 24" fill="var(--mono-icon)">
-    <g transform="rotate(-20 12 12)">
-      <path d="M5.4 18.2C3.8 14.8 4.0 10.2 5.2 6.5C5.8 4.2 7.4 4.2 8.9 5.8Q10.4 7.1 12.0 7.1Q13.6 7.1 15.1 5.8C16.6 4.2 18.2 4.2 18.8 6.5C20.0 10.2 20.2 14.8 18.6 18.2" fill="none" stroke="var(--mono-icon)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-      <rect x="8.1" y="11.2" width="2.4" height="4.8" rx="1.2" fill="var(--mono-icon)"/>
-      <rect x="13.5" y="11.2" width="2.4" height="4.8" rx="1.2" fill="var(--mono-icon)"/>
-    </g>
-  </svg>`,
-};
+const { invoke, getWin, listen, listenWin, bindScreenshotHotkey, bindThemeSync, MONO_LOGOS, setLogo } = window.LQCommon;
 
 let SOURCES = [];
+let sourceConfig = null;
+const sourceFlags = {
+  gem: "show_gemini", ag_gem: "show_ag_gemini", ag_cg: "show_ag_cg",
+  studio: "show_studio", codex: "show_codex",
+};
 let overallPeak = null;
 let overallPeakExhausted = false;
 let overallPeakSourceId = "";
@@ -51,7 +14,6 @@ let peakHistory = [];
 let peakLastDelta = "5h —";
 let sparklineWindow = "5h";
 let serverNowTs = 0;
-let planBadge = "";
 let pinnedSourceId = null;
 let lastStatus = "cached";
 let lastStatusLabel = "CACHED";
@@ -91,7 +53,9 @@ const glass = window.LiquidGlass.create({
   enableSpringEar: true,
   getModeInt: () => getViewModeInt(),
   getViewModeName: () => currentViewMode,
-  shouldStartDrag: (e) => !e.target.closest('button, #notchStar, #dockStar, .src-item, .dock-item:not([data-src-id="wb"]), .notch-pill:not([data-src-id="wb"]), .src-work-pill'),
+  // The main window uses one movement threshold for both its background and rows.
+  shouldStartDrag: () => false,
+  startDragging: () => previewMode ? getWin()?.startDragging() : invoke("start_main_drag"),
 });
 
 function cssColor(varName) {
@@ -241,6 +205,13 @@ function formatWinSpanLabel(effWinSec) {
 }
 
 function computeBurnMetrics(primarySrc, wk, curPct, exhausted, nowTs) {
+  if (["codex","ag_gem","ag_cg","gem"].includes(primarySrc?.id)) {
+    const weekly = wk === "weekly" && primarySrc.has_weekly;
+    const pace = primarySrc.active_pace?.[weekly ? 1 : 0];
+    const end = weekly ? primarySrc.wk_reset_ts : primarySrc.cur_reset_ts;
+    if (!pace?.perHour || primarySrc.stale || exhausted || nowTs - pace.last > 1200 || !(end > nowTs)) return null;
+    return { ratePerHour: pace.perHour, etaSecs: pace.secondsLeft, earlyExhaust: pace.state === "estimate" };
+  }
   const ptsRaw = primarySrc && Array.isArray(primarySrc.history) ? primarySrc.history : peakHistory;
   const pts = (Array.isArray(ptsRaw) ? ptsRaw : [])
     .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
@@ -585,46 +556,129 @@ function drawSparkline(seriesList, primaryId, colHex, syncing = false, windowKey
   }
 }
 
-window.addEventListener("mousemove", (e) => {
-  if ((e.buttons & 1) === 0) {
-    activePointerOp = null;
-    return;
-  }
-  if (!activePointerOp || activePointerOp.startedDrag) return;
-  if (Math.hypot(e.screenX - activePointerOp.x, e.screenY - activePointerOp.y) >= 4) {
-    activePointerOp.startedDrag = true;
-    const op = activePointerOp;
-    activePointerOp = null;
-    if (op.onDrag) op.onDrag();
-    else glass?.beginDrag();
-  }
-});
-window.addEventListener("blur", () => {
-  activePointerOp = null;
-  glass?.resetDragState();
-});
-window.addEventListener("mouseup", (e) => {
-  if (!activePointerOp) return;
+const DRAG_DISTANCE = 4;
+let mousePointerId = null;
+
+function releaseGesture() {
   const op = activePointerOp;
   activePointerOp = null;
-  const dist = Math.hypot(e.screenX - op.x, e.screenY - op.y);
-  if (!op.startedDrag && dist < 4 && op.onClick) {
-    op.onClick(e);
+  if (op?.pointerId != null && op.target.hasPointerCapture(op.pointerId)) {
+    op.target.releasePointerCapture(op.pointerId);
   }
-});
+  return op;
+}
+function cancelGesture() {
+  releaseGesture();
+  mousePointerId = null;
+  glass?.resetDragState();
+}
+window.addEventListener("pointerdown", e => {
+  if (e.button === 0 && e.isPrimary) {
+    releaseGesture();
+    mousePointerId = e.pointerId;
+  }
+}, true);
+window.addEventListener("pointercancel", cancelGesture, true);
+window.addEventListener("blur", cancelGesture);
+window.addEventListener("pagehide", cancelGesture);
+document.addEventListener("visibilitychange", () => { if (document.hidden) cancelGesture(); });
+shellEl.addEventListener("dragstart", e => e.preventDefault());
+window.addEventListener("mousemove", e => {
+  const op = activePointerOp;
+  if (!op) return;
+  if (!(e.buttons & 1)) { releaseGesture(); return; }
+  if (Math.hypot(e.screenX - op.x, e.screenY - op.y) < DRAG_DISTANCE) return;
+  // Native window movement must own the pointer, including when crossing the
+  // narrow edge of a sidebar. A completed drag cannot also trigger a click.
+  releaseGesture();
+  mousePointerId = null;
+  op.onDragStart?.();
+  glass?.beginDrag();
+}, true);
+window.addEventListener("mouseup", e => {
+  if (e.button !== 0) return;
+  mousePointerId = null;
+  const op = releaseGesture();
+  if (op && Math.hypot(e.screenX-op.x, e.screenY-op.y)<DRAG_DISTANCE) op.onClick?.(e);
+}, true);
 
 function bindClickOrDrag(el, onSingleClick, opts = {}) {
   if (!el) return;
-  el.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || e.detail > 1) return;
+  el.addEventListener("mousedown", e => {
+    if (e.button !== 0) return;
+    if (el === shellEl && e.target.closest("button, #notchStar, #dockStar, .src-item, .dock-item, .notch-pill, #wbMini")) return;
     if (opts.stopProp) e.stopPropagation();
-    activePointerOp = {
-      x: e.screenX,
-      y: e.screenY,
-      startedDrag: false,
-      onClick: onSingleClick,
-    };
+    e.preventDefault();
+    releaseGesture();
+    // Only suppress repeat clicks. A second or later press may still be a drag.
+    const onClick = opts.repeat || e.detail<=1 ? onSingleClick : null;
+    const id = mousePointerId;
+    if (id != null) {
+      try { el.setPointerCapture(id); } catch (_) { /* a native press may have ended */ }
+    }
+    activePointerOp = { x:e.screenX, y:e.screenY, target:el, pointerId:id, onClick, onDragStart:opts.onDragStart };
   });
+}
+// Captured background clicks target #shell, even when the original hit was
+// a separator or a gap in the list. Decide on release so a drag never expands.
+let expanding = false;
+function expandFull() {
+  if (previewMode || currentViewMode === "full" || expanding) return;
+  expanding = true;
+  invoke("set_view_mode", { mode: "full" }).catch(() => { expanding = false; });
+}
+function keepHeldDrag() {
+  // A mode change invalidates clicks on the old layout, not a held press.
+  if (activePointerOp) activePointerOp.onClick = null;
+}
+bindClickOrDrag(shellEl, e => {
+  if (e.detail === 2) expandFull();
+}, { repeat: true });
+window.addEventListener("keydown",e=>{
+  if (e.key==="Escape" && window.__TAURI__ && !previewMode) {
+    cancelGesture();
+    pendingDetails.length=0;
+    detailQueue.then(()=>invoke("close_detail_window")).catch(()=>{});
+  }
+});
+
+// Retain the intended final selection without replaying a long backlog of
+// hide/show requests. T(a) toggles a; T(a)^3 = T(a) for any starting source.
+// Two different consecutive toggles always end at the second source.
+let detailQueue = Promise.resolve();
+let drainingDetails = false;
+const pendingDetails = [];
+function toggleDetail(sourceId) {
+  const n=pendingDetails.length;
+  if (n>=2 && sourceId===pendingDetails[n-1] && sourceId===pendingDetails[n-2]) {
+    pendingDetails.pop();
+  } else if (n>=2 && sourceId!==pendingDetails[n-1]) {
+    pendingDetails.splice(0, n-1);
+    pendingDetails.push(sourceId);
+  } else {
+    pendingDetails.push(sourceId);
+  }
+  if (drainingDetails) return;
+  drainingDetails=true;
+  detailQueue=(async()=>{
+    try {
+      while(pendingDetails.length) {
+        const sourceId=pendingDetails.shift();
+        try { await invoke("toggle_source_detail",{sourceId}); }
+        catch(err) { console.warn("详情切换失败",err); }
+      }
+    } finally { drainingDetails=false; }
+  })();
+}
+function bindDetail(el, sourceId) {
+  bindClickOrDrag(el, () => {
+    if (window.__TAURI__) toggleDetail(sourceId);
+  }, { stopProp: true, repeat: true });
+  el.addEventListener("dblclick", e => e.stopPropagation());
+}
+
+function sourceLayoutKey(s) {
+  return [s.id, s.has_weekly, s.cur_label, s.wk_label, s.id === "codex" && s.cur == null && s.wk != null].join(":");
 }
 
 function createSourceItemEl(s) {
@@ -632,11 +686,11 @@ function createSourceItemEl(s) {
   item.className = "src-item";
   item.id = `src_${s.id}`;
   item.dataset.srcId = s.id;
-  item.dataset.hasWeekly = String(Boolean(s.has_weekly));
+  item.dataset.layout = sourceLayoutKey(s);
   item.innerHTML = `
       <div class="src-head">
         <div class="src-name-wrap">
-          <span class="src-dot" id="dot_${s.id}"></span>
+          <span class="source-logo" aria-hidden="true" id="dot_${s.id}">${MONO_LOGOS[s.id] || ""}</span>
           <span class="src-name">${s.name}</span>
           <span class="src-stale-pill" id="stale_${s.id}" style="display:none;"></span>
         </div>
@@ -646,44 +700,45 @@ function createSourceItemEl(s) {
         </div>
       </div>
       <div class="v-rows">
-        <div class="v-row">
-          <span class="v-lbl">${s.has_weekly ? "5h" : "Today"}</span>
+        <div class="v-row" ${s.id === "codex" && s.cur == null && s.wk != null ? 'style="display:none"' : ""}>
+          <span class="v-lbl">${escWorkHtml(s.cur_label || (s.has_weekly ? "5h" : "Today"))}</span>
           <span class="v-rst" id="rst_${s.id}_c">${s.cur_reset || "—"}</span>
           <div class="bar-track"><div class="bar-fill" id="bar_${s.id}_c"></div></div>
           <span class="v-num" id="num_${s.id}_c"></span>
         </div>
         ${s.has_weekly ? `
         <div class="v-row">
-          <span class="v-lbl">Weekly</span>
+          <span class="v-lbl">${escWorkHtml(s.wk_label || "Weekly")}</span>
           <span class="v-rst" id="rst_${s.id}_w">${s.wk_reset || "—"}</span>
           <div class="bar-track"><div class="bar-fill" id="bar_${s.id}_w"></div></div>
           <span class="v-num" id="num_${s.id}_w"></span>
         </div>` : ""}
       </div>
     `;
-  const workBtn = item.querySelector(`#work_${s.id}`);
-  if (workBtn) {
-    bindClickOrDrag(workBtn, openInsightsFromWorkBadge, { stopProp: true });
-    workBtn.addEventListener("click", (e) => e.stopPropagation());
-    workBtn.addEventListener("dblclick", (e) => e.stopPropagation());
-  }
+  bindWorkPill(item.querySelector(`#work_${s.id}`), s.id);
   // 220ms 单双击消抖：单击打开/关闭详情窗，双击聚焦顶部趋势线
   let clickTimer = 0;
-  bindClickOrDrag(item, () => {
+  bindClickOrDrag(item, e => {
+    // Windows may still classify a second press as a double-click after
+    // our 220 ms timer has already opened the detail. Toggle it back.
+    if (e.detail === 2 && !clickTimer) {
+      if (window.__TAURI__) toggleDetail(s.id);
+      return;
+    }
+    if (e.detail > 1) return;
     if (clickTimer) clearTimeout(clickTimer);
     clickTimer = setTimeout(() => {
       clickTimer = 0;
       if (window.__TAURI__) {
-        invoke("toggle_source_detail", { sourceId: s.id }).catch(() => {});
+        toggleDetail(s.id);
       }
     }, 220);
-  });
+  }, { repeat: true, onDragStart:()=>{ clearTimeout(clickTimer); clickTimer=0; } });
   item.addEventListener("dblclick", (e) => {
     e.stopPropagation();
-    if (clickTimer) {
-      clearTimeout(clickTimer);
-      clickTimer = 0;
-    }
+    if (!clickTimer) return;
+    clearTimeout(clickTimer);
+    clickTimer = 0;
     pinnedSourceId = (pinnedSourceId === s.id) ? null : s.id;
     updateUI();
   });
@@ -869,12 +924,13 @@ function renderWbMini() {
     }
   }
   renderDockAndNotch();
+  renderWorkStatusUI();
 }
 
 function buildSources() {
   const box = document.getElementById("sourcesBox");
   const hadAnyBefore = box.querySelectorAll(".src-item:not(.src-leaving)").length > 0;
-  renderedSourceKey = SOURCES.map((s) => `${s.id}:${s.has_weekly}`).join("|");
+  renderedSourceKey = SOURCES.map(sourceLayoutKey).join("|");
 
   const desiredIds = new Set(SOURCES.map((s) => s.id));
   const existingMap = new Map();
@@ -915,7 +971,7 @@ function buildSources() {
   for (let i = SOURCES.length - 1; i >= 0; i--) {
     const s = SOURCES[i];
     const existing = existingMap.get(s.id);
-    if (existing && existing.dataset.hasWeekly === String(Boolean(s.has_weekly))) {
+    if (existing && existing.dataset.layout === sourceLayoutKey(s)) {
       if (existing.nextSibling !== anchorNode) {
         box.insertBefore(existing, anchorNode);
       }
@@ -968,9 +1024,11 @@ function isSourceAuthExpired(s) {
 }
 
 function staleSourceTooltip(s) {
+  if (s?.id === "codex") return (s.error || "显示上次同步的额度") + "。请检查 Codex 登录，再到偏好设置 → Codex → 重新检测并刷新。";
   const name = s?.name || s?.short || "该来源";
   if (isSourceAuthExpired(s)) {
-    return `${name} 登录已过期（当前显示旧缓存）。右键挂件 → 偏好设置 → 点击蓝色「登录 / 切换账号」重新登录即可恢复`;
+    const page = s.id.startsWith("ag_") ? "Antigravity" : name;
+    return `${name} 登录已过期，当前显示缓存。请打开偏好设置 → 数据源与账号 → ${page}，重新登录后刷新。`;
   }
   return `${name} 当前显示旧缓存（同步暂未成功）。可右键挂件 → 立即刷新，或打开偏好设置检查网络与账号状态`;
 }
@@ -1076,7 +1134,7 @@ function getSourceWorkPresentation(srcLive) {
   const secs = Number(srcLive.top_state_secs || 0);
   const action = srcLive.top_action || "";
   const rateStr = fmtWorkRateTpm(srcLive.burn_rate_tpm);
-  const modelPart = srcLive.active_model ? `${srcLive.active_model} · ` : "";
+  const modelPart = srcLive.active_model ? ` · ${srcLive.active_model}` : "";
   const lines = Array.isArray(srcLive.tooltip_lines) && srcLive.tooltip_lines.length > 0
     ? srcLive.tooltip_lines.join("\n")
     : "";
@@ -1099,7 +1157,7 @@ function getSourceWorkPresentation(srcLive) {
     const ratePart = rateStr ? ` · ${rateStr}` : "";
     return {
       cls: "work-run",
-      detail: lines || `工作中: ${modelPart}${action || "处理中"}${ratePart}`,
+      detail: lines || `工作中: ${action || "处理中"}${modelPart}${ratePart}`,
     };
   }
   if (st === "just_done") {
@@ -1111,55 +1169,40 @@ function getSourceWorkPresentation(srcLive) {
   return { cls: "", detail: "" };
 }
 
-function getWbWorkPresentation(bySource) {
+function wbWorkState(bySource) {
   const sum = wbSummaryCache;
   const workingCount = Number(sum?.working_sessions || 0);
   const activeIds = Array.isArray(sum?.active_session_ids) ? sum.active_session_ids : [];
   if (sum && (workingCount > 0 || activeIds.length > 0)) {
     const n = Math.max(workingCount, activeIds.length);
-    const modelPart = sum.latest_model_name || sum.latest_model || "";
-    const detail = `工作中: ${modelPart ? `${modelPart} · ` : ""}${n} 个活跃会话`;
-    return { cls: "work-run", detail };
+    return {top_state:"running",top_action:"工作中",active_model:sum.latest_model_name || sum.latest_model,
+      tooltip_lines:[n+" 个活跃会话",sum.latest_model_name || sum.latest_model].filter(Boolean)};
   }
-  return getSourceWorkPresentation(bySource?.wb);
+  if (bySource?.wb?.top_state && bySource.wb.top_state!=="idle") return bySource.wb;
+  return sum?.done_until>Date.now()/1000 ? {top_state:"just_done",top_action:"已完成"} : null;
 }
 
+let wbDoneTimer;
+function workStateFor(id,bySource) {
+  return id === "wb" ? wbWorkState(bySource) : bySource[id];
+}
 function applyWorkStateToDockAndNotch() {
   const bySource = liveWorkSummary?.by_source || {};
-  document.querySelectorAll("#dockList .dock-item[data-src-id]").forEach((el) => {
+  const nodes = document.querySelectorAll("#dockList .dock-item[data-src-id], #notchPills .notch-pill[data-src-id]");
+  for (const el of nodes) {
     const sid = el.dataset.srcId;
-    const pres = sid === "wb" ? getWbWorkPresentation(bySource) : getSourceWorkPresentation(bySource[sid]);
-    const staleObj = SOURCES.find((x) => x.id === sid);
-    const isStale = isSourceAuthStale(staleObj);
-    const isAuthExp = isStale && isSourceAuthExpired(staleObj);
-    el.classList.remove("work-run", "work-wait", "work-warn", "work-done", "is-stale", "stale-auth");
-    if (isStale) {
-      el.classList.add("is-stale");
-      if (isAuthExp) el.classList.add("stale-auth");
-    } else if (pres.cls) {
-      el.classList.add(pres.cls);
+    const pres = getSourceWorkPresentation(workStateFor(sid,bySource));
+    const src = SOURCES.find(s => s.id === sid);
+    const stale = isSourceAuthStale(src);
+    // 本地任务和远程额度独立。缓存读数继续淡化，只有空闲时才让同步警告占用灯位。
+    el.classList.toggle("is-stale", stale);
+    el.classList.toggle("stale-auth", stale && isSourceAuthExpired(src));
+    el.classList.toggle("stale-indicator", stale && !pres.cls);
+    for (const cls of ["work-run", "work-wait", "work-warn", "work-done"]) {
+      el.classList.toggle(cls, pres.cls === cls);
     }
-    const baseTitle = el.dataset.baseTitle || "";
-    const staleTip = isStale ? staleSourceTooltip(staleObj) : "";
-    el.title = [staleTip, baseTitle, pres.detail].filter(Boolean).join("\n");
-  });
-  document.querySelectorAll("#notchPills .notch-pill[data-src-id]").forEach((p) => {
-    const sid = p.dataset.srcId;
-    const pres = sid === "wb" ? getWbWorkPresentation(bySource) : getSourceWorkPresentation(bySource[sid]);
-    const staleObj = SOURCES.find((x) => x.id === sid);
-    const isStale = isSourceAuthStale(staleObj);
-    const isAuthExp = isStale && isSourceAuthExpired(staleObj);
-    p.classList.remove("work-run", "work-wait", "work-warn", "work-done", "is-stale", "stale-auth");
-    if (isStale) {
-      p.classList.add("is-stale");
-      if (isAuthExp) p.classList.add("stale-auth");
-    } else if (pres.cls) {
-      p.classList.add(pres.cls);
-    }
-    const baseTitle = p.dataset.baseTitle || "";
-    const staleTip = isStale ? staleSourceTooltip(staleObj) : "";
-    p.title = [staleTip, baseTitle, pres.detail].filter(Boolean).join("\n");
-  });
+    el.title = [stale ? staleSourceTooltip(src) : "", el.dataset.baseTitle, pres.detail].filter(Boolean).join("\n");
+  }
 }
 
 function renderDockAndNotch() {
@@ -1193,7 +1236,7 @@ function renderDockAndNotch() {
       const off1 = C * (1 - Math.min(100, s.cur) / 100);
       const off2 = C2 * (1 - Math.min(100, s.wk) / 100);
 
-      const baseTitle = `${s.name}\n5h: ${s.cur.toFixed(1)}% (重置 ${s.cur_reset || "—"})\nWeekly: ${s.wk.toFixed(1)}% (重置 ${s.wk_reset || "—"})`;
+      const baseTitle = `${s.name}\n${s.cur_label || "5h"}: ${s.cur.toFixed(1)}% (重置 ${s.cur_reset || "—"})\n${s.wk_label || "Weekly"}: ${s.wk.toFixed(1)}% (重置 ${s.wk_reset || "—"})`;
       el.dataset.baseTitle = baseTitle;
       el.title = baseTitle;
       el.innerHTML = `
@@ -1221,7 +1264,8 @@ function renderDockAndNotch() {
       const col = barColor(hasVal ? v : 0, acc, exh);
       const pctCol = hasVal ? pctTextColor(v, exh) : "var(--text-3)";
       const off = hasVal ? C * (1 - Math.min(100, pct) / 100) : C;
-      const baseTitle = `${s.name}: ${hasVal ? `${v.toFixed(1)}%` : "—"}${s.cur_reset ? ` (重置 ${s.cur_reset})` : ""}`;
+      const reset = hasWk ? s.wk_reset : s.cur_reset;
+      const baseTitle = `${s.name}: ${hasVal ? `${v.toFixed(1)}%` : "—"}${reset ? ` (重置 ${reset})` : ""}`;
       el.dataset.baseTitle = baseTitle;
       el.title = baseTitle;
       el.innerHTML = `
@@ -1239,12 +1283,7 @@ function renderDockAndNotch() {
       `;
     }
 
-    bindClickOrDrag(el, () => {
-      if (window.__TAURI__) {
-        invoke("toggle_source_detail", { sourceId: s.id }).catch(() => {});
-      }
-    }, { stopProp: true });
-    el.addEventListener("dblclick", (e) => e.stopPropagation());
+    bindDetail(el, s.id);
     dockList.appendChild(el);
   }
   if (currentShowWb) {
@@ -1268,6 +1307,7 @@ function renderDockAndNotch() {
       </div>
       <span class="dock-pct" style="color:${wbM.txtCol}">${wbM.shortValTxt}</span>
     `;
+    bindDetail(wbEl, "wb");
     dockList.appendChild(wbEl);
   }
 
@@ -1296,7 +1336,7 @@ function renderDockAndNotch() {
       const pctColCur = pctTextColor(s.cur, curExh);
       const wkCol = barColor(s.wk, acc, wkExh);
       const wkWidth = Math.max(s.wk > 0 ? 3 : 0, Math.min(100, s.wk));
-      const baseTitle = `${s.name}\n5h: ${s.cur.toFixed(1)}% (重置 ${s.cur_reset || "—"})\nWeekly: ${s.wk.toFixed(1)}% (重置 ${s.wk_reset || "—"})`;
+      const baseTitle = `${s.name}\n${s.cur_label || "5h"}: ${s.cur.toFixed(1)}% (重置 ${s.cur_reset || "—"})\n${s.wk_label || "Weekly"}: ${s.wk.toFixed(1)}% (重置 ${s.wk_reset || "—"})`;
       p.dataset.baseTitle = baseTitle;
       p.title = baseTitle;
       p.innerHTML = `
@@ -1314,7 +1354,8 @@ function renderDockAndNotch() {
       const pctCol = hasVal ? pctTextColor(v, exh) : "var(--text-3)";
       const barCol = hasVal ? barColor(v, acc, exh) : acc;
       const barWidth = hasVal ? Math.max(v > 0 ? 3 : 0, Math.min(100, v)) : 0;
-      const baseTitle = `${s.name}: ${hasVal ? `${v.toFixed(1)}%` : "—"}${s.cur_reset ? ` (重置 ${s.cur_reset})` : ""}`;
+      const reset = hasWk ? s.wk_reset : s.cur_reset;
+      const baseTitle = `${s.name}: ${hasVal ? `${v.toFixed(1)}%` : "—"}${reset ? ` (重置 ${reset})` : ""}`;
       p.dataset.baseTitle = baseTitle;
       p.title = baseTitle;
       p.innerHTML = `
@@ -1330,12 +1371,7 @@ function renderDockAndNotch() {
       `;
     }
 
-    bindClickOrDrag(p, () => {
-      if (window.__TAURI__) {
-        invoke("toggle_source_detail", { sourceId: s.id }).catch(() => {});
-      }
-    }, { stopProp: true });
-    p.addEventListener("dblclick", (e) => e.stopPropagation());
+    bindDetail(p, s.id);
     pills.appendChild(p);
   }
   if (currentShowWb) {
@@ -1361,6 +1397,7 @@ function renderDockAndNotch() {
         <i class="notch-wk-tick" style="left:75%"></i>
       </span>
     `;
+    bindDetail(wbP, "wb");
     pills.appendChild(wbP);
   }
   applyWorkStateToDockAndNotch();
@@ -1373,12 +1410,16 @@ function renderDockAndNotch() {
 
 function renderWorkStatusUI() {
   const bySource = liveWorkSummary?.by_source || {};
-  for (const s of SOURCES) {
+  clearTimeout(wbDoneTimer);
+  const delay = (wbSummaryCache?.done_until || 0)*1000-Date.now();
+  if (delay>0 && currentShowWb) wbDoneTimer=setTimeout(renderWorkStatusUI, Math.min(delay+50,61000));
+  for (const s of currentShowWb ? [...SOURCES,{id:"wb"}] : SOURCES) {
     const pill = document.getElementById(`work_${s.id}`);
     if (!pill) continue;
-    const srcLive = bySource[s.id];
+    const srcLive = workStateFor(s.id,bySource);
     const st = srcLive?.top_state || "idle";
-    if (!srcLive || (st !== "stalled" && st !== "possibly_stalled" && st !== "waiting_input" && st !== "waiting_approval" && st !== "running")) {
+    const pres = getSourceWorkPresentation(srcLive);
+    if (!pres.cls) {
       pill.style.display = "none";
       pill.className = "src-work-pill";
       pill.innerHTML = "";
@@ -1387,28 +1428,31 @@ function renderWorkStatusUI() {
     }
     const secs = Number(srcLive.top_state_secs || 0);
     const action = srcLive.top_action || "处理中";
-    const acc = srcAccent(s);
+    const acc = s.id==="wb" ? "var(--c-wb)" : srcAccent(s);
     const tooltip = (Array.isArray(srcLive.tooltip_lines) && srcLive.tooltip_lines.length > 0)
       ? srcLive.tooltip_lines.join("\n")
       : action;
 
     pill.style.setProperty("--work-acc", acc);
-    if (st === "stalled") {
+    if (pres.cls === "work-done") {
+      pill.className = "src-work-pill run done";
+      pill.innerHTML = '<span class="wp-dot done"></span><span class="wp-txt">'+(s.id==="gem"?"活动结束":"已完成")+'</span>';
+    } else if (pres.cls === "work-warn") {
       const secTxt = secs > 0 ? ` ${fmtWorkSecsCompact(secs)}` : "";
       pill.className = "src-work-pill warn";
       pill.innerHTML = `<span class="wp-dot warn"></span><span class="wp-txt">响应卡顿${secTxt}</span>`;
-    } else if (st === "possibly_stalled" || st === "waiting_input" || st === "waiting_approval") {
+    } else if (pres.cls === "work-wait") {
       const secTxt = (st === "possibly_stalled" ? secs > 0 : secs >= 10) ? ` ${fmtWorkSecsCompact(secs)}` : "";
       pill.className = "src-work-pill wait";
       pill.innerHTML = `<span class="wp-dot wait"></span><span class="wp-txt">${escWorkHtml(action)}${secTxt}</span>`;
     } else {
-      const modelPart = srcLive.active_model ? `${srcLive.active_model} · ` : "";
+      const modelPart = srcLive.active_model ? ` · ${srcLive.active_model}` : "";
       const rateStr = fmtWorkRateTpm(srcLive.burn_rate_tpm);
       const ratePart = rateStr ? ` · ${rateStr}` : "";
       pill.className = "src-work-pill run";
-      pill.innerHTML = `<span class="wp-dot run"></span><span class="wp-txt">${escWorkHtml(modelPart + action + ratePart)}</span>`;
+      pill.innerHTML = `<span class="wp-dot run"></span><span class="wp-txt">${escWorkHtml(action + modelPart + ratePart)}</span>`;
     }
-    pill.title = tooltip;
+    pill.title = [pres.cls === "work-done" ? pres.detail : tooltip,srcLive.active_model].filter(Boolean).join("\n");
     pill.style.display = "inline-flex";
   }
   applyWorkStateToDockAndNotch();
@@ -1464,30 +1508,26 @@ function updateUI(flashIds = [], syncingPulse = false) {
   const heroExh = pinned ? primMetric.exh : (primarySrc ? primMetric.exh : Boolean(overallPeakExhausted));
   const heroAccent = primarySrc ? srcAccent(primarySrc) : (cssColor("--c-gem") || "#5B9BFF");
   const heroShort = primarySrc ? primarySrc.short : overallPeakSourceShort;
-  const periodLabel = wk === "weekly" ? "Weekly" : "5h";
+  const weeklyOnly = primarySrc?.id === "codex" && primarySrc.cur == null && primarySrc.wk != null;
+  const periodLabel = wk === "weekly" || weeklyOnly ? "Weekly" : "5h";
   let heroDelta = primarySrc ? (primarySrc.last_delta || `${periodLabel} —`) : (peakLastDelta || `${periodLabel} —`);
   if (!heroDelta.startsWith("5h") && !heroDelta.startsWith("Weekly")) {
     heroDelta = `${periodLabel} ${heroDelta}`;
   }
 
-  document.getElementById("heroLabel").textContent = pinned ? pinned.name.toUpperCase() : "LIQUIDQUOTA";
-  const badgeEl = document.getElementById("planBadge");
-  if (badgeEl) {
-    const showBadge = Boolean(planBadge && !pinned);
-    badgeEl.innerHTML = "";
-    if (showBadge) {
-      const sp = document.createElement("span");
-      sp.textContent = planBadge;
-      badgeEl.appendChild(sp);
-    }
-    badgeEl.classList.toggle("show", showBadge);
+  if (primarySrc?.id === "codex" && primarySrc.has_data) {
+    const label = (weeklyOnly || (wk === "weekly" && primarySrc.wk != null)) ? primarySrc.wk_label : primarySrc.cur_label;
+    heroDelta = heroDelta.replace(/^(5h|Weekly)/, label);
   }
+  document.getElementById("heroLabel").textContent = pinned ? pinned.name.toUpperCase() : "LIQUIDQUOTA";
   document.getElementById("btnUnpin").classList.toggle("show", Boolean(pinned));
 
   const peakSrcEl = document.getElementById("peakSrc");
   if (heroShort) {
     peakSrcEl.style.display = "inline-flex";
-    document.getElementById("peakSrcDot").style.backgroundColor = heroAccent;
+    const peakLogo = document.getElementById("peakSrcDot");
+    setLogo(peakLogo, primarySrc?.id || SOURCES.find(s => s.short === heroShort)?.id || "");
+    peakLogo.style.color = heroAccent;
     document.getElementById("peakSrcTxt").textContent = heroShort;
   } else {
     peakSrcEl.style.display = "none";
@@ -1495,9 +1535,9 @@ function updateUI(flashIds = [], syncingPulse = false) {
 
   const nowTs = (serverNowTs && serverNowTs > 0) ? serverNowTs : (Date.now() / 1000);
   const resetStr = primarySrc
-    ? ((wk === "weekly" && primarySrc.has_weekly) ? (primarySrc.wk_reset || "") : (primarySrc.cur_reset || ""))
+    ? ((weeklyOnly || (wk === "weekly" && primarySrc.has_weekly)) ? (primarySrc.wk_reset || "") : (primarySrc.cur_reset || ""))
     : "";
-  const burn = computeBurnMetrics(primarySrc, wk, heroVal, heroExh, nowTs);
+  const burn = computeBurnMetrics(primarySrc, weeklyOnly ? "weekly" : wk, heroVal, heroExh, nowTs);
   let nextSubCls = "peak-sub";
   let nextSubTxt = "";
   let nextSubTitle = "";
@@ -1583,7 +1623,7 @@ function updateUI(flashIds = [], syncingPulse = false) {
   for (const s of SOURCES) {
     const acc = srcAccent(s);
     const dotEl = document.getElementById(`dot_${s.id}`);
-    if (dotEl) dotEl.style.backgroundColor = acc;
+    if (dotEl) dotEl.style.color = acc;
 
     const staleEl = document.getElementById(`stale_${s.id}`);
     if (staleEl) {
@@ -1600,7 +1640,10 @@ function updateUI(flashIds = [], syncingPulse = false) {
     }
 
     const hintEl = document.getElementById(`hint_${s.id}`);
-    if (hintEl) hintEl.textContent = s.status_hint || "";
+    if (hintEl) {
+      hintEl.textContent = hintEl.title = s.status_hint || "";
+      hintEl.style.color = s.has_data && !s.stale ? srcAccent(s) : "";
+    }
 
     const rstC = document.getElementById(`rst_${s.id}_c`);
     if (rstC) rstC.textContent = s.cur_reset || "—";
@@ -1688,7 +1731,7 @@ function measureOffscreenFullHeight() {
     const h = Math.max(clone.scrollHeight, Math.ceil(clone.getBoundingClientRect().height));
     clone.remove();
     if (h > 40) {
-      invoke("set_full_height", { height: h }).catch(() => {});
+      invoke("set_full_height", { height: h, cacheOnly: true }).catch(() => {});
     }
   }));
 }
@@ -1697,6 +1740,17 @@ function renderStatusPill(status, label, _message) {
   const dot = document.getElementById("liveDot");
   const txt = document.getElementById("liveTxt");
   dot.className = "live-dot";
+  const sources = SOURCES.map(s=>({name:s.name,ok:s.has_data && !s.stale && !s.error && (!s.status || s.status==="live"),login:s.status==="need_login",cached:s.has_data}));
+  if (currentShowWb && wbBillingCache) sources.push({name:"WorkBuddy",ok:wbBillingCache.logged_in && !wbBillingCache.error,cached:wbBillingCache.logged_in,login:!wbBillingCache.logged_in});
+  const missing = sources.filter(s=>!s.ok);
+  txt.title = missing.length ? "未同步成功 · " + missing.map(s=>s.name).join("、") : _message || "";
+  if (!sources.length && !["syncing","login_waiting"].includes(status)) { status="cached"; label="OFFLINE"; }
+  if (!["syncing","login_waiting"].includes(status) && sources.length) {
+    if (!missing.length) { status="live"; label="API LIVE"; }
+    else if (missing.length<sources.length) { status="cached"; label="PARTIAL"; }
+    else if (sources.every(s=>s.login)) { status="need_login"; label="NEED LOGIN"; }
+    else { status="cached"; label=sources.some(s=>s.cached)?"CACHED":"OFFLINE"; }
+  }
   if (status === "syncing") {
     dot.classList.add("syncing");
     txt.textContent = "SYNCING";
@@ -1727,7 +1781,14 @@ function setSyncingUI(syncing) {
 
 function applySnapshot(snap, triggerPulse = false) {
   if (!snap) return;
-  SOURCES = Array.isArray(snap.sources) ? snap.sources : [];
+  // All three layouts share this list. A late boot/manual response must not
+  // restore a hidden source or its peak after the toggle has changed.
+  const enabled = id => previewMode || sourceConfig?.[sourceFlags[id]] !== false;
+  SOURCES = Array.isArray(snap.sources) ? snap.sources.filter(s => enabled(s.id)) : [];
+  if (snap.peak_source_id && !enabled(snap.peak_source_id)) {
+    snap = { ...snap, peak: null, peak_exhausted: false, peak_source_id: "",
+      peak_source_short: "", peak_history: [], peak_last_delta: "" };
+  }
   overallPeak = (snap.peak !== undefined) ? snap.peak : null;
   overallPeakExhausted = Boolean(snap.peak_exhausted);
   overallPeakSourceId = snap.peak_source_id || "";
@@ -1740,13 +1801,12 @@ function applySnapshot(snap, triggerPulse = false) {
   if (snap.server_now) {
     serverNowTs = snap.server_now;
   }
-  planBadge = snap.plan_badge || "";
   updateSparkTabs(sparklineWindow);
   lastStatus = snap.status || "cached";
   lastStatusLabel = snap.status_label || "CACHED";
   lastStatusMsg = snap.message || "";
 
-  const nextKey = SOURCES.map((s) => `${s.id}:${s.has_weekly}`).join("|");
+  const nextKey = SOURCES.map(sourceLayoutKey).join("|");
   if (nextKey !== renderedSourceKey) {
     buildSources();
   }
@@ -1754,7 +1814,7 @@ function applySnapshot(snap, triggerPulse = false) {
   if (!isSyncing && loginPhase !== "waiting") {
     renderStatusPill(lastStatus, lastStatusLabel, lastStatusMsg);
   }
-  const flashIds = Array.isArray(snap.flash_ids) ? snap.flash_ids : [];
+  const flashIds = Array.isArray(snap.flash_ids) ? snap.flash_ids.filter(enabled) : [];
   updateUI(flashIds, triggerPulse || flashIds.length > 0);
   if (currentViewMode === "full") {
     syncFullHeight();
@@ -1789,6 +1849,7 @@ listen("quota-updated", (e) => {
 bindThemeSync({
   onConfig: (cfg) => {
     if (cfg) {
+      sourceConfig = cfg;
       currentShowWb = Boolean(cfg.show_workbuddy);
       renderWbMini();
     }
@@ -1860,6 +1921,7 @@ listen("work-status-updated", (e) => {
 
 listen("wb-billing-updated", (e) => {
   wbBillingCache = e.payload || null;
+  if (!isSyncing && loginPhase!=="waiting") renderStatusPill(lastStatus,lastStatusLabel,lastStatusMsg);
   renderWbMini();
 });
 listen("workbuddy-updated", (e) => {
@@ -1887,7 +1949,8 @@ if (window.__TAURI__) {
         wbBillingCache = wbBillRes.value;
       }
       if (cfgRes.status === "fulfilled" && cfgRes.value) {
-        const cfg = cfgRes.value;
+        sourceConfig ??= cfgRes.value;
+        const cfg = sourceConfig;
         if (cfg.screenshot_hotkey?.trim()) {
           screenshotHotkey = cfg.screenshot_hotkey.trim();
         }
@@ -1959,9 +2022,10 @@ function syncBackdropMaterial() {
 }
 
 function applyViewMode(mode) {
+  if (mode !== currentViewMode) keepHeldDrag();
+  expanding = false;
   currentViewMode = mode || "full";
   glass?.setInViewTransition(350);
-  glass?.resetDragState();
   document.body.classList.remove("mode-full", "mode-dock-right", "mode-dock-left", "mode-notch");
   document.body.classList.add(`mode-${currentViewMode}`);
   syncBackdropMaterial();
@@ -1986,6 +2050,7 @@ listenWin("window-resizing", () => {
 });
 listenWin("view-mode-start", () => {
   if (previewMode) return;
+  keepHeldDrag();
   glass?.setInViewTransition(360);
   glass?.commitDirectTexToCanvas();
   shellEl.classList.add("morphing");
@@ -2007,19 +2072,19 @@ listenWin("view-mode", (e) => {
       syncDockHeight();
     }
   });
-  setTimeout(() => {
-    if (currentViewMode === "full") {
-      syncFullHeight();
-    } else if (currentViewMode === "notch") {
-      syncNotchWidth();
-    } else if (currentViewMode === "dock-right" || currentViewMode === "dock-left") {
-      syncDockHeight();
-    }
-  }, 150);
   if (currentMaterial === "liquid_glass") {
     setTimeout(() => glass?.refreshBackdrop(true), 30);
   }
 });
+
+function syncSettledSize() {
+  if (previewMode) return;
+  if (currentViewMode === "full") syncFullHeight();
+  else if (currentViewMode === "notch") syncNotchWidth();
+  else syncDockHeight();
+}
+listenWin("view-mode-end", syncSettledSize);
+listenWin("drag-ended", syncSettledSize);
 
 document.querySelectorAll("#sparkTabs .spark-tab").forEach((btn) => {
   btn.addEventListener("click", (e) => {
@@ -2099,14 +2164,8 @@ bindScreenshotHotkey({
   },
 });
 
-const expandFull = () => {
-  if (previewMode) return;
-  invoke("set_view_mode", { mode: "full" });
-};
 document.getElementById("btnDockExpand").addEventListener("click", expandFull);
 document.getElementById("btnNotchExpand").addEventListener("click", expandFull);
-document.getElementById("dockView").addEventListener("dblclick", expandFull);
-document.getElementById("notchView").addEventListener("dblclick", expandFull);
 
 // 主卡片双击顶部大百分比 -> 手动召唤猫耳梦话
 document.getElementById("peakVal").addEventListener("dblclick", (e) => {
@@ -2131,8 +2190,20 @@ function bindStarPoke(el) {
 bindStarPoke(document.getElementById("dockStar"));
 bindStarPoke(document.getElementById("notchStar"));
 
-function openInsightsFromWorkBadge() {
+function openInsightsFromWorkBadge(pool) {
   if (window.__TAURI__) {
-    invoke("open_insights_window").catch(() => {});
+    invoke("open_insights_window", { pool }).catch(() => {});
   }
 }
+
+function bindWorkPill(workBtn,id) {
+  if (!workBtn) return;
+  bindClickOrDrag(workBtn, () => openInsightsFromWorkBadge(id), {stopProp:true});
+  workBtn.addEventListener("click", e=>{
+    e.stopPropagation();
+    if (e.detail===0) openInsightsFromWorkBadge(id);
+  });
+  workBtn.addEventListener("dblclick", e=>e.stopPropagation());
+}
+bindWorkPill(document.getElementById("work_wb"), "wb");
+bindDetail(document.getElementById("wbMini"), "wb");

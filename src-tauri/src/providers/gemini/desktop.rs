@@ -64,6 +64,7 @@ pub struct GeminiDesktopMonitor {
     run_started_ts: Option<f64>,
     last_active_ts: f64,
     last_wake_ts: f64,
+    activity_end: Option<f64>,
 }
 
 impl Default for GeminiDesktopMonitor {
@@ -83,6 +84,7 @@ impl GeminiDesktopMonitor {
             run_started_ts: None,
             last_active_ts: 0.0,
             last_wake_ts: 0.0,
+            activity_end: None,
         }
     }
 
@@ -98,19 +100,22 @@ impl GeminiDesktopMonitor {
             return None;
         }
         let is_running = self.status.state == "running";
-        let tooltip = if is_running {
+        let done = self.activity_end.is_some();
+        let tooltip = if done {
+            vec!["Gemini 桌面端活动已结束，依据本机活动推断".to_string()]
+        } else if is_running {
             vec!["Gemini 桌面端活跃".to_string()]
         } else {
             vec!["Gemini 桌面端在线".to_string()]
         };
         Some(PoolLiveState {
             pool: "gem".to_string(),
-            top_state: self.status.state.clone(),
+            top_state: if done { "just_done".into() } else { self.status.state.clone() },
             running_count: if is_running { 1 } else { 0 },
             waiting_count: 0,
             stalled_count: 0,
-            just_done_count: 0,
-            top_action: self.status.action_label.clone(),
+            just_done_count: u32::from(done),
+            top_action: if done { "活动结束".into() } else { self.status.action_label.clone() },
             top_state_secs: self.status.active_secs,
             active_model: String::new(),
             burn_rate_tpm: 0.0,
@@ -126,6 +131,7 @@ impl GeminiDesktopMonitor {
         now_ts: f64,
     ) -> GeminiDesktopTransition {
         let prev_sig = (
+            self.activity_end.is_some(),
             self.status.online,
             self.status.state.clone(),
             self.status.action_label.clone(),
@@ -228,7 +234,15 @@ impl GeminiDesktopMonitor {
             };
         }
 
+        if !self.status.online || self.status.state == "running" {
+            self.activity_end = None;
+        } else if prev_sig.2 == "running" {
+            self.activity_end = Some(now_ts);
+        } else if self.activity_end.is_some_and(|at| !(0.0..=crate::providers::antigravity::WORK_DONE_SECS).contains(&(now_ts-at))) {
+            self.activity_end = None;
+        }
         let new_sig = (
+            self.activity_end.is_some(),
             self.status.online,
             self.status.state.clone(),
             self.status.action_label.clone(),
@@ -539,6 +553,7 @@ mod tests {
         // t=110: 停顿 7.0s > 6.0s -> 回到 idle，active_secs 归 0，触发一次唤醒
         let done = mon.step_with_sample(5, 48_000, 110.0);
         assert_eq!(done.status.state, "idle");
+        assert_eq!(mon.to_pool_live_state().unwrap().top_state,"just_done");
         assert_eq!(done.status.active_secs, 0);
         assert!(done.should_wake_usage);
 
@@ -546,6 +561,7 @@ mod tests {
         mon.step_with_sample(5, 64_000, 120.0);
         let r2 = mon.step_with_sample(5, 80_000, 121.0);
         assert_eq!(r2.status.state, "running");
+        assert_eq!(mon.to_pool_live_state().unwrap().top_state,"running");
         assert_eq!(r2.status.active_secs, 1);
 
         // 第二轮结束仍在 45s 冷却期内 -> should_wake_usage 为 false
@@ -553,6 +569,8 @@ mod tests {
         assert_eq!(done2.status.state, "idle");
         assert_eq!(done2.status.active_secs, 0);
         assert!(!done2.should_wake_usage);
+        assert!(mon.step_with_sample(5, 80_000, 189.0).changed);
+        assert_eq!(mon.to_pool_live_state().unwrap().top_state,"idle");
     }
 
     #[test]

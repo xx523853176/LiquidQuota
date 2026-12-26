@@ -148,13 +148,6 @@
     min-width: 0;
   }
 
-  .src-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    flex-shrink: 0;
-    background: #5B9BFF;
-  }
 
   .head-title {
     font-size: 13.5px;
@@ -165,7 +158,15 @@
     text-overflow: ellipsis;
   }
 
+  #codexMonitor { font-size: 10.5px; color: var(--text-2); padding: 6px 8px; border: 1px solid var(--card-bd); border-radius: 10px; background: var(--card-bg); }
+  #codexMonitor svg { width:100%; display:block; cursor:crosshair; }
+  .monitor-bar { display:flex; align-items:center; gap:4px; }
+  .monitor-bar b { margin-right:auto; }
+  .monitor-bar button { font:inherit; color:inherit; border:0; background:transparent; border-radius:5px; padding:3px 6px; cursor:pointer; }
+  .monitor-bar button[aria-pressed=true], .monitor-bar button:hover { background:rgba(128,141,159,.2); color:var(--text-1); }
+  .monitor-note { text-align:center; font-size:10px; font-variant-numeric:tabular-nums; }
   .head-right {
+    max-width:58%;min-width:0;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -173,6 +174,7 @@
   }
 
   .sub-plan {
+    overflow:hidden;text-overflow:ellipsis;
     font-size: 11px;
     font-weight: 500;
     color: var(--text-2);
@@ -180,6 +182,7 @@
   }
 
   .close-btn {
+    flex:none;
     width: 18px;
     height: 18px;
     border-radius: 50%;
@@ -438,18 +441,19 @@
   <div class="app-body" id="appBody">
     <header class="head">
       <div class="head-left">
-        <span class="src-dot" id="srcDot"></span>
+        <span class="source-logo" aria-hidden="true" id="srcDot"></span>
         <span class="head-title" id="headTitle">加载中...</span>
       </div>
       <div class="head-right">
         <span class="sub-plan" id="subPlan"></span>
-        <button type="button" class="close-btn" id="btnClose"><svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
+        <button type="button" class="close-btn" id="btnClose" aria-label="关闭详情"><svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
       </div>
     </header>
 
     <div id="gemDesktopStatus" class="gem-desktop-status" style="display:none;"></div>
 
     <section class="cards" id="cardsGrid"></section>
+    <section id="codexMonitor" hidden></section>
 
     <section id="usageSection" style="display:none;flex-direction:column;gap:8px;">
       <div class="divider"></div>
@@ -527,18 +531,74 @@ function resolveDetailColor(hex) {
 
 let lastDetailRenderSig = "";
 
+let codexMonitorRev = 0;
+let monitorHours = 24;
+async function loadCodexMonitor() {
+  const box = document.getElementById("codexMonitor");
+  const rev = ++codexMonitorRev;
+  if (currentDetailSourceId !== "codex") {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const res = await invoke("get_codex_history").catch(()=>null);
+  if (rev !== codexMonitorRev || isWindowHidden || currentDetailSourceId !== "codex") return;
+  const labels = res?.labels || [];
+  const wasHidden = box.hidden;
+  box.hidden = !labels.some(Boolean);
+  if (!box.hidden) {
+    const draw = () => {
+      const end = Date.now()/1000, start = end - monitorHours*3600;
+      const x = t => 24 + (t-start)/(end-start)*270;
+      const y = v => 7+(100-v)*0.57;
+      const points = labels.map((label,i)=>!label ? [] : res.tracks[i].filter(([ts,v])=>ts>=start && ts<=end && Number.isFinite(v)));
+      let chart = [0,50,100].map(v=>`<text x="20" y="${y(v)+3}" font-size="9" text-anchor="end" fill="currentColor">${v}</text><path d="M24 ${y(v)}H294" stroke="currentColor" opacity=".14"/>`).join("");
+      for(const [i,data] of points.entries()) {
+        if (!data.length) continue;
+        const color = i && labels[0] ? "var(--c-blue,#4387ef)" : "var(--c-codex,#8897aa)";
+        const path = data.map(([ts,v],j)=>j ? `H${x(ts)}V${y(v)}` : `M${x(ts)} ${y(v)}`).join("");
+        const [ts,v] = data.at(-1);
+        chart += `<path d="${path}" stroke="${color}" fill="none" stroke-width="1.7" ${i&&labels[0]?'stroke-dasharray="4 3"':""}/><circle cx="${x(ts)}" cy="${y(v)}" r="2.4" fill="${color}"/>`;
+      }
+      const label = i => labels[i]==="Weekly"?"7d":labels[i];
+      box.innerHTML = `<div class="monitor-bar"><b>已用额度 (%)</b>${[5,24,168].map(h=>`<button type="button" data-span="${h}" aria-pressed="${monitorHours===h}">近${h===168?"7d":h+"h"}</button>`).join("")}</div>
+        <svg viewBox="0 0 300 72" role="img" aria-label="Codex 已用额度趋势">${chart}</svg><div class="monitor-note"></div>`;
+      const note = box.lastElementChild;
+      const normal = points.some(a=>a.length) ? labels.map((l,i)=>l?(i&&labels[0]?"┄ ":"━ ")+label(i):"").filter(Boolean).join("　")+"　·　移入查看采样" : "所选时段暂无记录";
+      note.textContent = normal;
+      box.querySelectorAll("button").forEach(b=>b.onclick=()=>{monitorHours=Number(b.dataset.span);draw()});
+      const svg = box.querySelector("svg");
+      svg.onpointermove = ev=>{
+        const r=svg.getBoundingClientRect();
+        const ts=start+Math.max(0,Math.min(1,((ev.clientX-r.left)/r.width*300-24)/270))*(end-start);
+        note.textContent=points.map((a,i)=>{
+          if (!a.length) return "";
+          const [t,v] = a.reduce((p,q)=>Math.abs(q[0]-ts)<Math.abs(p[0]-ts)?q:p);
+          const dt = new Date(t*1000);
+          return label(i)+" "+v.toFixed(1)+"% · "+(dt.getMonth()+1)+"/"+dt.getDate()+" "+dt.toTimeString().slice(0,5);
+        }).filter(Boolean).join("　");
+      };
+      svg.onpointerleave = ()=>note.textContent=normal;
+    };
+    draw();
+  }
+  if (wasHidden !== box.hidden) measureAndReveal();
+}
+
 function renderDetail(d) {
   if (!d) return;
   currentDetailSourceId = String(d.source_id || "");
+  loadCodexMonitor();
   renderGemDesktopStatus();
   const sig = JSON.stringify(d);
   if (sig === lastDetailRenderSig) return;
   lastDetailRenderSig = sig;
   const dotEl = document.getElementById("srcDot");
-  dotEl.style.background = d.dot_color || "#5B9BFF";
-  dotEl.style.boxShadow = `0 0 8px ${d.dot_color || "#5B9BFF"}88`;
+  window.LQCommon.setLogo(dotEl, currentDetailSourceId);
+  const colorKey = { ag_gem: "aggem", ag_cg: "agcg" }[currentDetailSourceId] || currentDetailSourceId;
+  dotEl.style.color = `var(--c-${colorKey}, ${d.dot_color || "#5B9BFF"})`;
   document.getElementById("headTitle").textContent = d.head || "来源详情";
-  document.getElementById("subPlan").textContent = d.sub || "";
+  document.getElementById("subPlan").title = document.getElementById("subPlan").textContent = d.sub || "";
 
   const cardsGrid = document.getElementById("cardsGrid");
   cardsGrid.innerHTML = "";
@@ -655,9 +715,10 @@ function renderDetail(d) {
   }
 }
 
-async function measureAndReveal(focus = true) {
+async function measureAndReveal() {
+  const seq = reopenSeq, sourceId = currentDetailSourceId;
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-  if (isWindowHidden) return;
+  if (seq !== reopenSeq || isWindowHidden) return;
   const h = Math.ceil(appBodyEl.scrollHeight + 14);
   if (!revealed) {
     revealed = true;
@@ -665,12 +726,24 @@ async function measureAndReveal(focus = true) {
       await glass?.resume();
     } catch (_) {}
   }
+  if (seq !== reopenSeq || isWindowHidden || sourceId !== currentDetailSourceId) return;
+  invoke("reveal_detail_window", { height: h, focus:false, sourceId }).catch(() => {});
+}
+
+function markDetailHidden() {
   if (isWindowHidden) return;
-  invoke("reveal_detail_window", { height: h, focus }).catch(() => {});
+  isWindowHidden = true;
+  revealed = false;
+  reopenSeq++;
+  codexMonitorRev++;
+  glass?.pause();
 }
 
 function closeDetailWindow() {
+  markDetailHidden();
+  const seq = reopenSeq;
   invoke("close_detail_window").catch(() => {
+    if (seq !== reopenSeq) return;
     getWin()?.hide().catch(() => {
       getWin()?.close().catch(() => {});
     });
@@ -713,12 +786,7 @@ bindThemeSync({
 });
 
 if (window.__TAURI__) {
-  listenWin("window-hidden", () => {
-    isWindowHidden = true;
-    revealed = false;
-    reopenSeq++;
-    glass?.pause();
-  });
+  listenWin("window-hidden", markDetailHidden);
   listenWin("detail-switch", async (e) => {
     const seq = ++reopenSeq;
     isWindowHidden = false;
@@ -733,24 +801,34 @@ if (window.__TAURI__) {
       } catch (_) {}
     }
     if (!isWindowHidden && seq === reopenSeq) {
-      await measureAndReveal(true);
+      await measureAndReveal();
     }
   });
   listenWin("detail-update", (e) => {
-    if (e.payload) {
+    if (!isWindowHidden && e.payload?.source_id === currentDetailSourceId) {
       renderDetail(e.payload);
       if (!isWindowHidden) {
-        measureAndReveal(false);
+        measureAndReveal();
       }
     }
   });
 
+  listen("wb-billing-updated", async () => {
+    if (isWindowHidden || currentDetailSourceId !== "wb") return;
+    const seq = reopenSeq;
+    const detail = await invoke("get_source_detail", { sourceId: "wb" }).catch(() => null);
+    if (detail && !isWindowHidden && seq === reopenSeq && currentDetailSourceId === "wb") {
+      renderDetail(detail);
+      measureAndReveal();
+    }
+  });
   listen("work-status-updated", (e) => {
     latestWorkSummary = e.payload || null;
     renderGemDesktopStatus();
   });
 
   (async () => {
+    const initialSeq = reopenSeq;
     const [cfgRes, detRes, workRes] = await Promise.allSettled([
       invoke("get_config"),
       invoke("get_source_detail"),
@@ -768,11 +846,12 @@ if (window.__TAURI__) {
       }
       glass?.setColorScheme(cfgRes.value.color_scheme || "system");
     }
+    if (initialSeq !== reopenSeq || isWindowHidden) return;
     if (detRes.status === "fulfilled" && detRes.value) {
       renderDetail(detRes.value);
     }
     if (!isWindowHidden && detRes.status === "fulfilled" && detRes.value) {
-      await measureAndReveal(true);
+      await measureAndReveal();
     } else {
       glass?.pause();
     }

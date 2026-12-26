@@ -3,7 +3,8 @@ use crate::config::{
     atomic_write_json, AgyCache, AppConfig, ChannelStates, QuotaCache, QuotaSnapshot, SourceView,
     StudioCache,
 };
-use crate::scheduler::{TARGET_AGY, TARGET_GEM, TARGET_STUDIO};
+use crate::scheduler::{TARGET_AGY, TARGET_CODEX, TARGET_GEM, TARGET_STUDIO};
+use super::{cli, codex};
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, COOKIE, SET_COOKIE};
 use reqwest::{Client, Method};
@@ -47,6 +48,7 @@ pub struct GeminiExtract {
     pub weekly_reset_ts: Option<f64>,
     pub weekly_remaining: String,
     pub elapsed: f64,
+    pub plan: Option<String>,
     pub gemini_models: Option<Value>,
 }
 
@@ -404,6 +406,7 @@ pub fn extract_with_fingerprint(body: &str, fp: &Value) -> Option<GeminiExtract>
             weekly_reset_ts: w_ts,
             weekly_remaining: w_rem,
             elapsed: 0.0,
+            plan: None,
             gemini_models: None,
         });
     }
@@ -433,6 +436,7 @@ pub fn extract_with_fingerprint(body: &str, fp: &Value) -> Option<GeminiExtract>
         weekly_reset_ts: None,
         weekly_remaining: String::new(),
         elapsed: 0.0,
+        plan: None,
         gemini_models: None,
     })
 }
@@ -751,6 +755,8 @@ async fn try_direct_gemini(
             "Gemini 指纹缺少重置时间锁定，需重新校准".to_string(),
         );
     }
+    // 直连只取额度。仅沿用本次网页登录校准时确认的套餐。
+    extracted.plan = sess.get("plan").and_then(Value::as_str).map(str::to_owned);
     extracted.elapsed = (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0;
 
     if cookies_changed {
@@ -986,8 +992,12 @@ pub fn parse_agy_quota_summary(body: &str) -> Option<AgyCache> {
         return None;
     }
     let data: Value = serde_json::from_str(strip_xssi_prefix(body)).ok()?;
+    agy_cache_from_rows(&data)
+}
+
+pub(super) fn agy_cache_from_rows(data: &Value) -> Option<AgyCache> {
     let mut pools = HashMap::new();
-    walk_agy_pools(&data, &mut pools);
+    walk_agy_pools(data, &mut pools);
     if pools.is_empty() {
         return None;
     }
@@ -1581,6 +1591,10 @@ pub fn seed_history_from_cache(
 ) {
     let mut non_studio_5h = Vec::new();
     let mut non_studio_wk = Vec::new();
+    if cfg.show_codex {
+        non_studio_5h.extend(cache.codex.cur);
+        non_studio_wk.extend(cache.codex.wk);
+    }
     let mut studio_peak = None;
 
     if cfg.show_gemini {
@@ -1689,6 +1703,7 @@ pub fn default_channel_states(data_dir: &Path, cache: &QuotaCache) -> ChannelSta
         gemini: state_for(gem_sess, gem_cached),
         agy: state_for(agy_sess, agy_cached),
         studio: state_for(st_sess, st_cached),
+        codex: if cache.codex.has_data() { "缓存" } else { "待检测" }.into(),
         ..Default::default()
     }
 }
@@ -1760,7 +1775,7 @@ pub fn build_snapshot(
     let spark_win = norm_sparkline_window(&cfg.sparkline_window);
     let server_now = now_unix_secs();
     let has_gem_sess = data_dir.join("api_session.json").is_file();
-    let has_agy_sess = data_dir.join("agy_session.json").is_file();
+    let has_agy_sess = data_dir.join("agy_session.json").is_file() || (cfg.prefer_agy_cli && cache.agy.mode == "cli");
     let has_studio_sess = data_dir.join("aistudio_session.json").is_file();
     let channels = channels.unwrap_or_else(|| default_channel_states(data_dir, cache));
 
@@ -1776,7 +1791,7 @@ pub fn build_snapshot(
             server_now,
         );
         let hint = if has_data {
-            String::new()
+            extract_plan_badge(cache.gemini_plan.as_deref().unwrap_or_default())
         } else if !has_gem_sess {
             "未配置会话".to_string()
         } else {
@@ -1786,7 +1801,7 @@ pub fn build_snapshot(
         let wk_exh = has_data && wk.is_some() && cache.weekly_exhausted;
         let mut view = SourceView {
             id: "gem".to_string(),
-            name: "Gemini".to_string(),
+            name: "Gemini Web".to_string(),
             short: "Gem".to_string(),
             css_var: "--c-gem".to_string(),
             cur,
@@ -1834,7 +1849,7 @@ pub fn build_snapshot(
             server_now,
         );
         let hint = if has_data {
-            String::new()
+            extract_plan_badge(&cache.agy.plan)
         } else if !has_agy_sess {
             "未配置会话".to_string()
         } else {
@@ -1892,7 +1907,7 @@ pub fn build_snapshot(
             server_now,
         );
         let hint = if has_data {
-            String::new()
+            extract_plan_badge(&cache.agy.plan)
         } else if !has_agy_sess {
             "未配置会话".to_string()
         } else {
@@ -1902,7 +1917,7 @@ pub fn build_snapshot(
         let wk_exh = has_data && wk.is_some() && cache.agy.cg_wk_exhausted;
         let mut view = SourceView {
             id: "ag_cg".to_string(),
-            name: "Antigravity · Claude & GPT".to_string(),
+            name: "Antigravity · Claude".to_string(),
             short: "AG·C".to_string(),
             css_var: "--c-agcg".to_string(),
             cur,
@@ -1972,7 +1987,7 @@ pub fn build_snapshot(
         let mut view = SourceView {
             id: "studio".to_string(),
             name: "AI Studio".to_string(),
-            short: "API".to_string(),
+            short: "Studio".to_string(),
             css_var: "--c-studio".to_string(),
             cur,
             cur_exhausted: cur_exh,
@@ -2002,6 +2017,44 @@ pub fn build_snapshot(
             &cache.studio.mode,
             cache.studio.updated_at,
         );
+        sources.push(view);
+    }
+
+    if cfg.show_codex {
+        let c = &cache.codex;
+        let track = match (c.cur, c.wk) {
+            (None, Some(_)) => "weekly",
+            (Some(_), None) => "5h",
+            _ => spark_win,
+        };
+        let (history, last_delta) = slice_history_window(
+            history_track_for_source(history, "codex", track), track, server_now,
+        );
+        let mut view = SourceView {
+            id: "codex".into(),
+            name: "Codex".into(),
+            short: "Codex".into(),
+            css_var: "--c-codex".into(),
+            cur: c.cur,
+            wk: c.wk,
+            cur_label: c.label(false),
+            wk_label: c.label(true),
+            cur_reset: format_reset_countdown(c.cur_reset_ts, ""),
+            wk_reset: format_reset_countdown(c.wk_reset_ts, ""),
+            cur_reset_ts: c.cur_reset_ts,
+            wk_reset_ts: c.wk_reset_ts,
+            cur_exhausted: c.cur == Some(100.0),
+            wk_exhausted: c.wk == Some(100.0),
+            exhausted: c.cur == Some(100.0) || c.wk == Some(100.0),
+            has_weekly: c.wk.is_some(),
+            has_data: c.has_data(),
+            has_session: channels.codex == "已直连",
+            status_hint: if c.has_data() { c.plan.to_uppercase() } else { channels.codex.clone() },
+            history,
+            last_delta,
+            ..Default::default()
+        };
+        sync_source_channel_meta(&mut view, &channels.codex, &channels.codex_err, "cli", c.updated_at);
         sources.push(view);
     }
 
@@ -2057,10 +2110,8 @@ pub fn build_snapshot(
         slice_history_window(pts, spark_win, server_now)
     };
 
-    let updated_at = cache
-        .updated_at
-        .max(cache.agy.updated_at)
-        .max(cache.studio.updated_at);
+    crate::quota_log::forecast::attach_metrics(data_dir,cache,&mut sources,server_now);
+    let updated_at = sources.iter().map(|s| s.updated_at).fold(0.0_f64, f64::max);
 
     QuotaSnapshot {
         status: status.to_string(),
@@ -2116,6 +2167,9 @@ fn apply_gem_extract(
     }
     cache.updated_at = now_unix_secs();
     cache.elapsed = g.elapsed;
+    if g.plan.is_some() {
+        cache.gemini_plan = g.plan;
+    }
     cache.mode = mode.to_string();
     if let Some(gm) = g.gemini_models {
         cache.gemini_models = Some(gm);
@@ -2210,6 +2264,10 @@ fn finalize_snapshot(
                 non_studio_wk.push(w);
             }
         }
+        if cfg.show_codex {
+            non_studio_5h.extend(cache.codex.cur);
+            non_studio_wk.extend(cache.codex.wk);
+        }
         let studio_pk = if cfg.show_studio && cache.studio.ok {
             cache.studio.peak_pct
         } else {
@@ -2238,10 +2296,13 @@ fn finalize_snapshot(
     let has_any_cached = (cfg.show_gemini && (cache.current_pct.is_some() || cache.weekly_pct.is_some()))
         || (cfg.show_ag_gemini && (cache.agy.gem_cur_pct.is_some() || cache.agy.gem_wk_pct.is_some()))
         || (cfg.show_ag_cg && (cache.agy.cg_cur_pct.is_some() || cache.agy.cg_wk_pct.is_some()))
+        || (cfg.show_codex && cache.codex.has_data())
         || (cfg.show_studio && cache.studio.ok && cache.studio.peak_pct.is_some());
 
     let (status, status_label) = if any_ok {
         ("live", "API LIVE")
+    } else if cfg.show_codex && !channels.codex_err.is_empty() && channels.codex != "需登录" && !has_any_cached && !any_auth_fail {
+        ("unavailable", "OFFLINE")
     } else if !any_session || any_auth_fail || !has_any_cached {
         ("need_login", "NEED LOGIN")
     } else {
@@ -2405,6 +2466,72 @@ pub fn snapshot_from_cdp_batch(
 }
 
 /// 通用子集刷新引擎：按位掩码只刷新指定来源（直连优先，失败按需回退 CDP）。
+fn apply_codex(
+    cache: &mut QuotaCache,
+    history: &mut HashMap<String, Vec<[f64; 2]>>,
+    c: codex::CodexCache,
+) {
+    let changed = cache.codex.account_tag != c.account_tag;
+    for (key, val, old_window, window) in [
+        ("codex_5h", c.cur, cache.codex.cur_minutes, c.cur_minutes),
+        ("codex_weekly", c.wk, cache.codex.wk_minutes, c.wk_minutes),
+    ] {
+        if changed || old_window != window || val.is_none() {
+            history.remove(key);
+        }
+        if let Some(v) = val {
+            push_history_point(history, key, v);
+        }
+    }
+    cache.codex = c;
+}
+
+async fn agy_with_web_fallback(
+    cli_result: Option<cli::Query<AgyCache>>,
+    web: impl std::future::Future<Output = AttemptOutcome<AgyCache>>,
+) -> (AttemptOutcome<AgyCache>, String) {
+    match cli_result {
+        Some(Ok(a)) => (AttemptOutcome::Ok(a), "官方 CLI · agy usage".into()),
+        Some(Err(e)) => (web.await, format!("{e}，已回退到网页同步")),
+        None => (web.await, String::new()),
+    }
+}
+
+// Silent browser recovery needs a reusable login. A rate limit must never start it.
+fn route_web_failure<T>(
+    result: AttemptOutcome<T>,
+    has_profile: bool,
+    channel: &mut String,
+    channel_err: &mut String,
+    errors: &mut Vec<String>,
+    auth_failed: &mut bool,
+) -> Option<String> {
+    let reason = match result {
+        AttemptOutcome::RateLimited(msg) => msg,
+        AttemptOutcome::AuthFailed(msg) | AttemptOutcome::Failed(msg) if has_profile => {
+            return Some(msg);
+        }
+        AttemptOutcome::AuthFailed(msg) => {
+            *auth_failed = true;
+            *channel = "需登录".into();
+            msg
+        }
+        AttemptOutcome::Failed(msg) => msg,
+        _ => return None,
+    };
+    channel_err.clone_from(&reason);
+    errors.push(reason);
+    None
+}
+
+fn stage_after_direct<T>(result: &AttemptOutcome<T>) -> &'static str {
+    match result {
+        AttemptOutcome::Ok(_) => "已查到，等待本批完成",
+        AttemptOutcome::RateLimited(_) => "请求受限",
+        _ => "等待本批处理",
+    }
+}
+
 pub async fn refresh_direct_subset(
     client_lock: &Arc<AsyncMutex<Client>>,
     cdp_lock: &Arc<AsyncMutex<()>>,
@@ -2413,35 +2540,60 @@ pub async fn refresh_direct_subset(
     cache: &mut QuotaCache,
     history: &mut HashMap<String, Vec<[f64; 2]>>,
     targets: u8,
+    progress: crate::sync_progress::Reporter,
 ) -> QuotaSnapshot {
     let want_gem = (targets & TARGET_GEM != 0) && cfg.show_gemini;
     let want_agy =
         (targets & TARGET_AGY != 0) && (cfg.show_ag_gemini || cfg.show_ag_cg);
     let want_studio = (targets & TARGET_STUDIO != 0) && cfg.show_studio;
     let prev_agy = cache.agy.clone();
-    let has_profile = data_dir.join("browser_profile").is_dir();
+    let has_profile = cdp::has_login_cookies(data_dir);
 
-    let (gem_res, agy_res, studio_res) = tokio::join!(
+    let want_codex = targets & TARGET_CODEX != 0 && cfg.show_codex;
+    let (gem_res, (agy_res, agy_cli_hint), studio_res, codex_res) = tokio::join!(
         async {
             if want_gem {
-                try_direct_gemini(client_lock, data_dir).await
+                progress("gem", "查询网页额度");
+                let result = try_direct_gemini(client_lock, data_dir).await;
+                progress("gem", stage_after_direct(&result));
+                result
             } else {
                 AttemptOutcome::NoSession
             }
         },
         async {
-            if want_agy {
-                try_direct_agy(client_lock, data_dir, &prev_agy).await
-            } else {
-                AttemptOutcome::NoSession
+            if !want_agy {
+                return (AttemptOutcome::NoSession, String::new());
             }
+            let cli_result = if cfg.prefer_agy_cli {
+                progress("agy", "查询官方 CLI");
+                Some(cli::agy(cfg, &prev_agy).await)
+            } else {
+                None
+            };
+            let result = agy_with_web_fallback(cli_result, async {
+                progress("agy", if cfg.prefer_agy_cli { "回退到网页" } else { "查询网页额度" });
+                try_direct_agy(client_lock, data_dir, &prev_agy).await
+            }).await;
+            progress("agy", stage_after_direct(&result.0));
+            result
         },
         async {
             if want_studio {
-                try_direct_studio(client_lock, data_dir).await
+                progress("studio", "查询 API 额度");
+                let result = try_direct_studio(client_lock, data_dir).await;
+                progress("studio", stage_after_direct(&result));
+                result
             } else {
                 AttemptOutcome::NoSession
             }
+        },
+        async {
+            if !want_codex { return None; }
+            progress("codex", "启动本机客户端");
+            let result = codex::fetch(progress.clone()).await;
+            progress("codex", if result.is_ok() { "已查到，等待本批完成" } else { "等待本批完成" });
+            Some(result)
         }
     );
 
@@ -2452,33 +2604,57 @@ pub async fn refresh_direct_subset(
     let mut flash_ids = Vec::new();
     let mut channels = default_channel_states(data_dir, cache);
 
+    channels.agy_cli_hint = agy_cli_hint;
+    if let Some(result) = codex_res {
+        any_session = true;
+        match result {
+            Ok(c) => {
+                any_ok = true;
+                channels.codex = "已直连".into();
+                apply_codex(cache, history, c);
+                flash_ids.push("codex".into());
+            }
+            Err(e) => {
+                if matches!(e, codex::LOGIN | codex::API_KEY) {
+                    apply_codex(cache, history, Default::default());
+                    let _ = crate::config::save_quota_cache(data_dir, cache);
+                    let _ = crate::config::save_quota_history(data_dir, history);
+                }
+                channels.codex = match e {
+                    codex::LOGIN => "需登录",
+                    codex::API_KEY => "API Key",
+                    _ if cache.codex.has_data() => "缓存",
+                    "未找到官方 CLI" => "未安装 CLI",
+                    _ => "查询失败",
+                }.into();
+                channels.codex_err = e.into();
+                errors.push(format!("Codex · {e}"));
+            }
+        }
+    }
+
     let mut gem_direct_err: Option<String> = None;
+    let mut check_legacy_plan = false;
     let need_gem_cdp = match gem_res {
         AttemptOutcome::Ok(g) => {
             any_ok = true;
             any_session = true;
             channels.gemini = "已直连".to_string();
             channels.gemini_err.clear();
+            // 旧会话只补查一次套餐，复用本批浏览器。空字符串表示已检查，避免每轮重开网页。
+            check_legacy_plan = has_profile && g.plan.is_none() && cache.gemini_plan.is_none();
             apply_gem_extract(cache, history, &mut flash_ids, g, "api");
-            false
-        }
-        AttemptOutcome::AuthFailed(msg) => {
-            any_session = true;
-            gem_direct_err = Some(msg);
-            true
-        }
-        AttemptOutcome::RateLimited(msg) => {
-            any_session = true;
-            channels.gemini_err = msg.clone();
-            errors.push(msg);
-            false
-        }
-        AttemptOutcome::Failed(msg) => {
-            any_session = true;
-            gem_direct_err = Some(msg);
-            true
+            check_legacy_plan
         }
         AttemptOutcome::NoSession => want_gem && has_profile,
+        failure => {
+            any_session = true;
+            gem_direct_err = route_web_failure(
+                failure, has_profile, &mut channels.gemini, &mut channels.gemini_err,
+                &mut errors, &mut any_auth_fail,
+            );
+            gem_direct_err.is_some()
+        }
     };
 
     let mut agy_direct_err: Option<String> = None;
@@ -2491,18 +2667,15 @@ pub async fn refresh_direct_subset(
             apply_agy_cache(cfg, cache, history, &mut flash_ids, a);
             false
         }
-        AttemptOutcome::RateLimited(msg) => {
-            any_session = true;
-            channels.agy_err = msg.clone();
-            errors.push(msg);
-            false
-        }
-        AttemptOutcome::AuthFailed(msg) | AttemptOutcome::Failed(msg) => {
-            any_session = true;
-            agy_direct_err = Some(msg);
-            true
-        }
         AttemptOutcome::NoSession => want_agy && has_profile,
+        failure => {
+            any_session = true;
+            agy_direct_err = route_web_failure(
+                failure, has_profile, &mut channels.agy, &mut channels.agy_err,
+                &mut errors, &mut any_auth_fail,
+            );
+            agy_direct_err.is_some()
+        }
     };
 
     let mut studio_direct_err: Option<String> = None;
@@ -2515,24 +2688,31 @@ pub async fn refresh_direct_subset(
             apply_studio_cache(cache, history, &mut flash_ids, s);
             false
         }
-        AttemptOutcome::RateLimited(msg) => {
-            any_session = true;
-            channels.studio_err = msg.clone();
-            errors.push(msg);
-            false
-        }
-        AttemptOutcome::AuthFailed(msg) | AttemptOutcome::Failed(msg) => {
-            any_session = true;
-            studio_direct_err = Some(msg);
-            true
-        }
         AttemptOutcome::NoSession => want_studio && has_profile,
+        failure => {
+            any_session = true;
+            studio_direct_err = route_web_failure(
+                failure, has_profile, &mut channels.studio, &mut channels.studio_err,
+                &mut errors, &mut any_auth_fail,
+            );
+            studio_direct_err.is_some()
+        }
     };
 
     if need_gem_cdp || need_agy_cdp || need_studio_cdp {
+        for (id, selected) in [("gem", need_gem_cdp), ("agy", need_agy_cdp), ("studio", need_studio_cdp)] {
+            if selected { progress(id, "等待网页校准"); }
+        }
         let _cdp_guard = cdp_lock.lock().await;
-        let batch =
-            cdp::calibrate_batch_cdp(data_dir, need_gem_cdp, need_agy_cdp, need_studio_cdp).await;
+        let mut batch = cdp::calibrate_batch_cdp_with_progress(
+            data_dir, need_gem_cdp, need_agy_cdp, need_studio_cdp,
+            &|id, stage| progress(id, stage),
+        ).await;
+        if check_legacy_plan {
+            // 额度已经直连成功，补查不能覆盖它的状态或再次记录历史点。
+            cache.gemini_plan = Some(batch.gemini.take().and_then(Result::ok)
+                .and_then(|g| g.plan).unwrap_or_default());
+        }
         apply_cdp_batch_result(
             cfg,
             cache,
@@ -2569,12 +2749,13 @@ pub async fn refresh_agy_only(
     cfg: &AppConfig,
     cache: &mut QuotaCache,
     history: &mut HashMap<String, Vec<[f64; 2]>>,
+    progress: crate::sync_progress::Reporter,
 ) -> QuotaSnapshot {
     let mut targets = 0u8;
     if cfg.show_ag_gemini || cfg.show_ag_cg {
         targets |= TARGET_AGY;
     }
-    refresh_direct_subset(client_lock, cdp_lock, data_dir, cfg, cache, history, targets).await
+    refresh_direct_subset(client_lock, cdp_lock, data_dir, cfg, cache, history, targets, progress).await
 }
 
 pub async fn calibrate_all_cdp<F>(
@@ -2586,7 +2767,7 @@ pub async fn calibrate_all_cdp<F>(
     on_progress: F,
 ) -> QuotaSnapshot
 where
-    F: Fn(&str) + Sync,
+    F: Fn(&'static str, &str) + Sync,
 {
     let want_gem = cfg.show_gemini;
     let want_agy = cfg.show_ag_gemini || cfg.show_ag_cg;
@@ -2609,6 +2790,146 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_recovery_requires_cookies_and_respects_limits() {
+        let mut channel = String::from("缓存");
+        let mut err = String::new();
+        let mut errors = Vec::new();
+        let mut expired = false;
+        for (result, cookies, retry) in [
+            (AttemptOutcome::<()>::Failed("network".into()), true, true),
+            (AttemptOutcome::Failed("offline".into()), false, false),
+            (AttemptOutcome::RateLimited("limited".into()), true, false),
+            (AttemptOutcome::AuthFailed("login".into()), false, false),
+        ] {
+            let recovery = route_web_failure(result, cookies, &mut channel, &mut err, &mut errors, &mut expired);
+            assert_eq!(recovery.is_some(), retry);
+        }
+        assert!(expired);
+        assert_eq!(channel, "需登录");
+        assert_eq!(errors, ["offline", "limited", "login"]);
+    }
+
+    #[tokio::test]
+    async fn agy_uses_web_only_when_needed() {
+        let cli = AgyCache { mode: "cli".into(), ..Default::default() };
+        let (res, _) = agy_with_web_fallback(Some(Ok(cli)), async { panic!("unexpected web call") }).await;
+        assert!(matches!(res, AttemptOutcome::Ok(a) if a.mode == "cli"));
+        for result in [None, Some(Err("unavailable"))] {
+            let fallback = result.is_some();
+            let (res, hint) = agy_with_web_fallback(result, async {
+                AttemptOutcome::Ok(AgyCache { mode: "api".into(), ..Default::default() })
+            }).await;
+            assert!(matches!(res, AttemptOutcome::Ok(a) if a.mode == "api"));
+            assert_eq!(hint.contains("回退"), fallback);
+        }
+    }
+
+    #[test]
+    fn completing_an_old_refresh_respects_the_new_source_switches() {
+        let mut cfg = AppConfig {
+            show_gemini: false, show_ag_gemini: false, show_ag_cg: false,
+            show_studio: true, show_codex: false, ..Default::default()
+        };
+        let mut cache = QuotaCache::default();
+        cache.studio.ok = true;
+        cache.studio.peak_pct = Some(99.0);
+        cache.studio.updated_at = 200.0;
+        cache.codex.wk = Some(1.0);
+        cache.codex.wk_minutes = Some(10080);
+        cache.codex.updated_at = 100.0;
+        let dir = Path::new(".");
+        let history = HashMap::new();
+        let old = build_snapshot(dir, &cfg, &cache, &history, "live", "LIVE",
+            vec!["studio".into()], String::new(), None);
+        assert_eq!(old.peak_source_id, "studio");
+        cfg.show_studio = false;
+        cfg.show_codex = true;
+        let live = crate::reconcile_snapshot(dir, &cfg, &cache, &history, old);
+        assert_eq!(live.sources.len(), 1);
+        assert_eq!(live.sources[0].id, "codex");
+        assert_eq!(live.peak_source_id, "codex");
+        assert_eq!(live.peak, Some(1.0));
+        assert_eq!(live.updated_at, 100.0);
+        assert!(live.flash_ids.is_empty());
+        cfg.show_codex = false;
+        let empty = crate::reconcile_snapshot(dir, &cfg, &cache, &history, live);
+        assert!(empty.sources.is_empty() && empty.peak.is_none());
+        assert_eq!(empty.updated_at, 0.0);
+    }
+
+    #[test]
+    fn cli_scheduler_only_uses_enabled_channels() {
+        let cfg = AppConfig {
+            show_codex: true, show_gemini: false, show_ag_gemini: false,
+            show_ag_cg: false, show_studio: false, ..Default::default()
+        };
+        let mut cache = QuotaCache::default();
+        cache.codex.cur_reset_ts = Some(1800000000.0);
+        cache.codex.wk_reset_ts = Some(1800500000.0);
+        assert_eq!(crate::enabled_refresh_mask(&cfg), TARGET_CODEX);
+        assert_eq!(crate::collect_enabled_reset_ts(&cfg, &cache), vec![1800000000.0, 1800500000.0]);
+    }
+
+    #[test]
+    fn gemini_plan_is_separate_from_agy_and_cleared_on_account_change() {
+        let cfg = AppConfig { show_gemini: true, ..Default::default() };
+        let mut cache: QuotaCache = serde_json::from_str(r#"{"planName":"Google AI Pro"}"#).unwrap();
+        let mut history = HashMap::new();
+        let fp = serde_json::json!({"cur_path": [0, 0], "wk_path": [0, 1]});
+        for (plan, expected) in [("Google AI Ultra", "ULTRA"), ("", "")] {
+            let mut gem = extract_with_fingerprint("[4,7]", &fp).unwrap();
+            gem.plan = Some(plan.into());
+            apply_gem_extract(&mut cache, &mut history, &mut vec![], gem, "cdp+api");
+            let cached = serde_json::from_value(serde_json::to_value(&cache).unwrap()).unwrap();
+            let snap = build_snapshot(Path::new("."), &cfg, &cached, &history, "live", "API LIVE",
+                vec![], String::new(), Some(ChannelStates { gemini: "已直连".into(), ..Default::default() }));
+            let view = snap.sources.iter().find(|s| s.id == "gem").unwrap();
+            assert_eq!(view.status_hint, expected);
+            assert_eq!(view.cur, Some(4.0));
+            assert_eq!(snap.plan_badge, "PRO");
+        }
+    }
+
+    #[test]
+    fn codex_snapshot_and_account_isolation() {
+        let mut cfg: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!cfg.show_codex && !cfg.prefer_agy_cli);
+        let mut cache: QuotaCache = serde_json::from_str("{}").unwrap();
+        let mut history = HashMap::new();
+        let mut c = codex::CodexCache {
+            cur: Some(20.0), wk: Some(72.0),
+            cur_minutes: Some(300), wk_minutes: Some(10080),
+            account_tag: "first".into(), plan: "plus".into(),
+            ..Default::default()
+        };
+        apply_codex(&mut cache, &mut history, c.clone());
+        let snapshot = |cfg: &AppConfig, cache: &QuotaCache, history: &HashMap<String, Vec<[f64; 2]>>| {
+            build_snapshot(Path::new("."), cfg, cache, history, "live", "API LIVE", vec![], String::new(),
+                Some(ChannelStates { codex: "已直连".into(), ..Default::default() }))
+        };
+        assert!(!snapshot(&cfg, &cache, &history).sources.iter().any(|s| s.id == "codex"));
+        cfg.show_codex = true;
+        cfg.sparkline_window = "weekly".into();
+        let snap = snapshot(&cfg, &cache, &history);
+        assert_eq!(snap.peak_source_id, "codex");
+        assert_eq!(snap.peak, Some(72.0));
+        let view = snap.sources.iter().find(|s| s.id == "codex").unwrap();
+        assert_eq!(view.status, "live");
+        assert_eq!(view.history[0][1], 72.0);
+        assert_eq!(view.status_hint, "PLUS");
+        assert!(snap.plan_badge.is_empty());
+        c.account_tag = "other".into();
+        c.cur = Some(100.0);
+        c.wk = None;
+        apply_codex(&mut cache, &mut history, c);
+        assert_eq!(history["codex_5h"].len(), 1);
+        assert!(!history.contains_key("codex_weekly"));
+        assert!(snapshot(&cfg, &cache, &history).peak_exhausted);
+        apply_codex(&mut cache, &mut history, Default::default());
+        assert!(!cache.codex.has_data() && history.is_empty());
+    }
 
     #[test]
     fn calc_pct_full_preserves_unrounded_raw_pct() {

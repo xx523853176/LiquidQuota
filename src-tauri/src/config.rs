@@ -150,6 +150,8 @@ pub struct AppConfig {
     pub show_ag_gemini: bool,
     pub show_ag_cg: bool,
     pub show_studio: bool,
+    pub show_codex: bool,
+    pub prefer_agy_cli: bool,
     pub show_workbuddy: bool,
     #[serde(default)]
     pub gemini_sync_enabled: bool,
@@ -191,6 +193,8 @@ impl Default for AppConfig {
             show_ag_gemini: true,
             show_ag_cg: true,
             show_studio: false,
+            show_codex: false,
+            prefer_agy_cli: false,
             show_workbuddy: false,
             gemini_sync_enabled: false,
             gemini_model_aliases: HashMap::new(),
@@ -236,7 +240,7 @@ pub fn load_config(data_dir: &Path) -> AppConfig {
     }
     cfg.alpha_pct = cfg.alpha_pct.clamp(30, 100);
     if let Some(fh) = cfg.full_height {
-        cfg.full_height = Some(fh.clamp(220.0, 580.0));
+        cfg.full_height = Some(fh.clamp(220.0, crate::MAX_FULL_H));
     }
     if cfg.theme.is_empty() {
         cfg.theme = "charcoal".to_string();
@@ -509,12 +513,16 @@ pub struct QuotaCache {
     pub mode: String,
     #[serde(rename = "planName")]
     pub plan_name: String,
+    // Gemini 网页的订阅徽标独立于 Antigravity 资料与 AI Studio 的 API 层级。
+    #[serde(rename = "geminiPlan")]
+    pub gemini_plan: Option<String>,
     #[serde(rename = "geminiModels")]
     pub gemini_models: Option<Value>,
     #[serde(rename = "geminiModelsUpdatedAt")]
     pub gemini_models_updated_at: f64,
     pub agy: AgyCache,
     pub studio: StudioCache,
+    pub codex: crate::providers::codex::CodexCache,
 }
 
 pub fn load_quota_cache(data_dir: &Path) -> QuotaCache {
@@ -609,6 +617,8 @@ pub struct SourceView {
     pub name: String,
     pub short: String,
     pub css_var: String,
+    pub cur_label: String,
+    pub wk_label: String,
     pub cur: Option<f64>,
     pub cur_exhausted: bool,
     pub cur_reset: String,
@@ -629,6 +639,8 @@ pub struct SourceView {
     pub updated_at: f64,
     pub history: Vec<[f64; 2]>,
     pub last_delta: String,
+    pub active_pace: [Option<serde_json::Value>;2],
+    pub cycle_starts: [Option<f64>;2],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -640,6 +652,9 @@ pub struct ChannelStates {
     pub gemini_err: String,
     pub agy_err: String,
     pub studio_err: String,
+    pub codex: String,
+    pub codex_err: String,
+    pub agy_cli_hint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

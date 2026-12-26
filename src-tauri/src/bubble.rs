@@ -60,10 +60,23 @@ struct BubblesDoc {
 
 #[derive(Debug, Clone, Default)]
 struct PrevSourceState {
+    identity: String,
     cur: Option<f64>,
     cur_reset_ts: Option<f64>,
     wk: Option<f64>,
     wk_reset_ts: Option<f64>,
+}
+
+fn observation_identity(c: &QuotaCache, id: &str) -> String {
+    match id {
+        "codex" => format!(
+            "{}:{}:{:?}:{:?}",
+            c.codex.account_tag, c.codex.plan, c.codex.cur_minutes, c.codex.wk_minutes
+        ),
+        "ag_gem" | "ag_cg" => format!("{}:{}", c.agy.plan, c.agy.mode),
+        "gem" => c.gemini_plan.clone().unwrap_or_default(),
+        _ => String::new(),
+    }
 }
 
 pub struct BubbleEngine {
@@ -352,6 +365,7 @@ impl BubbleEngine {
             "gem" => "#5B9BFF",
             "ag_gem" => "#9D7BFF",
             "ag_cg" => "#F06A9E",
+            "codex" => "#788493",
             "wb" => "#2ED1B2",
             "studio" => "#34C78A",
             _ => "#5B9BFF",
@@ -378,6 +392,7 @@ impl BubbleEngine {
         match id {
             "gem" => (cache.current_reset_ts, cache.weekly_reset_ts),
             "ag_gem" => (cache.agy.gem_cur_reset_ts, cache.agy.gem_wk_reset_ts),
+            "codex" => (cache.codex.cur_reset_ts, cache.codex.wk_reset_ts),
             "ag_cg" => (cache.agy.cg_cur_reset_ts, cache.agy.cg_wk_reset_ts),
             _ => (None, None),
         }
@@ -386,8 +401,15 @@ impl BubbleEngine {
     fn source_reset_str(cache: &QuotaCache, id: &str) -> (String, String) {
         match id {
             "gem" => (cache.current_reset.clone(), cache.weekly_reset.clone()),
-            "ag_gem" => (cache.agy.gem_cur_reset.clone(), cache.agy.gem_wk_reset.clone()),
-            "ag_cg" => (cache.agy.cg_cur_reset.clone(), cache.agy.cg_wk_reset.clone()),
+            "ag_gem" => (
+                cache.agy.gem_cur_reset.clone(),
+                cache.agy.gem_wk_reset.clone(),
+            ),
+            "codex" => (cache.codex.reset(false), cache.codex.reset(true)),
+            "ag_cg" => (
+                cache.agy.cg_cur_reset.clone(),
+                cache.agy.cg_wk_reset.clone(),
+            ),
             _ => (String::new(), String::new()),
         }
     }
@@ -403,13 +425,14 @@ impl BubbleEngine {
 
         if !self.initialized {
             for s in &snapshot.sources {
-                if !s.has_data {
+                if !s.has_data || s.stale {
                     continue;
                 }
                 let (cur_ts, wk_ts) = Self::source_reset_ts(cache, &s.id);
                 self.prev_sources.insert(
                     s.id.clone(),
                     PrevSourceState {
+                        identity: observation_identity(cache, &s.id),
                         cur: s.cur,
                         cur_reset_ts: cur_ts,
                         wk: s.wk,
@@ -433,6 +456,7 @@ impl BubbleEngine {
         }
 
         let now_unix = now_unix_secs();
+        let mut recovery = Vec::new();
         let mut resets: Vec<(String, bool)> = Vec::new(); // (source_name, is_weekly)
         let mut reset_ids: Vec<String> = Vec::new();
         let mut warns: Vec<(String, f64, u8, String)> = Vec::new(); // (source_name, peak, lvl, reset_cd)
@@ -440,27 +464,67 @@ impl BubbleEngine {
         let mut increases: Vec<(String, String, &'static str, f64, f64)> = Vec::new(); // (source_id, source_name, accent, pct, delta)
 
         for s in &snapshot.sources {
-            if !s.has_data {
+            if !s.has_data || s.stale {
                 continue;
             }
             let (cur_ts, wk_ts) = Self::source_reset_ts(cache, &s.id);
-            let prev = self.prev_sources.get(&s.id).cloned().unwrap_or_default();
-
+            let identity = observation_identity(cache, &s.id);
+            let prev = self
+                .prev_sources
+                .get(&s.id)
+                .filter(|p| p.identity == identity)
+                .cloned()
+                .unwrap_or_default();
+            use crate::quota_log::events::{compare, label, Change};
             let mut did_reset = false;
-            if let (Some(op), Some(np), Some(ot), Some(nt)) =
-                (prev.cur, s.cur, prev.cur_reset_ts, cur_ts)
+            let mut high = [s.cur, s.wk];
+            let mut rises = [0., 0.];
+            for (i, (old, new, ot, nt)) in [
+                (prev.cur, s.cur, prev.cur_reset_ts, cur_ts),
+                (prev.wk, s.wk, prev.wk_reset_ts, wk_ts),
+            ]
+            .into_iter()
+            .enumerate()
             {
-                if nt > ot + 60.0 && op >= 10.0 && (np <= op - 10.0 || np < 5.0) {
-                    resets.push((s.name.clone(), false));
-                    did_reset = true;
+                let (Some(a), Some(b)) = (old, new) else {
+                    continue;
+                };
+                if !matches!(s.id.as_str(), "ag_gem" | "ag_cg" | "codex" | "gem") {
+                    rises[i] = (b - a).max(0.);
+                    continue;
                 }
-            }
-            if let (Some(op), Some(np), Some(ot), Some(nt)) =
-                (prev.wk, s.wk, prev.wk_reset_ts, wk_ts)
-            {
-                if nt > ot + 60.0 && op >= 10.0 && (np <= op - 10.0 || np < 5.0) {
-                    resets.push((s.name.clone(), true));
-                    did_reset = true;
+                let change = compare(a, b, ot, nt, now_unix);
+                match change {
+                    Change::Hold => high[i] = Some(a),
+                    Change::Rise(delta) => rises[i] = delta,
+                    Change::Reset if nt.is_some_and(|t| t > now_unix) => {
+                        resets.push((s.name.clone(), i == 1));
+                        did_reset = true;
+                    }
+                    _ => {
+                        if let Some(note) = label(change, b) {
+                            if let Some(t) = nt.filter(|_| matches!(change, Change::Moved(_))) {
+                                let time = chrono::DateTime::from_timestamp(t as i64, 0)
+                                    .map(|dt| {
+                                        dt.with_timezone(&Local)
+                                            .format("%m月%d日 %H:%M")
+                                            .to_string()
+                                    })
+                                    .unwrap_or_default();
+                                recovery.push(format!(
+                                    "{} {} {note} · {time}",
+                                    s.name,
+                                    if i == 0 { "5h" } else { "7d" }
+                                ));
+                            } else {
+                                recovery.push(format!(
+                                    "{} {} {note}",
+                                    s.name,
+                                    if i == 0 { "5h" } else { "7d" }
+                                ));
+                            }
+                        }
+                    }
                 }
             }
             if did_reset {
@@ -521,8 +585,7 @@ impl BubbleEngine {
                             if !already && countdown_candidate.is_none() {
                                 self.countdown_sent_ts.insert(s.id.clone(), ts);
                                 let cd = format_reset_countdown(Some(ts), &s.cur_reset);
-                                countdown_candidate =
-                                    Some((s.name.clone(), cur_v, left_min, cd));
+                                countdown_candidate = Some((s.name.clone(), cur_v, left_min, cd));
                             }
                         }
                     }
@@ -531,14 +594,7 @@ impl BubbleEngine {
 
             // 用量上涨变动
             if !did_reset {
-                let d_cur = match (prev.cur, s.cur) {
-                    (Some(op), Some(np)) if np - op >= 1.0 => np - op,
-                    _ => 0.0,
-                };
-                let d_wk = match (prev.wk, s.wk) {
-                    (Some(op), Some(np)) if np - op >= 1.0 => np - op,
-                    _ => 0.0,
-                };
+                let [d_cur, d_wk] = rises;
                 let best_delta = d_cur.max(d_wk);
                 if best_delta >= 1.0 {
                     let display_pct = if d_cur >= d_wk {
@@ -559,9 +615,10 @@ impl BubbleEngine {
             self.prev_sources.insert(
                 s.id.clone(),
                 PrevSourceState {
-                    cur: s.cur,
+                    identity,
+                    cur: high[0],
                     cur_reset_ts: cur_ts,
-                    wk: s.wk,
+                    wk: high[1],
                     wk_reset_ts: wk_ts,
                 },
             );
@@ -617,9 +674,13 @@ impl BubbleEngine {
                 warns.iter().filter(|w| w.2 == 3).collect();
             if !exhausted.is_empty() {
                 if exhausted.len() >= 2 {
-                    let first_cd = exhausted
-                        .iter()
-                        .find_map(|w| if w.3.is_empty() { None } else { Some(w.3.as_str()) });
+                    let first_cd = exhausted.iter().find_map(|w| {
+                        if w.3.is_empty() {
+                            None
+                        } else {
+                            Some(w.3.as_str())
+                        }
+                    });
                     let badge = if let Some(cd) = first_cd {
                         format!("100% · 已耗尽 ({cd})")
                     } else {
@@ -730,6 +791,18 @@ impl BubbleEngine {
             );
         }
 
+        if cfg.bubble_on_change && !recovery.is_empty() {
+            return Some(ToastPayload {
+                source_label: "额度变化".into(),
+                badge_text: "余额已更新".into(),
+                text: recovery.join(" · "),
+                accent: Self::source_accent("gem").into(),
+                duration_ms: 5200,
+                anchor: String::new(),
+                pointer_offset: 0.,
+                items: Vec::new(),
+            });
+        }
         // 3. 重置倒计时
         if cfg.bubble_on_countdown {
             if let Some((src, pct, left_min, cd)) = countdown_candidate {
@@ -902,7 +975,7 @@ impl BubbleEngine {
         let mut best_src: Option<(f64, String)> = None;
 
         for s in &snapshot.sources {
-            if !s.has_data {
+            if !s.has_data || s.stale {
                 continue;
             }
             let sp = s.cur.unwrap_or(0.0).max(s.wk.unwrap_or(0.0));
@@ -1038,7 +1111,7 @@ impl BubbleEngine {
                         delta: "+3.4%".to_string(),
                     },
                     ToastItem {
-                        label: "Antigravity · Claude & GPT".to_string(),
+                        label: "Antigravity · Claude".to_string(),
                         accent: "#F06A9E".to_string(),
                         pct: "46.8%".to_string(),
                         delta: "+2.1%".to_string(),

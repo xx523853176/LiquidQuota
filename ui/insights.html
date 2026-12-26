@@ -6,6 +6,8 @@
 <title>LiquidQuota · 用量洞察</title>
 <link rel="stylesheet" href="styles/tokens.css" />
 <link rel="stylesheet" href="styles/insights.css" />
+<link rel="stylesheet" href="styles/forecast.css" />
+<link rel="stylesheet" href="styles/rules.css" />
 </head>
 <body>
 <div class="shell" id="shell">
@@ -22,10 +24,11 @@
         <span class="head-title">用量洞察</span>
         <div class="seg-group" id="poolTabs">
           <button type="button" class="seg-btn active" data-pool="all">全部</button>
-          <button type="button" class="seg-btn" data-pool="ag_gem"><span class="pool-dot" style="background:var(--c-gem)"></span>AGY·Gemini</button>
-          <button type="button" class="seg-btn" data-pool="ag_cg"><span class="pool-dot" style="background:var(--c-cg)"></span>AGY·C&G</button>
-          <button type="button" class="seg-btn" id="poolTabWb" data-pool="wb" style="display:none;"><span class="pool-dot" style="background:var(--c-wb)"></span>WorkBuddy</button>
-          <button type="button" class="seg-btn" id="poolBtnGem" data-pool="gem" style="display:none;"><span class="pool-dot" style="background:var(--c-gem-web)"></span>Gemini</button>
+          <button type="button" class="seg-btn" data-pool="ag_gem"><span class="source-logo" aria-hidden="true" data-source-logo="ag_gem" style="color:var(--c-gem)"></span>AGY·Gemini</button>
+          <button type="button" class="seg-btn" data-pool="ag_cg"><span class="source-logo" aria-hidden="true" data-source-logo="ag_cg" style="color:var(--c-cg)"></span>AGY·Claude</button>
+          <button type="button" class="seg-btn" id="poolTabWb" data-pool="wb" style="display:none;"><span class="source-logo" aria-hidden="true" data-source-logo="wb" style="color:var(--c-wb)"></span>WorkBuddy</button>
+          <button type="button" class="seg-btn" id="poolBtnCodex" data-pool="codex" style="display:none;"><span class="source-logo" aria-hidden="true" data-source-logo="codex" style="color:var(--c-codex)"></span>Codex</button>
+          <button type="button" class="seg-btn" id="poolBtnGem" data-pool="gem" style="display:none;"><span class="source-logo" aria-hidden="true" data-source-logo="gem" style="color:var(--c-gem-web)"></span>Gemini</button>
         </div>
       </div>
 
@@ -37,23 +40,28 @@
           <button type="button" class="seg-btn active" data-win="5h" title="近 5 小时">近5h</button>
           <button type="button" class="seg-btn" data-win="today" title="今日零点至今">今日</button>
           <button type="button" class="seg-btn" data-win="7d" title="近 7 天">近7d</button>
-          <button type="button" class="seg-btn" data-win="month" title="近 30 天">本月</button>
-          <button type="button" class="seg-btn" data-win="year" title="今年至今">全年</button>
+          <button type="button" class="seg-btn" data-win="month" title="近 30 天">近30天</button>
+          <button type="button" class="seg-btn" data-win="year" title="今年至今">今年</button>
           <button type="button" class="seg-btn" data-win="all" title="全量历史">全部</button>
         </div>
         <button type="button" class="tool-btn" id="btnRates">费率</button>
         <div class="export-wrap">
           <button type="button" class="tool-btn" id="btnExportMenu">导出</button>
           <div class="export-pop" id="exportPop">
-            <button type="button" class="export-item" data-fmt="csv">导出 CSV 表格</button>
-            <button type="button" class="export-item" data-fmt="json">导出 JSON 账本</button>
+            <button type="button" class="export-item" data-fmt="csv" data-filtered>当前筛选 · 模型 CSV</button>
+            <button type="button" class="export-item" data-fmt="json" data-filtered>当前筛选 · 模型 JSON</button>
+            <button type="button" class="export-item" data-fmt="csv">反重力全历史 · CSV</button>
+            <button type="button" class="export-item" data-fmt="json">反重力全历史 · JSON</button>
           </div>
         </div>
+        <button type="button" class="tool-btn" id="btnRules" data-rules="auto">计算说明</button>
         <button type="button" class="close-btn" id="btnClose" title="关闭 (Esc)">
           <svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg>
         </button>
       </div>
     </header>
+
+
 
     <!-- 4 张 KPI 概览卡 -->
     <section class="kpi-grid" id="kpiGrid"></section>
@@ -101,6 +109,7 @@
       <div class="modal-head">
         <span class="modal-title">参考费率与汇率</span>
         <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          <button type="button" class="tool-btn" data-rules="7">计算说明</button>
           <div class="seg-group" id="rateCurrencyTabs" title="统一切换全站显示币种（自动 = 按平台原币种）">
             <button type="button" class="seg-btn active" data-ratecur="AUTO">自动</button>
             <button type="button" class="seg-btn" data-ratecur="USD">$</button>
@@ -225,12 +234,20 @@
   <div class="toast-msg" id="toastMsg"></div>
 </div>
 
+<div id="analysisPicker" role="group" aria-label="选择额度池" hidden></div>
+<dialog id="forecastDialog" aria-label="全池估算依据"></dialog>
 <script src="scripts/common.js"></script>
 <script src="scripts/glass.js"></script>
+<script src="scripts/rules-data.js"></script>
+<script src="scripts/rules.js"></script>
+<script src="scripts/insights/forecast-panel.js"></script>
+<script src="scripts/insights/codex.js"></script>
+<script src="scripts/insights/codex-capacity.js"></script>
 <script src="scripts/insights/core.js"></script>
 <script src="scripts/insights/tab-overview.js"></script>
 <script src="scripts/insights/tab-sessions.js"></script>
 <script src="scripts/insights/tab-estimate.js"></script>
+<script src="scripts/insights/estimate-details.js"></script>
 <script src="scripts/insights/tab-history.js"></script>
 </body>
 </html>

@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiquidQuota · 联合验收清单</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fa;color:#19253a;font:15px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif}
+main{max-width:1000px;padding:34px 28px 50px;margin:auto}
+header,nav,.bar,.line,.action,h2{display:flex;align-items:center;gap:12px}
+header,.bar,.line{justify-content:space-between;flex-wrap:wrap}
+b{font-weight:600}
+button,select,input,textarea{font:inherit;color:inherit;border:1px solid #ced6e2;background:white;border-radius:9px;padding:7px 13px}
+button,select,summary{cursor:pointer}
+button:hover,select:hover{border-color:#0966bc}
+:focus-visible{outline:3px solid #88c1ff;outline-offset:2px}
+.brand{display:flex;gap:9px;align-items:center;font-weight:650}
+.brand:before{content:"";width:22px;height:22px;background:conic-gradient(#ffbd31,#f5656b,#775ef7,#268aff,#19cfa2,#ffbd31);clip-path:polygon(50% 0,67% 33%,100% 50%,67% 67%,50% 100%,33% 67%,0 50%,33% 33%)}
+small,footer,.id,#save{color:#58697e;font-size:13px;font-weight:400}
+h1{font-size:28px;line-height:1.35;margin:12px 0 0;letter-spacing:.02em}
+#export{background:#1753ac;color:white;border-color:transparent;font-weight:600}
+#export:hover{background:#0d418c}
+nav{margin:24px 0 16px}
+nav button{display:flex;flex:1;align-items:center;gap:12px;padding:15px 18px;text-align:left;line-height:1.45}
+nav b{font-size:16px}
+nav i{font:600 16px/34px "Segoe UI";background:#eff2f7;border-radius:10px;width:34px;text-align:center;flex-shrink:0}
+nav button[aria-pressed=true]{border-color:#4b80d2;background:#eef5ff;color:#13468c;box-shadow:0 0 0 1px #4b80d2}
+nav button[aria-pressed=true] i{background:#1753ac;color:white}
+nav small{display:block;margin-top:3px}
+.box,section{background:white;border:1px solid #dce2eb;border-radius:14px}
+.box{padding:18px 22px}
+#intro{margin:0 0 12px}
+#stats{font-size:14px;white-space:pre-wrap}
+progress{appearance:none;display:block;border:none;width:100%;height:6px;margin:10px 0 14px;border-radius:6px;overflow:hidden;background:#edf0f5}
+progress::-webkit-progress-bar{background:#edf0f5}
+progress::-webkit-progress-value{background:#168374}
+progress::-moz-progress-bar{background:#168374}
+input{width:100%;font-size:14px}
+.line label{flex:1 1 270px}
+#save.warn{color:#a53326}
+h2{font-size:18px;margin:24px 0 10px;flex-wrap:wrap;gap:9px}
+.tag{font-size:12px;padding:3px 8px;border-radius:6px;background:#dceeea;color:#116356;font-weight:600}
+.later{background:#efeafc;color:#624497}
+article{display:grid;grid-template-columns:40px 1fr auto;gap:10px;padding:19px 22px;break-inside:avoid;align-items:start}
+article+article{border-top:1px solid #e5eaf0}
+.id{font:600 13px/26px Consolas,monospace;color:#61708b}
+h3{font-size:16px;margin:0 0 4px}
+article p{margin:4px 0;font-size:14px;color:#46576c}
+article p b{margin-right:8px;color:#1a7268}
+details{font-size:13px;margin-top:8px;color:#58697e}
+summary{width:fit-content}
+textarea{display:block;width:100%;min-height:74px;margin-top:6px;resize:vertical}
+select{font-size:14px;max-width:100%}
+[data-result="1"]{background:#e6f6ee;color:#106247;border-color:#a7d5bf}
+[data-result="2"]{background:#ffefea;color:#b13519;border-color:#ebb4a7}
+[data-result="3"]{background:#fff6e1;color:#875607;border-color:#ecc988}
+[data-result="4"]{color:#54667e;background:#f0f3f8}
+footer{margin-top:24px}
+#empty{text-align:center;padding:22px}
+@media(max-width:660px){
+main{padding:20px 14px}nav{gap:8px}nav button{padding:11px;display:block}nav i{display:none}
+.box{padding:14px}.action{gap:6px}button{font-size:14px}article{grid-template-columns:1fr auto;padding:16px;gap:4px}article>div{grid-row:2;grid-column:1/-1}h1{font-size:24px}h2{font-size:16px}
+}
+@media print{
+body{background:white}main{padding:0}.action,nav button[aria-pressed=false],#save,#filter,summary,footer{display:none}article{padding:9px 12px}article p{font-size:12px}h2{break-after:avoid}section{border:none}textarea{height:auto}select{appearance:none}
+}
+</style>
+<main>
+<header><div><div class="brand">LiquidQuota <small>v2.5.0 · 额度与费率</small></div><h1>联合验收清单</h1></div>
+<div class="action"><button id="print">打印本组</button><button id="export">导出本组结果 ↓</button></div></header>
+<nav aria-label="选择验收机器"><button id="A"><i>A</i><span><b>本机</b><small>Codex + Gemini Web</small></span></button>
+<button id="B"><i>B</i><span><b>异机</b><small>反重力 + WorkBuddy</small></span></button></nav>
+<div class="box">
+<p id="intro"></p>
+<div class="bar"><b id="stats" aria-live="polite"></b>
+<select id="filter" aria-label="筛选记录"><option value="all">全部项目</option><option value="new">只看 2.5 新增</option><option value="0">只看未测</option><option value="2">只看异常</option><option value="3">只看待样本</option></select></div>
+<progress id="progress" aria-label="已记录进度"></progress>
+<div class="line"><label><input id="env" aria-label="测试环境" placeholder="选填环境，如 Win11 · 150% · 周额度" maxlength="180"></label><small id="save"></small></div>
+<details><summary>如何记录和汇总两台机器的结果</summary>每项选择结果，点「备注」可补充复现步骤。没有足够历史选「待样本」，账号无相应功能选「不适用」。无需为测试特意花费额度。进度仅存于当前浏览器的本地文件路径，换电脑或移动文件前请导出。两台电脑各导出一份 TXT，包含本组所有项目与备注。请勿填写账号、令牌或对话原文。</details>
+</div>
+<div id="list"></div>
+<footer>离线清单 · 不连接平台，也不读取 LiquidQuota 的账号或日志。两台电脑的记录各自保存，请分别导出。</footer>
+</main>
+<script>
+"use strict";
+const common=[
+["个人配比与剩余量","查看「全池估算 → 查看依据」，对照近 14 天常用模型与已用比例。","每个周期至少 5 个有效样本并通过预测检验后，个人满池 ×（100% − 已用比例）≈ 预计剩余 Token。允许显示取整。个人配比近期权重更高。两个周期不相加。有「周额度联动」时可区分周实测、推算与权重。"],
+["耗尽时间与空闲","正常使用时，观察同一周期内至少两次消耗增长，跨度超过 1 分钟。随后空闲，再刷新。","近期速度可用时显示耗尽时间，若先遇重置或积分包变动则优先提示。普通池空闲超过 20 分钟、WB 超过 60 分钟后停止外推。日常用量需至少 3 个消耗日。"],
+["标准配比与历史","有稳定样本后记下标准配比版本。平时照常切换模型，再查看版本。仅在愿意更换参照时点「使用当前配比」。","个人配比随用量变化，已锁定的标准配比保持固定。主动换配比后能查旧版。无可用新配比时不出现按钮。95% 缓存、1% 输出只用于标准比较，Gemini Web 按可见文本估算。"],
+["误差与缺失数据","查看样本、未配对数、历史预测平均误差和可信度。遇到同步延迟或断网恢复后再查。","最近约 20% 的样本用于检验，至少 2 个。平均误差超过 35%、近期未配对比例超过 15% 或读数已过期时，暂停容量估算并给出原因。"],
+["长期容量变化","有跨周记录后，比较近 7 天和之前 28 天的标准容量。分别至少 6 个和 8 个有效样本，前后各覆盖至少 3 天。","数据不足时说明可比性不足。习惯变化时提示影响。只有持续偏移达到 20%、配比可比且验证合格时才提示「疑似容量变化，待核实」，无法据此确认官方调额。"]
+];
+const groups={
+A:{name:"本机",sources:"Codex + Gemini Web",intro:"可筛选「只看 2.5 新增」先测本轮改动，之前勾选保留。从原 release 启动。只测 Codex 和 Gemini Web，保持 AI Studio 关闭。已有有效登录时无需重新登录。",sections:[
+["现在能测","启动、显示与交互",[
+["原目录启动与设置保留","打开 LiquidQuota，查看主界面和偏好设置。记下当前窗口模式，退出程序再打开。","窗口能显示，已有设置、历史和有效登录保留。若已在托盘运行，从托盘唤出。"],
+["同步后不会冒出 AI Studio","在「数据源与账号」确认未选择 AI Studio。手动刷新，等待 Gemini Web 对话同步结束，再切换三种窗口模式。","主界面、边栏和顶栏只显示已选择的来源。未启用项不参与最高用量提示。"],
+["Logo、字体与套餐","切换浅色和深色，对比偏好设置、详情页及边栏。","服务图标与边栏一致，版本号与运行版本一致。标题图标不撑高行距。列表名称与「外观与材质」小标题字重和字号一致。Codex 银灰、Gemini 蓝，PRO 或 PROLITE 随平台主题色，文字清晰。"],
+["详情与洞察互不干扰","洞察窗停在「历史对比」。点主界面的 Codex 行，等详情出现后再点同一行。再从边栏、顶栏点 Codex 图标，分别用同一图标、详情右上角 × 和 Esc 关闭。再打开 Gemini Web 复测。","每次关闭后详情窗确实消失，下一次单击能重新打开。切换来源后内容正确，监控图加载完也不会弹回。洞察窗和所选标签保持不变。"],
+["单池分析和切换标签","从「全部 → 模型日志」点「额度预估」，选 Codex，再切到 Gemini 和「历史对比」。切回「全部」后，再点「历史对比」。","首次有多个可用池时可选池，只有一个时直接进入。池间切换保留分析标签，页内无重复选池。回到「全部」恢复模型日志，再进分析记住上次可用池。Codex 平台按钮无多余的 1%。"]
+]],
+["现在能测","Codex 任务与额度",[
+["三种窗口的工作灯","打开洞察窗的任务流向，运行一次普通 Codex 任务，再观察主界面、边栏、顶栏。完成后切回「全部」，再重开洞察窗。","挂件和洞察窗任务、实例均为绿灯呼吸，正常结束后同步常亮约 60 秒并显示「已完成」。重开不重新计时。自动审批不单独点亮工作灯。若能检测到 Gemini 桌面活动结束，显示「活动结束」。"],
+["模型日志与估算费用","对照「全部」与 Codex 单池模型日志，展开含审批的任务，查看费用和推理，再导出模型汇总。","「全部」的平台标签等宽，与名称留空隙。单池保留图标。自动审批标为系统调用，能关联时归入原轮次，用量只计一次。展开摘要按调用数分页，有完整轮次标识时附涉及轮数。同一轮多次调用不能重复算轮，筛选后重算调用数、轮数、平均命中率和累计估算。推理已计入输出。估算金额无 ≥，备注说明缺价。导出不含会话原文。"],
+["核对 5h 和 7d 满池估值","打开 Codex 的额度预估，对照全池卡和单模型表格。有两个周期时，切换表格的 5h、7d。","仅报周额度时 7d 占满一行，双周期时并排。完整费用均验证后才显示比例。自动审批无法独立拆分且归属明确时，按当轮模型和档位折算，页底注明。归属不明时部分估值须标注。单模型表列出未命中、缓存命中、输出、综合消耗和倍率。容量同格显示 Token 与等效费用。5 组有效区间且有价时按价折算，满 6 组再尝试三项拟合。悬停可区分拟合度、样本数与回测误差。审批不单列为候选模型。"],
+["查看全池估算","在「额度预估」底部打开「全池估算 → 查看依据」。检查显示的周期，再点关闭或点窗口内弹层外的区域。","底部只有一行摘要。Codex 依据中注明会话日志补充或提前定位的额度变化。重复读数不增加样本，不补小数。依据弹窗可滚动，关闭后保留原界面。采样不足、账号待确认或无法配对时说明原因，不虚构满池或剩余 Token。"]
+]],
+["现在能测","Gemini Web 同步",[
+["同步一轮网页对话","确认对话同步已启用。用一条容易识别的普通对话，完成后刷新，在 Gemini 的模型日志和「全部」中查找。","会话与模型能对应，重复同步不重复累加。即使未启用 WorkBuddy，「全部」的模型列表也包含已同步的 Gemini Web 模型。"],
+["文本估算与双周期","在「Gemini → 额度预估」查看全池估算。对比同步过程中、完成后两个状态。","按实际上报的 5h、7d 分列，网页文本用量标明估算，不假设隐藏缓存。同步不完整时等待对话同步，完成后按样本情况更新。"]
+]],
+["条件具备时","并行与中断",[
+["多任务和手动停止","若本来就有并行任务，等其中一个结束。另找一次可安全取消的任务，单独测试中断。","仍有任务时绿灯继续呼吸。最后一个任务被取消时不应误报正常完成。"]
+]],
+["需积累样本","分别核对 Codex 与 Gemini Web",common],
+["现在能测","统一版增量复测（保留之前的勾选）",[
+["快速点击详情","先关详情，在边栏和顶栏各快点同一图标两次、三次，再试快速换来源和拖动。","两次保持关闭，三次打开。再连续点十几次马上拖动边栏、顶栏、主界面和来源行，均应能移动。拖动不打开详情，洞察窗保持原标签。"],
+["两种刷新","在 Gemini Web 账号页对照两个按钮的提示。","刷新当前额度只刷新该来源。从网页同步会重新读取已启用的 Google 服务和套餐。切到 Codex 时，刷新按钮不可用应有原因。部分来源失败时挂件显示 PARTIAL。"],
+["历史对比与详情监控","在 Codex 历史对比切换「等效费用」和「模型 Token」，点选模型图例，双击独显。双周期时试「仅看 5h」「仅看 7d」「池级总览」。再点主挂件的 Codex 普通区域。","费用可叠加池级线和多条模型线，Token 只显示模型线。只有一天时显示单点，标签不重叠。审批混算有标记，口径改变时断线。初估和部分折算不进历史。空图注明已校准数、可用数和原因。详情显示已用百分比，可切换近 5h、24h、7d，移入查看采样。"],
+["强度、速度和对话轮次","有记录时展开 Codex 的思考强度与服务档位，查看 Gemini Web 的预计剩余轮次。","强度分别统计，单一标准档或缺记录时省略速度后缀。点拟合度可展开或收起样本、方法、回测等，移动鼠标不遮挡数据。FAST、ULTRAFAST 有明确标记，同一模型混用档位时缺记录的组标为「未记录」。网页同步完整、容量已验证且至少 8 轮时才提供参考轮次。"]
+]],
+["现在能测","2.5 新增 · 说明、交互和费率",[
+["关闭说明后回到原处","在 Codex 模型日志滚动并展开一项，点洞察窗右上角关闭键左侧的「计算说明」。再从全池估算和费率弹窗分别打开它。试 Esc、点外面和关闭按钮。","有 9 章，默认定位到对应内容。一次仅关闭顶层。原来源、标签、展开项和筛选不变。小详情窗不再显示说明入口。"],
+["四家新费率","从 Codex 点费率，手动同步一次。核对 Google、OpenAI、Anthropic、智谱国内、Z.AI 国际五个入口。搜索正在使用的模型。","链接分别指向对应官方定价。成功有数量，失败标注缓存或备用。国内和国际 GLM 分开，不因一项失败清空其他价。"],
+["日志和估算价值","比较同一时段 Codex 日志与汇总。检查审批和推理。切换 Gemini Web 查看卡片、图表和展开项。","推理包含在输出里，不重复加。自动审批保留原调用。缺价不写大于等于。网页无费用显示未提供，不暗示免费。"],
+["单窗和近期速度","核对同一快照主挂件和全池估算。用量有两次增长、跨度超过一分钟时观察，空闲超过 20 分钟后刷新。","同源同窗趋势一致，空闲后停止外推。仅周额度的 Codex 不造 5h。双窗账号如有条件，可另核对短窗。"]
+]],
+["需积累样本","2.5 新增 · 结算与历史",[
+["小幅回落与新高","有 10 → 13 → 12 → 15 或类似已用读数时记录时间。没有自然发生时选待样本。","余额跟随最新值。回落 1 点后不重复计入，越过 13 后新增 2 点。没有交易证据不能写已退款。"],
+["费用阶段与历史","看完整定价组数、初估、回测和历史，记录前一天数值。隔天重开，同一显示币种下核对。","2 组且步数足够可初估。5 组起可回测。费用初估不进 Codex 正式历史。调价前样本与缺价分列，不用新价改旧日金额。"],
+["变化原因","切换历史对比和查看依据，观察发生改期、参考价变化或习惯改变的时段。","优先交代不可比原因，不仅凭金额升降认定官方改额度。样本不足时不制造异常提示。"]
+]],
+["现在能测","2.5 新增 · Windows 拖动复测",[
+["侧栏空白处连点后立即拖动","把边栏分别贴在左、右边缘。避开图标和按钮，分别在分隔线、两项间隙和侧边留白处快速连点十几下，展开过程中按住向屏幕内拖。展开后再拖主界面。顶栏留白也试一次。","空白处双击只展开一次，连点不会打开详情。展开途中按住拖动和展开后再拖均能移动，不会卡住或弹回。若失败，请备注点击位置、屏幕边缘、缩放比例和窗口材质。"]
+]]
+]},
+B:{name:"异机",sources:"反重力 + WorkBuddy",intro:"可筛选「只看 2.5 新增」先测本轮改动。只复制「异机验收」整个文件夹到另一台电脑的可写目录，再打开其中的程序与清单。使用那台电脑的账号，勿复制本机 data、配置或登录文件。",sections:[
+["现在能测","启动与平台隔离",[
+["独立启动与登录","在另一台装有 Antigravity 与 WorkBuddy 的电脑上启动文件夹中的 LiquidQuota.exe。按需连接这两项，退出并重开。","初次运行没有本机账号或历史。能读取异机实际可用的平台，重启保留异机设置。没有某一池权限时将对应项记为不适用。"],
+["主题与详情开关","在浅色、深色下看来源列表。保持洞察窗打开，分别在主界面、边栏、顶栏单击来源普通区域两次。","反重力套餐显示在各自来源行。WorkBuddy 为绿色，反重力两池可区分。图标紧凑。详情可独立打开和隐藏，洞察窗不换页、不关闭。"],
+["工作灯与完成反馈","分别观察反重力和 WB 的一次正常任务，查看三种界面，正常结束后再等一分钟。","工作时三处绿灯呼吸，全部正常完成后绿灯常亮约 60 秒，主界面写「已完成」，随后恢复空闲。多任务未全部结束时保持工作中。"]
+]],
+["现在能测","反重力双池",[
+["Gemini 与 Claude 分开","从「AGY·Gemini」切到「AGY·Claude」，对比来源详情、模型日志、额度预估和重置时间。","两池的模型、用量和基准互相独立。只用一个池时，另一个池不会借用它的估算。无权限或没有读数时不补造数据。"],
+["短周期与周周期","在两个池的「额度预估 → 全池估算 → 查看依据」分别核对上报周期，切换模型后再看。","5h 与 7d 分开计算，各自对应自己的采样与重置。周样本不能直接填充 5h。在历史对比中切换等效费用、模型 Token 和周期，勾选多条模型线并双击独显。随池换算的模型参考线应有说明。"]
+]],
+["现在能测","WorkBuddy 账单",[
+["积分余额与批次","打开 WorkBuddy 账单，核对套餐、积分总量、已用、剩余和最近有效批次到期时间。","与同一账号、同一时间的官方账单对应。无有效账单时提示登录或等待同步，不能把缺失当成零余额。"],
+["对账入口与样本提示","打开「WorkBuddy → 额度预估 → 全池估算 → 查看依据」，查找「积分对账」。","首次采样或余额未变时提示等待同批次账单。容量估算只采用有完整 Token 明细的付费调用。"]
+]],
+["需积累样本","反重力模型倍率",[
+["单模型与混合区间","观察同一次额度下降内只有一个模型的记录，再找一次含两个模型的记录。","纯样本可用于单模型校准。即使其中一个占 95%，混合区间也不能整段归给它。样本不足时保留待采集状态。"],
+["联合推断与固定配比","在至少两个模型有多种混用比例、积累至少 8 个有效区间后，查看模型表和样本提示。","可拆分且通过验证时标明「联合推断」，不编造输入、缓存和输出的独立单价。比例始终相同导致无法拆分时，仅给组合估算或继续等待。"],
+["切换并还原 1× 基准","有多个可选模型时，记下原基准。在「查看依据 → 5h 倍率基准」选另一模型，点「设为 1×」，重启检查，再切回原基准。","新基准为 1×，其他倍率按比例调整，允许低于 1×。用量和其他池不变。基准切换记录可查，重启保留选择。"]
+]],
+["需积累样本","WorkBuddy 对账与批次变化",[
+["有消费后的积分对账","同一批次先成功刷新一次，正常使用产生付费记录后再刷新，等入账后对照本机消费。","近 12 个有效区间展示账单减少、本机记录及差额。差额超出 0.5 积分与账单消耗 15% 两者中较大值时，提示核对并暂停容量估算。"],
+["自然到期或新积分包","只在原本就发生续费、到账、到期或批次变更时核对，无需专门付费。","新批次重新采样。余额增加或旧包到期不会被当成模型消耗，跨批次不延用旧速度。"]
+]],
+["需积累样本","分别核对反重力两池与 WB",common],
+["需积累样本","统一版补充检查",[
+["费用、混合推断与联动","两池各打开查看依据，对照 API 等效满池、个人满池及周额度联动。","缺价时不强行换算。模型配比不可分时只估组合。双周期可独立验证且存在充足同窗记录时显示联动依据。"],
+["模型倍率与核对","在 WB 历史对比查看实测倍率，对照全池估算的分模型误差和积分对账。","标称与实测可区分。单模型验证误差过大时暂停该模型的标准换算，账单差额过大时暂停个人容量。"]
+]],
+["现在能测","2.5 新增 · 反重力与 WB",[
+["分池说明和费率","切换 AGY 两池和 WB，分别从费用、历史、查看依据打开计算说明。搜索实际模型的官方费率。","AGY 说明能查到双窗联动、稳健估计和倍率。WB 定位到积分账单。不同来源不串用价格或窗口。"],
+["积分变动边界","比较 WB 积分使用和最近批次，存在退回或加量时核对。","按真实积分和账单批次处理，百分比回落 2 点规则不用于积分，不把加量计成负消费。"]
+]],
+["需积累样本","2.5 新增 · 两个窗口逐一观察",[
+["预扣后回落","任选 AGY 有数据的窗口，观察回落恰好 2 点以内及随后新高。","保留先前高点，余额即时更新。超过高点后再记新增部分，速度和日均不会重复累加返还量。"],
+["恢复但不改期","同一截止且已用回落超过 2 点。记录两窗截止和余额，若未发生选待样本。","变化窗口重新起算，历史保留。另一窗继续独立计算，不能跨恢复边界拼接倍率。"],
+["改期和正常到期","观察 7d 未到期先改期并恢复、只改时间、正常到期重置三种情况。","提前改期提示时间调整，同时恢复时显示恢复量。正常到期再换轮。保留部分已用时不直接清空本轮日志。"],
+["单模型历史","使用同一模型积累至少 5 组、累计 2 点。检查 5h、7d 模型线和整池线，跨天重开。","有独立样本时按各自窗口绘制。随池换算有标记。调价不回写旧日。回测偏差大时 AGY 原有稳健值标待复核。"]
+]]
+]}};
+const $=id=>document.getElementById(id);
+const states=["未测","通过","异常","待样本","不适用"];
+const storageKey="LiquidQuota.check.2.4.0.20261226.v1";
+const blank=()=>({env:"",items:{}});
+let data={A:blank(),B:blank()},key="A",rows=[],ok=true;
+try{
+  const stored=JSON.parse(localStorage.getItem(storageKey));
+  if(stored?.A?.items && stored?.B?.items) data=stored;
+}catch{ok=false}
+function save(){
+  try{localStorage.setItem(storageKey,JSON.stringify(data));ok=true}catch{ok=false}
+  $("save").className=ok?"":"warn";
+  $("save").textContent=ok?"已在此浏览器保存 · 两机分别导出":"仅当前页面有效，请及时导出";
+}
+function status(id){return data[key].items[id]?.state||0}
+function summary(){
+  const n=states.map((s,i)=>rows.filter(r=>status(r.id)===i).length);
+  $("progress").max=rows.length;
+  $("progress").value=rows.length-n[0];
+  $("stats").textContent="已记录 "+(rows.length-n[0])+" / "+rows.length+"　"+states.map((s,i)=>s+" "+n[i]).join("　");
+}
+function render(){
+  for(const k in groups) $(k).setAttribute("aria-pressed",k===key);
+  const g=groups[key],value=$("filter").value;
+  $("intro").textContent=g.intro;
+  $("env").value=data[key].env;
+  rows=[];$("list").replaceChildren();
+  for(const [stage,title,items] of g.sections){
+    const section=document.createElement("section"),h=document.createElement("h2");
+    h.innerHTML='<span class="tag '+(stage==="现在能测"?"":"later")+'">'+stage+'</span>'+title;
+    for(const [name,act,expect] of items){
+      const id=key+String(rows.length+1).padStart(2,"0");
+      rows.push({id,name,act,expect,stage,title});
+      const rec=data[key].items[id]??={state:0,note:""};
+      if(value==="new" ? !title.startsWith("2.5 新增") : value!=="all" && String(rec.state)!==value) continue;
+      const row=document.createElement("article");
+      row.id="check-"+id;
+      row.innerHTML='<span class="id">'+id+'</span><div><h3>'+name+'</h3><p>'+act+'</p><p><b>预期</b>'+expect+'</p><details><summary>备注</summary><textarea aria-label="'+id+' 备注" placeholder="实际结果、出现条件或截图编号"></textarea></details></div><select aria-label="'+id+' '+name+'">'+states.map((s,i)=>'<option value="'+i+'">'+s+'</option>').join("")+'</select>';
+      const select=row.querySelector("select"),note=row.querySelector("textarea"),details=row.querySelector("details");
+      const label=()=>details.querySelector("summary").textContent=rec.note?"备注 · 已填写":"备注";
+      note.value=rec.note;label();
+      select.value=select.dataset.result=String(rec.state);
+      details.open=rec.state===2 || !!rec.note;
+      select.onchange=()=>{
+        rec.state=Number(select.value);select.dataset.result=select.value;
+        if(rec.state===2)details.open=true;
+        save();summary();
+        if(value!=="all" && value!=="new")render();
+      };
+      note.oninput=()=>{rec.note=note.value;label();save()};
+      section.append(row);
+    }
+    if(section.childElementCount)$("list").append(h,section);
+  }
+  if(!$("list").childElementCount)$("list").innerHTML='<p id="empty">本组暂无符合条件的记录</p>';
+  summary();save();
+}
+function switchGroup(k){
+  key=k;$("filter").value="all";render();
+}
+for(const k in groups) $(k).onclick=()=>switchGroup(k);
+$("env").oninput=()=>{data[key].env=$("env").value;save()};
+$("filter").onchange=render;
+$("export").onclick=()=>{
+  const g=groups[key],d=data[key],date=new Date();
+  const out=["LiquidQuota 2.5.0 · 额度与费率 · "+key+" "+g.name+" · "+g.sources,date.toLocaleString("zh-CN"),"环境　"+(d.env||"未填写"),$("stats").textContent,"异常项　"+(rows.filter(r=>status(r.id)===2).map(r=>r.id+" "+r.name).join("、")||"无"),""];
+  let last="";
+  for(const r of rows){
+    if(r.title!==last){last=r.title;out.push("【"+r.stage+"】"+r.title)}
+    const rec=d.items[r.id];
+    out.push(r.id+" ["+states[rec.state]+"] "+r.name,"操作　"+r.act,"预期　"+r.expect);
+    if(rec.note)out.push("备注　"+rec.note);
+    out.push("");
+  }
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob(["\uFEFF"+out.join("\r\n")],{type:"text/plain;charset=utf-8"}));
+  a.download="LiquidQuota-验收-"+key+"-"+g.name+"-"+date.toLocaleDateString("sv-SE")+".txt";
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+};
+$("print").onclick=()=>{
+  const prev=$("filter").value;
+  $("filter").value="all";render();
+  for(const note of document.querySelectorAll("textarea")){
+    if(note.value){note.parentElement.open=true;note.style.height=note.scrollHeight+8+"px"}
+    else note.parentElement.hidden=true;
+  }
+  window.print();
+  $("filter").value=prev;render();
+};
+switchGroup(decodeURIComponent(location.pathname).includes("异机验收") || location.hash==="#B" ? "B" : "A");
+</script>
+</html>

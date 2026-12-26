@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(any(not(debug_assertions), feature = "settings-preview"), windows_subsystem = "windows")]
 
 mod analytics;
 mod bubble;
@@ -13,7 +13,9 @@ mod foreground;
 mod models;
 mod pricing;
 mod providers;
+mod quota_log;
 mod scheduler;
+mod sync_progress;
 mod tasks;
 mod turn_log;
 mod window_ops;
@@ -25,7 +27,7 @@ use providers::workbuddy as workbuddy_telemetry;
 
 use config::{AppConfig, ChannelStates, QuotaCache, QuotaSnapshot};
 use scheduler::{
-    record_failure, record_success, RefreshSchedulerState, TARGET_AGY, TARGET_GEM, TARGET_STUDIO,
+    record_failure, record_success, RefreshSchedulerState, TARGET_AGY, TARGET_CODEX, TARGET_GEM, TARGET_STUDIO,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -43,20 +45,27 @@ use tokio::sync::Mutex as AsyncMutex;
 
 pub(crate) const FULL_W: f64 = 316.0;
 pub(crate) const FULL_H: f64 = 432.0;
+// Leave room for a sixth source with two quota rows.
+pub(crate) const MAX_FULL_H: f64 = 680.0;
 pub(crate) const DOCK_W: f64 = 54.0;
 pub(crate) const NOTCH_H: f64 = 38.0;
 
-pub(crate) fn enabled_source_count(cfg: &AppConfig) -> usize {
+fn enabled_quota_ids(cfg: &AppConfig) -> impl Iterator<Item = &'static str> {
     [
-        cfg.show_gemini,
-        cfg.show_ag_gemini,
-        cfg.show_ag_cg,
-        cfg.show_studio,
-        cfg.show_workbuddy,
-    ]
-    .into_iter()
-    .filter(|&enabled| enabled)
-    .count()
+        ("gem", cfg.show_gemini),
+        ("ag_gem", cfg.show_ag_gemini),
+        ("ag_cg", cfg.show_ag_cg),
+        ("studio", cfg.show_studio),
+        ("codex", cfg.show_codex),
+    ].into_iter().filter_map(|(id, enabled)| enabled.then_some(id))
+}
+
+pub(crate) fn enabled_source_count(cfg: &AppConfig) -> usize {
+    enabled_quota_ids(cfg).count() + usize::from(cfg.show_workbuddy)
+}
+
+fn source_enabled(cfg: &AppConfig, id: &str) -> bool {
+    (id == "wb" && cfg.show_workbuddy) || enabled_quota_ids(cfg).any(|s| s == id)
 }
 
 pub(crate) fn compute_dock_height(count: usize, is_native: bool) -> f64 {
@@ -74,6 +83,7 @@ pub(crate) struct AppState {
     pub(crate) dock_height: Mutex<Option<f64>>,
     pub(crate) notch_width: Mutex<Option<f64>>,
     pub(crate) anim_gen: AtomicU64,
+    pub(crate) mode_target: Mutex<Option<(f64, f64)>>,
     pub(crate) move_seq: AtomicU64,
     pub(crate) drag_watch_labels: Mutex<HashSet<String>>,
     pub(crate) last_move_emit_ms: AtomicU64,
@@ -91,6 +101,7 @@ pub(crate) struct AppState {
     pub(crate) debug_work_override: Mutex<Option<local_telemetry::LiveWorkSummary>>,
     pub(crate) debug_glass_tuning: Mutex<Option<serde_json::Value>>,
     pub(crate) refresh_sched: Mutex<RefreshSchedulerState>,
+    pub(crate) sync_progress: Mutex<sync_progress::Progress>,
     pub(crate) http_client: Arc<AsyncMutex<reqwest::Client>>,
     pub(crate) cdp_lock: Arc<AsyncMutex<()>>,
     pub(crate) last_status: Mutex<(String, String, String)>,
@@ -104,6 +115,7 @@ pub(crate) struct AppState {
     pub(crate) active_mica_rgb: Mutex<Option<(u8, u8, u8, bool)>>,
     pub(crate) telemetry: Mutex<local_telemetry::LocalTelemetry>,
     pub(crate) workbuddy: Mutex<workbuddy_telemetry::WorkbuddyTelemetry>,
+    pub(crate) codex_local: Mutex<providers::codex::local::Index>,
     pub(crate) wb_billing: Mutex<workbuddy_billing::WbBilling>,
     pub(crate) gemini_desktop: Mutex<providers::gemini::GeminiDesktopMonitor>,
     pub(crate) gemini_sync: Mutex<providers::gemini::GeminiSyncState>,
@@ -111,6 +123,7 @@ pub(crate) struct AppState {
     pub(crate) gemini_sync_epoch: Arc<AtomicU64>,
     pub(crate) gemini_sync_cancel: Arc<tokio::sync::Notify>,
     pub(crate) wb_login_watching: AtomicBool,
+    pub(crate) wb_refresh_lock: AsyncMutex<()>,
     pub(crate) last_pricing_try_secs: AtomicU64,
     pub(crate) agy_auth_fail_streak: AtomicU32,
     pub(crate) agy_auth_alerted: AtomicBool,
@@ -186,7 +199,7 @@ pub(crate) use commands::window::{
     hide_toast_internal, now_ms, persist_main_window_geometry, resize_dock_or_notch,
     ToastQueueState,
 };
-pub(crate) use commands::insights::{merge_gemini_desktop_live, try_sync_pricing};
+pub(crate) use commands::insights::{merge_local_work, try_sync_pricing};
 
 pub(crate) fn current_snapshot(state: &Arc<AppState>, flash_ids: Vec<String>) -> QuotaSnapshot {
     if state.debug_mock_active.load(Ordering::SeqCst) {
@@ -235,6 +248,27 @@ pub(crate) fn current_snapshot(state: &Arc<AppState>, flash_ids: Vec<String>) ->
     )
 }
 
+// A refresh can outlive a settings change. Rebuild derived values (including
+// peak and history) only when the visible set or chart window changed.
+fn reconcile_snapshot(
+    dir: &std::path::Path,
+    cfg: &AppConfig,
+    cache: &QuotaCache,
+    history: &HashMap<String, Vec<[f64; 2]>>,
+    mut snapshot: QuotaSnapshot,
+) -> QuotaSnapshot {
+    snapshot.flash_ids.retain(|id| enabled_quota_ids(cfg).any(|s| s == id));
+    if enabled_quota_ids(cfg).eq(snapshot.sources.iter().map(|s| s.id.as_str()))
+        && cfg.sparkline_window == snapshot.sparkline_window
+    {
+        return snapshot;
+    }
+    api_client::build_snapshot(
+        dir, cfg, cache, history, &snapshot.status, &snapshot.status_label,
+        snapshot.flash_ids, snapshot.message, Some(snapshot.channels),
+    )
+}
+
 pub(crate) fn commit_snapshot(
     app: &AppHandle,
     state: &Arc<AppState>,
@@ -248,6 +282,8 @@ pub(crate) fn commit_snapshot(
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
+    let snapshot = reconcile_snapshot(&state.data_dir, &cfg, &cache, &history, snapshot);
+    record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
     let cache_for_bubble = cache.clone();
 
     if let Ok(mut g) = state.cache.lock() {
@@ -291,7 +327,7 @@ pub(crate) fn commit_snapshot(
     if let Some(p) = bubble_payload {
         enqueue_toast(app, state, p, false);
     }
-    if agy_auth_alert {
+    if agy_auth_alert && (cfg.show_ag_cg || cfg.show_ag_gemini) {
         enqueue_toast(app, state, bubble::agy_auth_disconnect_toast(), false);
     }
 
@@ -308,6 +344,9 @@ pub(crate) fn enabled_refresh_mask(cfg: &AppConfig) -> u8 {
     }
     if cfg.show_studio {
         mask |= TARGET_STUDIO;
+    }
+    if cfg.show_codex {
+        mask |= TARGET_CODEX;
     }
     mask
 }
@@ -326,6 +365,7 @@ pub(crate) fn target_fingerprint(target: u8, cfg: &AppConfig, cache: &QuotaCache
             if cfg.show_ag_cg { cache.agy.cg_cur_pct } else { None },
             if cfg.show_ag_cg { cache.agy.cg_wk_pct } else { None },
         ),
+        TARGET_CODEX => format!("{:?}|{:?}", cache.codex.cur, cache.codex.wk),
         TARGET_STUDIO => format!(
             "st:{:?}",
             if cfg.show_studio && cache.studio.ok { cache.studio.peak_pct } else { None },
@@ -361,6 +401,7 @@ pub(crate) fn preserve_untargeted_channel_states(
     }
     if targets & TARGET_AGY == 0 {
         snapshot.channels.agy = prev.agy.clone();
+        snapshot.channels.agy_cli_hint = prev.agy_cli_hint.clone();
         snapshot.channels.agy_err = prev.agy_err.clone();
         for s in &mut snapshot.sources {
             if s.id == "ag_gem" || s.id == "ag_cg" {
@@ -372,6 +413,19 @@ pub(crate) fn preserve_untargeted_channel_states(
                     cache.agy.updated_at,
                 );
             }
+        }
+    }
+    if targets & TARGET_CODEX == 0 {
+        snapshot.channels.codex = prev.codex.clone();
+        snapshot.channels.codex_err = prev.codex_err.clone();
+        if let Some(s) = snapshot.sources.iter_mut().find(|s| s.id == "codex") {
+            s.has_session = prev.codex == "已直连";
+            if !s.has_data {
+                s.status_hint.clone_from(&prev.codex);
+            }
+            api_client::sync_source_channel_meta(
+                s, &prev.codex, &prev.codex_err, "cli", cache.codex.updated_at,
+            );
         }
     }
     if targets & TARGET_STUDIO == 0 {
@@ -388,6 +442,12 @@ pub(crate) fn preserve_untargeted_channel_states(
                 );
             }
         }
+    }
+    if snapshot.sources.iter().any(|s| s.id == "codex")
+        && snapshot.sources.iter().any(|s| s.status == "live")
+    {
+        snapshot.status = "live".into();
+        snapshot.status_label = "API LIVE".into();
     }
 }
 
@@ -414,7 +474,7 @@ pub(crate) fn update_agy_auth_streak(
     }
 
     let agy_live = snapshot.channels.agy == "已直连"
-        && (cache.agy.mode == "api" || cache.agy.mode.starts_with("cdp"))
+        && (matches!(cache.agy.mode.as_str(), "api" | "cli") || cache.agy.mode.starts_with("cdp"))
         && !snapshot.channels.agy_err.contains("401");
     if agy_live {
         state.agy_auth_fail_streak.store(0, Ordering::SeqCst);
@@ -455,8 +515,9 @@ pub(crate) fn record_refresh_outcome(
 ) -> bool {
     let now = api_client::now_unix_secs();
     let has_429 = snapshot.message.contains("429");
-    let is_fail = has_429 || (snapshot.status != "live" && !snapshot.message.is_empty());
-    let fps: Vec<(u8, String)> = [TARGET_GEM, TARGET_AGY, TARGET_STUDIO]
+    // A missing local Codex CLI must not delay unrelated web channels.
+    let is_fail = has_429 || (targets != TARGET_CODEX && snapshot.status != "live" && !snapshot.message.is_empty());
+    let fps: Vec<(u8, String)> = scheduler::TARGETS
         .into_iter()
         .filter(|t| targets & t != 0)
         .map(|t| (t, target_fingerprint(t, cfg, cache)))
@@ -466,7 +527,7 @@ pub(crate) fn record_refresh_outcome(
         record_success(&mut sched, now, targets, track_activity, &fps);
         if is_fail {
             record_failure(&mut sched, now);
-        } else {
+        } else if targets != TARGET_CODEX {
             sched.reset_backoff();
         }
         let cutoff = (now as i64) - 3600;
@@ -477,7 +538,11 @@ pub(crate) fn record_refresh_outcome(
 }
 
 pub(crate) fn collect_enabled_reset_ts(cfg: &AppConfig, cache: &QuotaCache) -> Vec<f64> {
-    let mut out = Vec::with_capacity(6);
+    let mut out = Vec::with_capacity(8);
+    if cfg.show_codex {
+        out.extend(cache.codex.cur_reset_ts);
+        out.extend(cache.codex.wk_reset_ts);
+    }
     if cfg.show_gemini {
         if let Some(t) = cache.current_reset_ts {
             out.push(t);
@@ -522,6 +587,9 @@ pub(crate) fn record_telemetry_observations(
     cache: &QuotaCache,
     snapshot: &QuotaSnapshot,
 ) {
+    // Capture fresh measurements even when Antigravity is disabled. Existing
+    // calibration and UI history stay independent from this replay log.
+    quota_log::record(&state.data_dir, cache, snapshot);
     if !cache.agy.ok {
         return;
     }
@@ -629,7 +697,7 @@ pub(crate) async fn run_refresh_inner(
             .unwrap_or_default();
         let _ = app.emit("quota-syncing", ());
         let _ = app.emit("refresh-status", "checking");
-        let _ = app.emit("calibrate-progress", "正在连接已启用的 Google 服务...");
+        let _ = app.emit("calibrate-progress", "正在连接已启用的数据源...");
 
         let mut cache = state
             .cache
@@ -650,13 +718,14 @@ pub(crate) async fn run_refresh_inner(
             &mut cache,
             &mut history,
             mask,
+            sync_progress::reporter(app),
         )
         .await;
         preserve_untargeted_channel_states(state, &cache, &mut snapshot, mask);
 
         let agy_auth_alert = record_refresh_outcome(state, &cfg, &cache, &snapshot, mask, true);
-        record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
         let committed = commit_snapshot(app, state, cache, history, snapshot, agy_auth_alert);
+        sync_progress::finish_quota(app, mask, &committed);
         let _ = app.emit("refresh-status", "done");
         drop(guard);
 
@@ -730,13 +799,14 @@ pub(crate) async fn run_agy_targeted_refresh(app: &AppHandle, state: &Arc<AppSta
         &cfg,
         &mut cache,
         &mut history,
+        sync_progress::reporter(app),
     )
     .await;
     preserve_untargeted_channel_states(state, &cache, &mut snapshot, TARGET_AGY);
 
     let agy_auth_alert = record_refresh_outcome(state, &cfg, &cache, &snapshot, TARGET_AGY, false);
-    record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
     let committed = commit_snapshot(app, state, cache, history, snapshot, agy_auth_alert);
+    sync_progress::finish_quota(app, TARGET_AGY, &committed);
     drop(guard);
     drain_pending_refresh(app, state);
     committed
@@ -748,7 +818,7 @@ fn restore_main_window(win: &WebviewWindow, cfg: &AppConfig) {
     let mode = cfg.last_mode.as_str();
     let full_h = cfg
         .full_height
-        .map(|h| h.clamp(220.0, 580.0))
+        .map(|h| h.clamp(220.0, crate::MAX_FULL_H))
         .unwrap_or(FULL_H);
     let (tw, th) = match mode {
         "dock-right" | "dock-left" => (DOCK_W, compute_dock_height(enabled_count, cfg.window_material != "liquid_glass")),
@@ -828,6 +898,7 @@ fn main() {
     let has_cached = (cfg.show_gemini && (cache.current_pct.is_some() || cache.weekly_pct.is_some()))
         || (cfg.show_ag_gemini && (cache.agy.gem_cur_pct.is_some() || cache.agy.gem_wk_pct.is_some()))
         || (cfg.show_ag_cg && (cache.agy.cg_cur_pct.is_some() || cache.agy.cg_wk_pct.is_some()))
+        || (cfg.show_codex && cache.codex.has_data())
         || (cfg.show_studio && cache.studio.ok && cache.studio.peak_pct.is_some());
 
     let init_status = if has_cached {
@@ -844,7 +915,7 @@ fn main() {
 
     let init_full_h = cfg
         .full_height
-        .map(|h| h.clamp(220.0, 580.0))
+        .map(|h| h.clamp(220.0, crate::MAX_FULL_H))
         .unwrap_or(FULL_H);
 
     let state = Arc::new(AppState {
@@ -853,6 +924,7 @@ fn main() {
         dock_height: Mutex::new(None),
         notch_width: Mutex::new(None),
         anim_gen: AtomicU64::new(0),
+        mode_target: Mutex::new(None),
         move_seq: AtomicU64::new(0),
         drag_watch_labels: Mutex::new(HashSet::new()),
         last_move_emit_ms: AtomicU64::new(0),
@@ -870,6 +942,7 @@ fn main() {
         debug_work_override: Mutex::new(None),
         debug_glass_tuning: Mutex::new(None),
         refresh_sched: Mutex::new(RefreshSchedulerState::default()),
+        sync_progress: Mutex::default(),
         http_client: Arc::new(AsyncMutex::new(http_client)),
         cdp_lock: Arc::new(AsyncMutex::new(())),
         last_status: Mutex::new(init_status),
@@ -883,6 +956,7 @@ fn main() {
         active_mica_rgb: Mutex::new(None),
         telemetry: Mutex::new(telemetry),
         workbuddy: Mutex::new(wb_telemetry),
+        codex_local: Mutex::default(),
         wb_billing: Mutex::new(wb_billing_cache),
         gemini_desktop: Mutex::new(providers::gemini::GeminiDesktopMonitor::new()),
         gemini_sync: Mutex::new(providers::gemini::GeminiSyncState::default()),
@@ -890,6 +964,7 @@ fn main() {
         gemini_sync_epoch: Arc::new(AtomicU64::new(0)),
         gemini_sync_cancel: Arc::new(tokio::sync::Notify::new()),
         wb_login_watching: AtomicBool::new(false),
+        wb_refresh_lock: AsyncMutex::new(()),
         last_pricing_try_secs: AtomicU64::new(0),
         agy_auth_fail_streak: AtomicU32::new(0),
         agy_auth_alerted: AtomicBool::new(false),
@@ -1094,6 +1169,8 @@ fn main() {
                 }
                 let _ = win.emit_to("main", "view-mode", &init_mode);
             }
+            #[cfg(all(debug_assertions, feature = "settings-preview"))]
+            window_ops::build_settings_window(app.handle(), true)?;
             Ok(())
         })
         .on_window_event(move |window, event| {
@@ -1110,13 +1187,16 @@ fn main() {
             if matches!(label.as_str(), "settings" | "detail" | "insights") {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = window.hide();
-                    let _ = window.emit_to(&label, "window-hidden", ());
-                    if label == "settings" {
-                        window_ops::close_debug_preview_windows(window.app_handle());
-                    } else if label == "detail" {
+                    if label == "detail" {
                         if let Ok(mut g) = state_for_events.active_detail_source.lock() {
                             *g = None;
+                        }
+                        let _ = window_ops::hide_detail_popup(window.app_handle());
+                    } else {
+                        let _ = window.hide();
+                        let _ = window.emit_to(&label, "window-hidden", ());
+                        if label == "settings" {
+                            window_ops::close_debug_preview_windows(window.app_handle());
                         }
                     }
                     return;
@@ -1198,6 +1278,7 @@ fn main() {
             capture::capture_monitor_snapshot,
             capture::take_screenshot,
             commands::window::set_view_mode,
+            commands::window::start_main_drag,
             commands::window::set_dock_height,
             commands::window::set_notch_width,
             commands::window::set_full_height,
@@ -1223,6 +1304,10 @@ fn main() {
             commands::window::compact_menu_action,
             commands::window::close_app,
             commands::insights::get_quota_snapshot,
+            commands::insights::get_codex_local_summary,
+            commands::insights::get_codex_history,
+            quota_log::forecast::get_forecast_samples,
+            commands::insights::select_ag_baseline,
             commands::sync::get_refresh_sched_status,
             commands::sync::get_workbuddy_summary,
             commands::sync::get_wb_billing,
@@ -1238,6 +1323,7 @@ fn main() {
             commands::insights::get_pricing_info,
             commands::insights::sync_pricing_now,
             commands::insights::export_telemetry_data,
+            commands::insights::filtered::export_filtered_models,
             commands::sync::refresh_quota,
             commands::sync::apply_debug_mock_snapshot,
             commands::sync::apply_debug_work_state,
@@ -1245,6 +1331,7 @@ fn main() {
             commands::sync::get_debug_glass_tuning,
             commands::sync::toggle_debug_preview_all,
             commands::sync::clear_debug_mock,
+            commands::login::forget_web_logins,
             commands::sync::calibrate_all,
             commands::sync::open_login_browser,
             commands::config::get_config,

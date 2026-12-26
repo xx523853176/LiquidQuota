@@ -630,6 +630,7 @@ pub async fn sync_once(
     data_dir: &Path,
     state_lock: &std::sync::Mutex<GeminiSyncState>,
     on_progress: Option<&(dyn Fn(&GeminiSyncSummary) + Send + Sync)>,
+    on_stage: &impl Fn(&str),
     cancel_ctx: Option<GeminiSyncCancelCtx<'_>>,
 ) -> GeminiSyncPassResult {
     let now = now_unix_secs();
@@ -646,6 +647,7 @@ pub async fn sync_once(
         f
     };
 
+    on_stage("检查会话登录");
     let Some(cookies) = load_gemini_cookies_readonly(data_dir) else {
         if let Ok(mut st) = state_lock.lock() {
             st.syncing = false;
@@ -667,6 +669,7 @@ pub async fn sync_once(
         }
     };
 
+    on_stage("连接 Gemini");
     let wiz = match fetch_wiz_tokens(&client, &cookies).await {
         Ok(w) => w,
         Err((code, msg)) => {
@@ -686,6 +689,7 @@ pub async fn sync_once(
         }
     };
 
+    on_stage("读取会话列表");
     let list_body = match call_batchexecute(&client, &cookies, &wiz, "MaZiqc", "[100,null,[0,null,1]]").await {
         Ok(b) => b,
         Err((code, msg)) => {
@@ -705,6 +709,7 @@ pub async fn sync_once(
         }
     };
 
+    on_stage("核对本地明细");
     let convs = parse_conversation_list(&list_body, now);
     let existing = turn_log::load_gemini_sync_states(data_dir);
     let has_legacy_rc = turn_log::has_legacy_gemini_rc_turns(data_dir);
@@ -730,6 +735,7 @@ pub async fn sync_once(
         if cancel_ctx.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
             break;
         }
+        on_stage(&format!("读取会话 {}/{total_pending}", idx + 1));
         let req_payload = serde_json::json!([conv.conversation_id, 50, Value::Null, 1, [1], [4], Value::Null, 1]);
         let body = match call_batchexecute(&client, &cookies, &wiz, "hNvQHb", &req_payload.to_string()).await {
             Ok(b) => b,
@@ -783,6 +789,7 @@ pub async fn sync_once(
         }
 
         if idx + 1 < total_pending {
+            on_stage(&format!("已同步 {}/{total_pending}，间歇等待", idx + 1));
             let delay = drip_delay_ms(conv.updated_at, synced_at);
             if let Some(ref c) = cancel_ctx {
                 tokio::select! {

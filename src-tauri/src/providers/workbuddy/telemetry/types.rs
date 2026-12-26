@@ -175,6 +175,7 @@ pub struct WorkbuddySummary {
     pub active_session_ids: Vec<String>,
     pub session_states: HashMap<String, String>,
     pub latest_status: String,
+    pub done_until: Option<f64>,
     pub latest_model: String,
     pub latest_model_name: String,
     pub models: Vec<WbModelStat>,

@@ -72,7 +72,7 @@ pub(crate) fn persist_main_window_geometry(window: &WebviewWindow, state: &Arc<A
     let cur_full_h = state
         .full_height
         .lock()
-        .map(|h| h.clamp(220.0, 580.0))
+        .map(|h| h.clamp(220.0, crate::MAX_FULL_H))
         .unwrap_or(FULL_H);
 
     if let Ok(mut cfg) = state.config.lock() {
@@ -94,6 +94,49 @@ pub(crate) fn persist_main_window_geometry(window: &WebviewWindow, state: &Arc<A
     }
 }
 
+fn defer_resize(state: &AppState) -> bool {
+    state.mode_target.lock().is_ok_and(|target| target.is_some())
+        || state.drag_watch_labels.lock().is_ok_and(|labels| labels.contains("main"))
+}
+
+fn finish_mode(window: &WebviewWindow, state: &AppState, mode: &str) {
+    #[cfg(target_os = "windows")]
+    if mode == "full" {
+        let (mat, scheme, _) = window_ops::read_popup_style(window.app_handle());
+        window_ops::apply_window_material(window, &mat, false, &scheme);
+    }
+    if let Ok(mut target) = state.mode_target.lock() {
+        *target = None;
+    }
+    let _ = window.emit_to(window.label(), "view-mode-end", mode);
+}
+
+// Transfer movement to Windows only after retiring all queued position writes.
+// Finish any interrupted morph at the current position, never at the old snap point.
+#[tauri::command]
+pub(crate) fn start_main_drag(
+    window: WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    if !crate::is_left_mouse_down() {
+        return Err("鼠标已松开".into());
+    }
+    state.anim_gen.fetch_add(1, Ordering::SeqCst);
+    let target = state.mode_target.lock().ok().and_then(|g| *g);
+    if let Some((width, height)) = target {
+        let mode = state.mode.lock().map_err(|e| e.to_string())?.clone();
+        let _ = window.set_size(Size::Logical(LogicalSize::new(width, height)));
+        let _ = window.emit_to("main", "view-mode", &mode);
+        finish_mode(&window, &state, &mode);
+    }
+    state.suppress_until_ms.store(0, Ordering::SeqCst);
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn animate_window_rect(
     window: &WebviewWindow,
@@ -110,6 +153,14 @@ pub(crate) fn animate_window_rect(
     dur_ms: u64,
     mode_to_emit: Option<&str>,
 ) {
+    // A background measurement must never cancel the frame publishing view-mode.
+    if let Ok(mut target) = state.mode_target.lock() {
+        if mode_to_emit.is_some() {
+            *target = Some((tw, th));
+        } else if target.is_some() {
+            return;
+        }
+    }
     let my_gen = state.anim_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let state_anim = Arc::clone(state);
     let app_handle = window.app_handle().clone();
@@ -212,14 +263,8 @@ pub(crate) fn animate_window_rect(
                 if lbl_done == "main" {
                     let st = h_done.state::<Arc<AppState>>();
                     persist_main_window_geometry(&w, &st);
-                    #[cfg(target_os = "windows")]
-                    if mode_final.as_deref() == Some("full") {
-                        let (mat, scheme) = st
-                            .config
-                            .lock()
-                            .map(|c| (c.window_material.clone(), c.color_scheme.clone()))
-                            .unwrap_or_else(|_| ("liquid_glass".to_string(), "system".to_string()));
-                        window_ops::apply_window_material(&w, &mat, false, &scheme);
+                    if let Some(ref mode) = mode_final {
+                        finish_mode(&w, &st, mode);
                     }
                 }
                 let _ = w.emit_to(&lbl_done, "backdrop-dirty", ());
@@ -281,12 +326,10 @@ pub(crate) fn switch_mode(window: &WebviewWindow, state: &Arc<AppState>, new_mod
     };
 
     let Ok(Some(mon)) = window.current_monitor() else {
+        state.anim_gen.fetch_add(1, Ordering::SeqCst);
         let _ = window.set_size(Size::Logical(LogicalSize::new(tw, th)));
         let _ = window.emit_to(window.label(), "view-mode", new_mode);
-        #[cfg(target_os = "windows")]
-        if new_mode == "full" {
-            window_ops::apply_window_material(window, &mat, false, &scheme);
-        }
+        finish_mode(window, state, new_mode);
         return;
     };
 
@@ -339,6 +382,9 @@ pub(crate) fn resize_dock_or_notch(
     mode: &str,
     enabled_count: usize,
 ) {
+    if defer_resize(state) {
+        return;
+    }
     let mat = state
         .config
         .lock()
@@ -464,7 +510,9 @@ pub(crate) fn evaluate_edge_snap(window: &WebviewWindow, state: &Arc<AppState>) 
 
 #[tauri::command]
 pub(crate) fn set_view_mode(window: WebviewWindow, state: tauri::State<'_, Arc<AppState>>, mode: String) {
-    switch_mode(&window, &state, &mode, true);
+    if !state.mode.lock().is_ok_and(|m| *m == mode) {
+        switch_mode(&window, &state, &mode, true);
+    }
 }
 
 #[tauri::command]
@@ -493,7 +541,7 @@ pub(crate) fn set_notch_width(
         .lock()
         .map(|m| m.as_str() == "notch")
         .unwrap_or(false);
-    if !is_notch {
+    if !is_notch || defer_resize(&state) {
         return;
     }
     let cur_w = window
@@ -547,7 +595,7 @@ pub(crate) fn set_dock_height(
         .lock()
         .map(|m| m.clone())
         .unwrap_or_else(|_| "full".to_string());
-    if !matches!(cur_mode.as_str(), "dock-right" | "dock-left") {
+    if !matches!(cur_mode.as_str(), "dock-right" | "dock-left") || defer_resize(&state) {
         return;
     }
     let (cur_w, cur_h) = window
@@ -584,8 +632,16 @@ pub(crate) fn set_dock_height(
 }
 
 #[tauri::command]
-pub(crate) fn set_full_height(window: WebviewWindow, state: tauri::State<'_, Arc<AppState>>, height: f64) {
-    let clamped = height.clamp(220.0, 580.0);
+pub(crate) fn set_full_height(
+    window: WebviewWindow,
+    state: tauri::State<'_, Arc<AppState>>,
+    height: f64,
+    cache_only: Option<bool>,
+) {
+    if !height.is_finite() {
+        return;
+    }
+    let clamped = height.clamp(220.0, crate::MAX_FULL_H);
     if let Ok(mut fh) = state.full_height.lock() {
         *fh = clamped;
     }
@@ -604,7 +660,7 @@ pub(crate) fn set_full_height(window: WebviewWindow, state: tauri::State<'_, Arc
         .lock()
         .map(|m| m.as_str() == "full")
         .unwrap_or(true);
-    if !is_full {
+    if cache_only.unwrap_or(false) || !is_full || defer_resize(&state) {
         return;
     }
     let scale = window

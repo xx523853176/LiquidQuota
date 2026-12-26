@@ -16,7 +16,7 @@
       <svg width="15" height="15" viewBox="0 0 28 28">
         <defs>
           <clipPath id="starClip">
-            <path d="M13.2 1.6 Q14 0.3 14.8 1.6 Q17.6 10.4 26.4 13.2 Q27.7 14 26.4 14.8 Q17.6 17.6 14.8 26.4 Q14 27.7 13.2 26.4 Q10.4 17.6 1.6 14.8 Q0.3 14 1.6 13.2 Q10.4 10.4 13.2 1.6 Z"/>
+            <path id="starShape" d="M13.2 1.6 Q14 0.3 14.8 1.6 Q17.6 10.4 26.4 13.2 Q27.7 14 26.4 14.8 Q17.6 17.6 14.8 26.4 Q14 27.7 13.2 26.4 Q10.4 17.6 1.6 14.8 Q0.3 14 1.6 13.2 Q10.4 10.4 13.2 1.6 Z"/>
           </clipPath>
           <linearGradient id="gVert" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#FF3B35"/>
@@ -39,7 +39,7 @@
         </g>
       </svg>
       <span class="title-text" id="settingsTitleText">偏好设置</span>
-      <span class="ver-badge">LiquidQuota v2.2.2</span>
+      <span class="ver-badge" id="appVersion">LiquidQuota</span>
     </div>
     <button class="close-btn" id="btnClose"><svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
   </header>
@@ -56,131 +56,112 @@
   <main class="tab-body">
     <!-- Tab 1：数据源与账号 -->
     <div class="tab-panel active" id="tab-sources">
-      <section class="card">
-        <div class="card-title">数据源</div>
-        <div class="field-label">Google AI</div>
-        <div class="src-grid">
-          <label class="src-tile">
-            <span class="src-meta">
-              <span class="src-dot" style="background:var(--c-gem)"></span>
-              <span class="src-name">Gemini</span>
-            </span>
-            <span class="switch"><input type="checkbox" id="swGem"><span class="slider"></span></span>
-          </label>
-          <label class="src-tile">
-            <span class="src-meta">
-              <span class="src-dot" style="background:var(--c-aggem)"></span>
-              <span class="src-name">Antigravity · Gemini</span>
-            </span>
-            <span class="switch"><input type="checkbox" id="swAgGem"><span class="slider"></span></span>
-          </label>
-          <label class="src-tile">
-            <span class="src-meta">
-              <span class="src-dot" style="background:var(--c-agcg)"></span>
-              <span class="src-name">Antigravity · Claude &amp; GPT</span>
-            </span>
-            <span class="switch"><input type="checkbox" id="swAgCg"><span class="slider"></span></span>
-          </label>
-          <label class="src-tile">
-            <span class="src-meta">
-              <span class="src-dot" style="background:var(--c-studio)"></span>
-              <span class="src-name">AI Studio</span>
-            </span>
-            <span class="switch"><input type="checkbox" id="swStudio"><span class="slider"></span></span>
-          </label>
+      <div id="sourceHome" class="source-stack">
+        <section class="card" id="platformList" aria-label="平台"></section>
+        <div class="source-tools">
+          <label for="selRefreshSec">自动刷新</label>
+          <select class="select" id="selRefreshSec">
+            <option value="-1">智能自适应</option>
+            <option value="60">1 分钟</option>
+            <option value="300">5 分钟</option>
+            <option value="1200">20 分钟</option>
+            <option value="0">仅手动</option>
+          </select>
+          <button class="source-link" id="btnSourceLog">刷新记录</button>
+          <button class="btn" id="btnRefreshAll">全部刷新</button>
         </div>
-        <div class="field-label" style="margin-top:10px;">其他工具</div>
-        <div class="src-grid">
-          <label class="src-tile">
-            <span class="src-meta">
-              <span class="src-dot" style="background:var(--c-wb)"></span>
-              <span class="src-name">WorkBuddy</span>
-            </span>
-            <span class="switch"><input type="checkbox" id="swWorkbuddy"><span class="slider"></span></span>
-          </label>
-        </div>
-        <div class="field-label" style="margin-top:10px;">云端明细同步（可选）</div>
-        <div class="src-tile" style="align-items:flex-start;gap:10px;cursor:default;">
-          <span class="src-meta" style="flex-direction:column;align-items:flex-start;gap:2px;">
-            <span class="src-name" style="display:inline-flex;align-items:center;gap:6px;"><span class="src-dot" style="background:var(--c-gem)"></span>Gemini 30 天云端会话增量同步（估算 Token）</span>
-            <span style="font-size:10.5px;color:var(--text-3);line-height:1.45;">单线程慢速补录最近 30 天跨端对话，遇限流自动熔断，不影响额度监控</span>
-            <span style="display:flex;align-items:center;gap:8px;margin-top:4px;flex-wrap:nowrap;min-width:0;width:100%;">
-              <span id="gemSyncStatus" style="flex:1;font-size:10.5px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;">未开启</span>
-              <button type="button" class="btn" id="btnGemSyncNow" style="width:auto;height:22px;padding:0 10px;font-size:10.5px;flex-shrink:0;white-space:nowrap;" disabled>立即同步</button>
-            </span>
-          </span>
-          <label class="switch" style="flex-shrink:0;margin-top:2px;cursor:pointer;"><input type="checkbox" id="chkGeminiSync"><span class="slider"></span></label>
-        </div>
-      </section>
+        <div class="status-msg" id="sourceBackoff" hidden></div>
+      </div>
 
-      <section class="card">
-        <div class="card-title">刷新节奏</div>
-        <div class="select-grid" style="padding-top:0;border-top:none;">
-          <div class="field">
-            <span class="field-label">自动刷新间隔</span>
-            <select class="select" id="selRefreshSec">
-              <option value="-1">智能自适应（推荐）</option>
-              <option value="60">1 分钟</option>
-              <option value="300">5 分钟</option>
-              <option value="1200">20 分钟</option>
-              <option value="0">仅手动</option>
-            </select>
-            <span class="field-hint" id="refreshHint">本机对话落盘 2.5s 定向同步反重力；前台使用 Gemini / AI Studio 时约 33–45 秒，平稳 2 分钟，离席 5 分钟后降为 10 分钟（全带随机抖动，归来或重置归零自动补刷）</span>
-            <div class="sched-status" id="refreshSchedStatus"></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="acct-head">
-          <span class="acct-title">账号与同步</span>
-          <span class="acct-health" id="acctHealth"></span>
-          <button type="button" class="acct-toggle" id="btnAcctToggle">展开</button>
-        </div>
-        <div class="acct-body" id="acctBody">
-          <div class="acct-sec">
-            <div class="field-label">Google AI</div>
-            <div class="ch-list">
-              <div class="ch-row">
-                <span>Gemini Web</span>
-                <span class="ch-badge" id="chGem"><span>—</span></span>
-              </div>
-              <div class="ch-row">
-                <span>Antigravity（两池共用登录）</span>
-                <span class="ch-badge" id="chAgy"><span>—</span></span>
-              </div>
-              <div class="ch-row">
-                <span>AI Studio</span>
-                <span class="ch-badge" id="chStudio"><span>—</span></span>
-              </div>
+      <div class="source-heading" id="sourceHeading" hidden>
+        <button class="source-link" id="btnSourceBack"><span aria-hidden="true"></span>返回</button>
+        <h2 class="source-identity">
+          <span class="source-logo" id="sourceMark" aria-hidden="true" hidden></span>
+          <span id="sourceTitle"></span>
+        </h2>
+        <span id="sourceStage" class="status-msg info" role="status"></span>
+      </div>
+      <div id="sourceContent" class="source-stack" hidden>
+        <div id="sourceDetail" class="source-stack" hidden>
+          <section class="card">
+            <div class="source-line">
+              <span id="sourceLogin"></span>
+              <span class="ch-badge" id="chGem" data-for="gem"></span>
+              <span class="ch-badge" id="chAgy" data-for="agy"></span>
+              <span class="ch-badge" id="chStudio" data-for="studio"></span>
+              <span class="ch-badge" id="chCodex" data-for="codex"></span>
+              <span class="ch-badge" id="wbAcctStatus" data-for="wb"></span>
             </div>
-
-            <div class="btn-row">
-              <button class="btn primary" id="btnOpenLogin">登录 / 切换账号</button>
-              <button class="btn" id="btnCalibrateAll">强制校准</button>
+            <div class="source-line field-label">
+              <span id="sourcePlan"></span>
+              <span id="sourceUpdated"></span>
             </div>
-            <div class="status-msg" id="statusMsg">就绪</div>
-          </div>
-
-          <div class="acct-sec-sep"></div>
-
-          <div class="acct-sec" id="wbAcctBox">
-            <div class="field-label">WorkBuddy</div>
-            <div class="ch-list">
-              <div class="ch-row">
-                <span>WorkBuddy 积分账单</span>
-                <span class="ch-badge" id="wbAcctStatus"><span>未登录</span></span>
+            <div class="source-stack" data-for="gem agy studio">
+              <div class="btn-row google-actions">
+                <button class="btn primary" id="btnOpenLogin">登录 / 切换账号</button>
+                <button class="btn" id="btnRefreshSource">刷新当前额度</button>
+                <button class="btn" id="btnCalibrateAll">从网页同步</button>
               </div>
+              <div class="field-hint">从网页同步会重新读取所有已启用的 Google 服务及套餐。切换账号会影响共用网页登录的服务。</div>
+              <div class="status-msg" id="statusMsg" role="status"></div>
             </div>
+            <div class="source-stack" data-for="codex">
+              <button class="btn" id="btnCodexRefresh">重新检测并刷新</button>
+              <div class="status-msg" id="codexBusy" role="status" hidden></div>
+              <div class="status-msg" id="codexHint"></div>
+              <div class="field-hint">订阅额度需要本机 Codex 的 ChatGPT 登录。仅在浏览器登录 ChatGPT 无法直连，洞察仍可读取本地会话用量。</div>
+            </div>
+            <div class="source-stack" data-for="wb" id="wbAcctBox">
+              <div class="btn-row">
+                <button class="btn primary" id="btnWbLogin">登录 WorkBuddy 账号</button>
+                <button class="btn" id="btnWbRefresh">刷新余额</button>
+              </div>
+              <div class="status-msg" id="wbAcctHint"></div>
+            </div>
+          </section>
 
-            <div class="btn-row">
-              <button class="btn primary" id="btnWbLogin">登录 WorkBuddy 账号</button>
-              <button class="btn" id="btnWbRefresh">刷新余额</button>
+          <section class="card" data-for="gem">
+            <label class="source-line">近 30 天云端明细同步
+              <span class="switch"><input type="checkbox" id="chkGeminiSync"><span class="slider"></span></span>
+            </label>
+            <div class="field-hint">按会话增量补录跨端对话并估算 Token。遇限流自动暂停，不影响额度监控。</div>
+            <div class="source-line">
+              <span class="status-msg" id="gemSyncStatus">未开启</span>
+              <button class="btn" id="btnGemSyncNow" disabled>立即同步</button>
             </div>
-            <div class="status-msg" id="wbAcctHint">登录 WorkBuddy 网页账号后同步积分余额与各批次到期时间</div>
-          </div>
+          </section>
+          <section class="card" data-for="agy">
+            <div class="card-title">两个额度池共用一次刷新</div>
+            <div class="src-grid">
+              <label class="src-tile">
+                <span class="src-name"><span class="source-logo" aria-hidden="true" data-source-logo="ag_gem" style="color:var(--c-aggem)"></span>Gemini</span>
+                <span class="switch"><input type="checkbox" id="swAgGem"><span class="slider"></span></span>
+              </label>
+              <label class="src-tile">
+                <span class="src-name"><span class="source-logo" aria-hidden="true" data-source-logo="ag_cg" style="color:var(--c-agcg)"></span>Claude</span>
+                <span class="switch"><input type="checkbox" id="swAgCg"><span class="slider"></span></span>
+              </label>
+            </div>
+            <label class="source-line">优先使用官方 CLI
+              <span class="switch"><input type="checkbox" id="swAgyCli"><span class="slider"></span></span>
+            </label>
+            <div class="field-hint">请确认 agy 与网页登录的是同一账号。CLI 不可用时会自动回退到网页。</div>
+            <div class="status-msg" id="agyCliHint"></div>
+          </section>
         </div>
-      </section>
+        <section id="sourceSchedule" class="card" hidden>
+          <div class="card-title">刷新节奏</div>
+          <div class="status-msg" id="batchStatus"></div>
+          <div class="field-hint" id="refreshHint"></div>
+          <div class="sched-status" id="refreshSchedStatus"></div>
+          <div class="field-hint">Google 和 Codex 按各自的间隔检查，到期的来源并行查询，整批完成后更新。WorkBuddy 积分和 Gemini 云端明细独立同步。</div>
+        </section>
+        <section id="sourceHistory" class="card" hidden>
+          <div class="card-title" id="historyTitle">最近刷新</div>
+          <div id="stageLog"></div>
+        </section>
+      </div>
+      <div class="status-msg err" id="sourceNotice" role="alert"></div>
     </div>
 
     <!-- Tab 2：外观与系统 -->
@@ -209,7 +190,7 @@
 
       <section class="card">
         <div class="card-title">窗口与快捷键</div>
-        <div class="src-grid" style="margin-bottom:8px;">
+        <div class="src-grid">
           <label class="src-tile">
             <span class="src-meta">
               <span class="src-name">始终置顶</span>
@@ -246,17 +227,17 @@
         </div>
         <div id="currencyUnifiedBox" style="display:none;">
           <div class="cur-row">
-            <span style="font-size:11px;color:var(--text-2);">全局主币种</span>
+            <span>全局主币种</span>
             <select class="select cur-select" id="selGlobalCurrency"></select>
           </div>
         </div>
         <div id="currencyAutoBox" style="display:flex;flex-direction:column;gap:6px;">
           <div class="cur-row">
-            <span style="font-size:11px;color:var(--text-2);">AGY / Gemini</span>
+            <span>AGY / Gemini</span>
             <select class="select cur-select" data-srccur-sel="ag_gem"></select>
           </div>
           <div class="cur-row">
-            <span style="font-size:11px;color:var(--text-2);">WorkBuddy</span>
+            <span>WorkBuddy</span>
             <select class="select cur-select" data-srccur-sel="wb"></select>
           </div>
           <div class="scheme-hint show">「全部」汇总卡片自动折算为主币种后相加</div>
@@ -303,12 +284,28 @@
       </section>
     </div>
 
-    <!-- 隐藏调试面板（纯内存模拟，不落盘） -->
+    <!-- 隐藏调试面板。模拟不落盘，清除登录记忆需另行确认。 -->
     <div class="tab-panel tab-pane" id="tab-debug" data-pane="debug">
       <div class="dbg-banner" id="dbgBanner">
         <span class="dbg-banner-txt" id="dbgBannerTxt">模拟状态：未启用（当前展示真实数据）</span>
         <button type="button" class="btn primary dbg-reset-btn" id="btnDbgReset">重置并恢复真实数据</button>
       </div>
+
+      <section class="card dbg-auth" aria-label="登录测试">
+        <div class="dbg-tool-row">
+          <div class="card-title">登录测试</div>
+          <button type="button" class="btn" id="btnDbgForget" aria-expanded="false" aria-controls="dbgForgetConfirm">清除所有登录记忆</button>
+        </div>
+        <div class="dbg-tool-hint">只清除挂件保存的 Google 和 WorkBuddy 网页登录。保留用量、历史、配置及调试档位。Codex 和反重力 CLI 仍可自动连接。</div>
+        <div id="dbgForgetConfirm" hidden>
+          <p>确认清除挂件的网页会话和专用浏览器登录信息？清除后需要重新登录网页。</p>
+          <div class="btn-row even">
+            <button type="button" class="btn" id="btnDbgForgetCancel">取消</button>
+            <button type="button" class="btn" id="btnDbgForgetConfirm">确认清除</button>
+          </div>
+        </div>
+        <div class="dbg-tool-hint" id="dbgForgetResult" role="status"></div>
+      </section>
 
       <section class="card">
         <div class="card-title">多形态预览与工作态模拟</div>
@@ -412,15 +409,15 @@
           <div class="dbg-glass-slots">
             <div class="dbg-slot-group">
               <button type="button" class="btn dbg-slot-load" data-glass-slot="1" data-act="load"><span class="dbg-slot-dot"></span>档位 1</button>
-              <button type="button" class="btn dbg-slot-save" data-glass-slot="1" data-act="save">存</button>
+              <button type="button" class="btn dbg-slot-save" data-glass-slot="1" data-act="save" aria-label="保存到档位 1">保存</button>
             </div>
             <div class="dbg-slot-group">
               <button type="button" class="btn dbg-slot-load" data-glass-slot="2" data-act="load"><span class="dbg-slot-dot"></span>档位 2</button>
-              <button type="button" class="btn dbg-slot-save" data-glass-slot="2" data-act="save">存</button>
+              <button type="button" class="btn dbg-slot-save" data-glass-slot="2" data-act="save" aria-label="保存到档位 2">保存</button>
             </div>
             <div class="dbg-slot-group">
               <button type="button" class="btn dbg-slot-load" data-glass-slot="3" data-act="load"><span class="dbg-slot-dot"></span>档位 3</button>
-              <button type="button" class="btn dbg-slot-save" data-glass-slot="3" data-act="save">存</button>
+              <button type="button" class="btn dbg-slot-save" data-glass-slot="3" data-act="save" aria-label="保存到档位 3">保存</button>
             </div>
           </div>
 
@@ -453,7 +450,7 @@
         <div class="card-title">4 源实时滑块微调</div>
         <div class="dbg-src-list">
           <div class="dbg-src-card">
-            <div class="dbg-src-head"><span class="src-dot" style="background:var(--c-gem)"></span>Gemini</div>
+            <div class="dbg-src-head"><span class="source-logo" aria-hidden="true" data-source-logo="gem" style="color:var(--c-gem)"></span>Gemini</div>
             <div class="dbg-slider-row">
               <span>5h</span>
               <input type="range" id="dbg_gem_cur" min="0" max="100" step="0.5" value="24" />
@@ -472,7 +469,7 @@
           </div>
 
           <div class="dbg-src-card">
-            <div class="dbg-src-head"><span class="src-dot" style="background:var(--c-aggem)"></span>AGY·Gem</div>
+            <div class="dbg-src-head"><span class="source-logo" aria-hidden="true" data-source-logo="ag_gem" style="color:var(--c-aggem)"></span>AGY·Gem</div>
             <div class="dbg-slider-row">
               <span>5h</span>
               <input type="range" id="dbg_ag_gem_cur" min="0" max="100" step="0.5" value="32" />
@@ -491,7 +488,7 @@
           </div>
 
           <div class="dbg-src-card">
-            <div class="dbg-src-head"><span class="src-dot" style="background:var(--c-agcg)"></span>AGY·C&G</div>
+            <div class="dbg-src-head"><span class="source-logo" aria-hidden="true" data-source-logo="ag_cg" style="color:var(--c-agcg)"></span>AGY·Claude</div>
             <div class="dbg-slider-row">
               <span>5h</span>
               <input type="range" id="dbg_ag_cg_cur" min="0" max="100" step="0.5" value="14" />
@@ -510,7 +507,7 @@
           </div>
 
           <div class="dbg-src-card">
-            <div class="dbg-src-head"><span class="src-dot" style="background:var(--c-studio)"></span>AI Studio</div>
+            <div class="dbg-src-head"><span class="source-logo" aria-hidden="true" data-source-logo="studio" style="color:var(--c-studio)"></span>AI Studio</div>
             <div class="dbg-slider-row">
               <span>Today 峰值</span>
               <input type="range" id="dbg_studio_cur" min="0" max="100" step="0.5" value="8" />
@@ -538,10 +535,12 @@
       </section>
     </div>
   </main>
+  <div id="settingToast" role="status" hidden></div>
 </div>
 
 <script src="scripts/common.js"></script>
 <script src="scripts/glass.js"></script>
+<script src="scripts/settings/platforms.js"></script>
 <script src="scripts/settings/core.js"></script>
 </body>
 </html>

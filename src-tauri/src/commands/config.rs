@@ -74,12 +74,12 @@ pub(crate) fn save_config(
         .full_height
         .lock()
         .ok()
-        .map(|h| h.clamp(220.0, 580.0))
+        .map(|h| h.clamp(220.0, crate::MAX_FULL_H))
         .filter(|h| h.is_finite());
     new_config.full_height = old_cfg
         .full_height
         .filter(|h| h.is_finite())
-        .map(|h| h.clamp(220.0, 580.0))
+        .map(|h| h.clamp(220.0, crate::MAX_FULL_H))
         .or(live_full_h);
 
     if new_config.auto_start != old_cfg.auto_start
@@ -94,6 +94,22 @@ pub(crate) fn save_config(
     config::save_config(&state.data_dir, &new_config)?;
     if let Ok(mut g) = state.config.lock() {
         *g = new_config.clone();
+    }
+    let close_detail = state.active_detail_source.lock().is_ok_and(|mut active| {
+        if active.as_deref().is_some_and(|id| !crate::source_enabled(&new_config, id)) {
+            *active = None;
+            return true;
+        }
+        false
+    });
+    if close_detail {
+        let _ = window_ops::hide_detail_popup(&app);
+    }
+
+    if old_cfg.show_codex && !new_config.show_codex {
+        if let Ok(mut index) = state.codex_local.lock() {
+            *index = Default::default();
+        }
     }
 
     if !old_cfg.gemini_sync_enabled && new_config.gemini_sync_enabled {
@@ -219,14 +235,26 @@ pub(crate) fn save_config(
         && new_config.show_studio
         && !state.data_dir.join("aistudio_session.json").is_file();
 
+    let mut backfill_mask = 0;
     if (need_gem_backfill || need_ag_gem_backfill || need_ag_cg_backfill || need_studio_backfill)
-        && state.data_dir.join("browser_profile").is_dir()
+        && crate::cdp::has_login_cookies(&state.data_dir)
     {
+        backfill_mask = enabled_refresh_mask(&new_config);
+    }
+    if new_config.show_codex && !old_cfg.show_codex {
+        backfill_mask |= crate::scheduler::TARGET_CODEX;
+    }
+    if (new_config.show_ag_gemini || new_config.show_ag_cg)
+        && (new_config.prefer_agy_cli != old_cfg.prefer_agy_cli
+            || (new_config.prefer_agy_cli && (need_ag_gem_backfill || need_ag_cg_backfill)))
+    {
+        backfill_mask |= crate::scheduler::TARGET_AGY;
+    }
+    if backfill_mask != 0 {
         let app_bg = app.clone();
         let state_bg = Arc::clone(&*state);
-        let backfill_mask = enabled_refresh_mask(&new_config);
         tauri::async_runtime::spawn(async move {
-            let _ = run_refresh_inner(&app_bg, &state_bg, backfill_mask, false).await;
+            let _ = run_refresh_inner(&app_bg, &state_bg, backfill_mask, true).await;
         });
     }
 

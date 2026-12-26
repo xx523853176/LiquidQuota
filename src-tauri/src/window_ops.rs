@@ -674,10 +674,10 @@ pub(crate) fn refresh_popup_window_geometry_and_style(
     let _ = (mat, scheme);
 }
 
-fn build_settings_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+pub(crate) fn build_settings_window(app: &AppHandle, preview: bool) -> Result<WebviewWindow, String> {
     let sw = 468.0_f64;
     let sh = 468.0_f64;
-    let pos_opt = compute_adjacent_window_pos(app, sw, sh);
+    let pos_opt = if preview { None } else { compute_adjacent_window_pos(app, sw, sh) };
 
     let mut builder = tauri::WebviewWindowBuilder::new(
         app,
@@ -729,7 +729,7 @@ pub(crate) fn open_settings_window_inner(app: &AppHandle) -> Result<(), String> 
         return Ok(());
     }
 
-    build_settings_window(app)?;
+    build_settings_window(app, false)?;
     Ok(())
 }
 
@@ -776,15 +776,15 @@ pub(crate) fn compute_insights_size(app: &AppHandle) -> (f64, f64) {
     {
         let scale = mon.scale_factor();
         let wa = mon.work_area();
-        let max_w = ((wa.size.width as f64 / scale) * 0.90).max(900.0);
-        let max_h = ((wa.size.height as f64 / scale) * 0.90).max(640.0);
+        let max_w = (wa.size.width as f64 / scale * 0.94).max(1.0);
+        let max_h = (wa.size.height as f64 / scale * 0.94).max(1.0);
         iw = iw.min(max_w);
         ih = ih.min(max_h);
     }
     (iw, ih)
 }
 
-fn build_insights_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+fn build_insights_window(app: &AppHandle, pool: Option<&str>) -> Result<WebviewWindow, String> {
     let (iw, ih) = compute_insights_size(app);
     let pos_opt = compute_centered_window_pos(app, iw, ih);
 
@@ -795,7 +795,7 @@ fn build_insights_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     )
     .title("LiquidQuota · 用量洞察")
     .inner_size(iw, ih)
-    .min_inner_size(900.0, 680.0)
+    .min_inner_size(iw.min(900.0), ih.min(680.0))
     .resizable(true)
     .decorations(false)
     .transparent(true)
@@ -804,6 +804,12 @@ fn build_insights_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .shadow(false)
     .visible(false);
 
+    // First load has no event listener yet. Only pass a validated pool key.
+    if let Some(pool) = pool {
+        builder = builder.initialization_script(format!(
+            "window.__LQ_INITIAL_POOL__ = {};", serde_json::json!(pool)
+        ));
+    }
     if let Some((tx, ty)) = pos_opt {
         builder = builder.position(tx, ty);
     } else {
@@ -825,11 +831,15 @@ fn build_insights_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 }
 
 pub(crate) fn open_insights_window_inner(app: &AppHandle) -> Result<(), String> {
+    show_insights(app, None)
+}
+
+fn show_insights(app: &AppHandle, pool: Option<&str>) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("insights") {
         let is_vis = win.is_visible().unwrap_or(false);
-        let (iw, ih) = compute_insights_size(app);
-        refresh_popup_window_geometry_and_style(app, &win, iw, ih, true);
         if !is_vis {
+            let (iw, ih) = compute_insights_size(app);
+            refresh_popup_window_geometry_and_style(app, &win, iw, ih, true);
             let _ = app.emit_to("insights", "window-reopen", ());
         } else {
             let _ = win.unminimize();
@@ -839,13 +849,14 @@ pub(crate) fn open_insights_window_inner(app: &AppHandle) -> Result<(), String> 
         return Ok(());
     }
 
-    build_insights_window(app)?;
+    build_insights_window(app, pool)?;
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) async fn open_insights_window(app: AppHandle) -> Result<(), String> {
-    open_insights_window_inner(&app)
+pub(crate) async fn open_insights_window(app: AppHandle, pool: Option<String>) -> Result<(), String> {
+    let pool = pool.as_deref().filter(|id| matches!(*id, "ag_gem" | "ag_cg" | "wb" | "codex" | "gem"));
+    show_insights(&app, pool)
 }
 
 #[tauri::command]
@@ -865,6 +876,65 @@ pub(crate) fn reveal_insights_window(app: AppHandle, height: Option<f64>) -> Res
     Ok(())
 }
 
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+#[ignore = "requires a Windows desktop and WebView2"]
+fn detail_native_visibility_round_trip() {
+    let mut context = tauri::generate_context!();
+    context.config_mut().app.windows.clear();
+    let app = tauri::Builder::default().any_thread().build(context).unwrap();
+    let code = app.run_return(|app, event| {
+        if !matches!(event, tauri::RunEvent::Ready) {
+            return;
+        }
+        let profile = std::env::temp_dir().join(format!("lq-test-webview-{}", std::process::id()));
+        let win = tauri::WebviewWindowBuilder::new(
+            app,
+            "detail",
+            tauri::WebviewUrl::App("detail.html".into()),
+        )
+        .data_directory(profile)
+        .position(-16000.0, -16000.0)
+        .inner_size(386.0, 320.0)
+        .visible(false)
+        .focused(false)
+        .skip_taskbar(true)
+        .build()
+        .unwrap();
+        show_window_noactivate(&win, true);
+        win.hide().unwrap();
+        println!("Still visible after framework hide: {}", win.is_visible().unwrap());
+        for _ in 0..10 {
+            show_window_noactivate(&win, true);
+            if !win.is_visible().unwrap() {
+                app.exit(1);
+                return;
+            }
+            hide_detail_popup(app).unwrap();
+            if win.is_visible().unwrap() {
+                app.exit(2);
+                return;
+            }
+        }
+        app.exit(0);
+    });
+    assert_eq!(code, 0, "native detail popup visibility did not switch");
+}
+
+// The detail popup uses SW_SHOWNOACTIVATE. Tao can still cache it as hidden,
+// so WebviewWindow::hide alone may skip SW_HIDE. Pair the native calls on
+// the GUI thread for every dismissal, including same-source toggles.
+pub(crate) fn hide_detail_popup(app: &AppHandle) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("detail") else {
+        return Ok(());
+    };
+    app.run_on_main_thread(move || {
+        show_window_noactivate(&win, false);
+        let _ = win.emit_to("detail", "window-hidden", ());
+    })
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub(crate) fn hide_popup_window(
     app: AppHandle,
@@ -880,6 +950,7 @@ pub(crate) fn hide_popup_window(
         if let Ok(mut g) = state.active_detail_source.lock() {
             *g = None;
         }
+        return hide_detail_popup(&app);
     }
     if let Some(win) = app.get_webview_window(&label) {
         let _ = win.hide();

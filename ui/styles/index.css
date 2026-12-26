@@ -428,12 +428,6 @@
     white-space: nowrap;
     flex-shrink: 0;
   }
-  .peak-src-dot {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
   .peak-src-sep {
     color: var(--text-3);
   }
@@ -593,6 +587,7 @@
 
   /* WorkBuddy 积分摘要条（仅启用 WorkBuddy 时显示，与主源统一进度条风格） */
   .wb-mini {
+    cursor: pointer;
     position: relative;
     display: flex;
     flex-direction: column;
@@ -628,13 +623,6 @@
     justify-content: space-between;
     gap: 6px;
     min-width: 0;
-  }
-  .wb-mini-dot {
-    width: 5.5px;
-    height: 5.5px;
-    border-radius: 50%;
-    background: var(--c-wb);
-    flex-shrink: 0;
   }
   .wb-mini-name {
     font-size: 12px;
@@ -722,8 +710,8 @@
     margin-bottom: 6px;
     min-width: 0;
   }
-  .src-name-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 0; }
-  .src-dot { width: 5.5px; height: 5.5px; border-radius: 50%; flex-shrink: 0; }
+  .src-name-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 64%; flex-shrink: 0; }
+  .src-name { overflow:hidden; text-overflow:ellipsis; }
   .src-name { font-size: 12px; font-weight: 600; color: var(--text-1); white-space: nowrap; }
   .src-head-right {
     display: flex;
@@ -733,7 +721,7 @@
     min-width: 0;
     flex: 1 1 auto;
   }
-  .src-hint { font-size: 9.5px; font-weight: 500; color: var(--text-3); white-space: nowrap; flex-shrink: 0; }
+  .src-hint { font-size: 10px; font-weight: 650; max-width: 68px; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); white-space: nowrap; flex-shrink: 0; }
   .src-hint:empty { display: none; }
   .src-work-pill {
     display: inline-flex;
@@ -748,7 +736,7 @@
     color: var(--text-2);
     font-family: var(--pill-font);
     font-variant-numeric: tabular-nums;
-    font-size: 9.2px;
+    font-size: 10px;
     font-weight: 600;
     white-space: nowrap;
     max-width: 100%;
@@ -936,7 +924,7 @@
   .dock-item.is-stale .dock-ring svg { opacity: 0.45; filter: saturate(0.35); }
   .dock-item.is-stale .dock-pct,
   .dock-item.is-stale .dock-pct-dual { opacity: 0.62; }
-  .dock-item.is-stale .dock-work-gem {
+  .dock-item.stale-indicator .dock-work-gem {
     top: -3px;
     right: -3px;
     width: 11px;
@@ -954,8 +942,8 @@
     line-height: 1;
     animation: gemWarnPulse 2.0s ease-in-out infinite;
   }
-  .dock-item.is-stale .dock-work-gem::before { content: "!"; }
-  .dock-item.is-stale.stale-auth .dock-work-gem {
+  .dock-item.stale-indicator .dock-work-gem::before { content: "!"; }
+  .dock-item.stale-indicator.stale-auth .dock-work-gem {
     background: #F43F5E;
     color: #FFFFFF;
     box-shadow: 0 0 6px rgba(244, 63, 94, 0.90);
@@ -1098,6 +1086,8 @@
     border-radius: 50%;
     flex-shrink: 0;
   }
+  .wp-dot.done { background:#4ADE80; box-shadow:0 0 4px rgba(74,222,128,.65); animation:none; }
+  body.native-backdrop.native-light .wp-dot.done, body:not(.native-backdrop).lg-light .wp-dot.done { background:#16A34A; }
   .wp-dot.run {
     background: #4ADE80;
     box-shadow: 0 0 4px rgba(74, 222, 128, 0.78);
@@ -1196,6 +1186,7 @@
   .notch-pill[data-src-id="gem"] .notch-wk-bar { background: rgba(91, 155, 255, 0.24); }
   .notch-pill[data-src-id="ag_gem"] .notch-wk-bar { background: rgba(157, 123, 255, 0.24); }
   .notch-pill[data-src-id="ag_cg"] .notch-wk-bar { background: rgba(240, 106, 158, 0.24); }
+  .notch-pill[data-src-id="codex"] .notch-wk-bar { background: color-mix(in srgb, var(--c-codex) 24%, transparent); }
   .notch-pill[data-src-id="studio"] .notch-wk-bar { background: rgba(52, 199, 138, 0.24); }
   .notch-pill[data-src-id="wb"] .notch-wk-bar { background: rgba(46, 209, 178, 0.24); }
   body.native-backdrop.native-light .notch-wk-bar,
@@ -1261,7 +1252,7 @@
   }
   .notch-pill.is-stale .notch-short,
   .notch-pill.is-stale b { opacity: 0.62; }
-  .notch-pill.is-stale .notch-dot {
+  .notch-pill.stale-indicator .notch-dot {
     width: 11px;
     height: 11px;
     opacity: 1 !important;
@@ -1277,8 +1268,8 @@
     line-height: 1;
     animation: notchLedWarnPulse 2.0s ease-in-out infinite;
   }
-  .notch-pill.is-stale .notch-dot::before { content: "!"; }
-  .notch-pill.is-stale.stale-auth .notch-dot {
+  .notch-pill.stale-indicator .notch-dot::before { content: "!"; }
+  .notch-pill.stale-indicator.stale-auth .notch-dot {
     background: #F43F5E;
     color: #FFFFFF;
     box-shadow: 0 0 6px rgba(244, 63, 94, 0.90);

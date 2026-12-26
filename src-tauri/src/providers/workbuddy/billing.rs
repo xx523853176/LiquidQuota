@@ -17,7 +17,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 pub const WB_ORIGIN: &str = "https://www.workbuddy.cn";
 const WB_LOGIN_URL: &str = "https://www.workbuddy.cn/profile/plans-usage";
-const SESSION_FILE: &str = "wb_billing_session.json";
+pub(crate) const SESSION_FILE: &str = "wb_billing_session.json";
 const CACHE_FILE: &str = "wb_billing.json";
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 
@@ -165,7 +165,10 @@ pub fn load_cached_billing(data_dir: &Path) -> WbBilling {
     let Ok(text) = fs::read_to_string(cache_path(data_dir)) else {
         return WbBilling::default();
     };
-    serde_json::from_str::<WbBilling>(&text).unwrap_or_default()
+    let mut billing = serde_json::from_str::<WbBilling>(&text).unwrap_or_default();
+    // Historical balances survive a local sign-out, authentication does not.
+    billing.logged_in &= has_saved_session(data_dir);
+    billing
 }
 
 pub fn has_saved_session(data_dir: &Path) -> bool {
@@ -174,6 +177,7 @@ pub fn has_saved_session(data_dir: &Path) -> bool {
 
 fn save_billing(data_dir: &Path, billing: &WbBilling) {
     let _ = atomic_write_json(&cache_path(data_dir), billing);
+    crate::quota_log::forecast::record_billing(data_dir, billing);
 }
 
 fn load_session(data_dir: &Path) -> Option<WbSession> {
@@ -920,7 +924,9 @@ async fn exec_wb_req_with_fallback(
 pub async fn fetch_billing(
     client_lock: &Arc<AsyncMutex<reqwest::Client>>,
     data_dir: &Path,
+    progress: crate::sync_progress::Reporter,
 ) -> Result<WbBilling, String> {
+    progress("wb", "检查登录");
     let Some(mut sess) = load_session(data_dir) else {
         return Err("尚未登录 WorkBuddy 账号".to_string());
     };
@@ -965,6 +971,7 @@ pub async fn fetch_billing(
         ),
     };
 
+    progress("wb", "读取积分余额");
     let (sum_status, sum_text, mut any_cookies_changed) = exec_wb_req_with_fallback(
         client_lock,
         &summary_req_val,
@@ -976,6 +983,7 @@ pub async fn fetch_billing(
     let summary = validate_wb_response(sum_status, &sum_text, false)?;
 
     let paid = if paid_req_val.is_object() {
+        progress("wb", "读取付费批次");
         match exec_wb_req_with_fallback(
             client_lock,
             &paid_req_val,
@@ -995,6 +1003,7 @@ pub async fn fetch_billing(
     };
 
     let free = if free_req_val.is_object() {
+        progress("wb", "读取赠送批次");
         match exec_wb_req_with_fallback(
             client_lock,
             &free_req_val,
@@ -1482,6 +1491,7 @@ where
                     save_session_struct(data_dir, &sess)?;
 
                     let billing = build_billing(&summary_data, &paid_data, &free_data, now_secs());
+                    crate::quota_log::forecast::boundary(data_dir, "wb", billing.updated_at);
                     save_billing(data_dir, &billing);
                     return Ok(WbLoginOutcome::Captured(billing));
                 }

@@ -3,7 +3,7 @@
 //!
 //! 进度交给主循环 5s 轮询调用一次，不做高频 Hook。
 
-use crate::scheduler::{TARGET_AGY, TARGET_GEM, TARGET_STUDIO};
+use crate::scheduler::{TARGET_AGY, TARGET_CODEX, TARGET_GEM, TARGET_STUDIO};
 
 #[derive(Clone, Debug, Default)]
 pub struct FgWindow {
@@ -195,6 +195,9 @@ pub fn match_window(fg: &FgWindow) -> u8 {
     let mut mask = 0u8;
     let exe = fg.exe_name.to_ascii_lowercase();
     let path = fg.exe_path.to_ascii_lowercase();
+    if exe == "codex.exe" {
+        return TARGET_CODEX;
+    }
     let is_browser = is_browser_exe(&exe);
 
     // Gemini 桌面客户端：进程名 gemini*.exe 且路径位于 \Google\Gemini\

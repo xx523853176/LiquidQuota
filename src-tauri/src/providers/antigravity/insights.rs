@@ -75,7 +75,7 @@ impl super::LocalTelemetry {
                 total_drops = total_drops.saturating_add(1);
             }
             let ev_usd = estimate_event_usd_with_pricing(
-                &self.pricing,
+                self.pricing.at(ev.ts),
                 &ev.model,
                 ev.input_tokens,
                 ev.cache_read_tokens,
@@ -87,14 +87,16 @@ impl super::LocalTelemetry {
                 latest_ev = Some(ev);
             }
 
-            let agg = by_model.entry(ev.model.clone()).or_insert_with(|| ModelAgg {
-                pool: ev.pool.clone(),
-                turns: 0,
-                input: 0,
-                cache: 0,
-                output: 0,
-                usd: 0.0,
-            });
+            let agg = by_model
+                .entry(ev.model.clone())
+                .or_insert_with(|| ModelAgg {
+                    pool: ev.pool.clone(),
+                    turns: 0,
+                    input: 0,
+                    cache: 0,
+                    output: 0,
+                    usd: 0.0,
+                });
             agg.turns = agg.turns.saturating_add(1);
             agg.input = agg.input.saturating_add(ev.input_tokens);
             agg.cache = agg.cache.saturating_add(ev.cache_read_tokens);
@@ -115,8 +117,8 @@ impl super::LocalTelemetry {
             }
         }
 
-        let base_gem = self.pool_base_tpp("ag_gem");
-        let base_cg = self.pool_base_tpp("ag_cg");
+        let gem = self.window_rates("ag_gem", false, now);
+        let cg = self.window_rates("ag_cg", false, now);
 
         let mut models: Vec<ModelTelemetryRow> = by_model
             .into_iter()
@@ -135,15 +137,12 @@ impl super::LocalTelemetry {
                     Some(c) => (None, c.samples),
                     None => (None, 0),
                 };
-                let pool_base = if agg.pool == "ag_cg" {
-                    base_cg
-                } else {
-                    base_gem
-                };
+                let rates = if agg.pool == "ag_cg" { &cg } else { &gem };
+                let joint = rates.inferred.get(&model_id);
+                let tokens_per_pct = tokens_per_pct.or_else(|| joint.map(|j| j.tpp));
+                let pool_base = rates.base.as_ref().map(|(tpp, _)| *tpp);
                 let est_multiplier = match (pool_base, tokens_per_pct) {
-                    (Some(base), Some(tpp)) if base > 0.0 && tpp > 0.0 => {
-                        Some((base / tpp).max(1.0))
-                    }
+                    (Some(base), Some(tpp)) if base > 0.0 && tpp > 0.0 => Some(base / tpp),
                     _ => None,
                 };
                 ModelTelemetryRow {
@@ -236,7 +235,7 @@ impl super::LocalTelemetry {
             "cycle_5h" | "5h" => Some(now - FIVE_HOURS_SECS),
             "today" => Some(today_start_unix_secs()),
             "cycle_7d" | "week" => Some(now - 7.0 * 86_400.0),
-            "month" => Some(now - 30.0 * 86_400.0),
+            "month" => calendar_start(month_start_ymd()),
             _ => None,
         };
         let ymd_cutoff = match norm_win {
@@ -299,7 +298,7 @@ impl super::LocalTelemetry {
                         a.drops = a.drops.saturating_add(1);
                     }
                     a.usd += estimate_event_usd_with_pricing(
-                        &self.pricing,
+                        self.pricing.at(ev.ts),
                         &ev.model,
                         ev.input_tokens,
                         ev.cache_read_tokens,
@@ -446,7 +445,19 @@ impl super::LocalTelemetry {
                 if norm_pool != "all" {
                     if let Some(rst) = pool_resets.get(norm_pool).and_then(|r| r.0) {
                         if rst > now {
-                            (Some((rst - FIVE_HOURS_SECS).min(now)), true)
+                            (
+                                Some(
+                                    crate::quota_log::forecast::agy_start(
+                                        &self.data_dir,
+                                        norm_pool,
+                                        0,
+                                        rst,
+                                    )
+                                    .unwrap_or(rst - FIVE_HOURS_SECS)
+                                    .min(now),
+                                ),
+                                true,
+                            )
                         } else {
                             (Some(now - FIVE_HOURS_SECS), false)
                         }
@@ -463,7 +474,19 @@ impl super::LocalTelemetry {
                 if norm_pool != "all" {
                     if let Some(rst) = pool_resets.get(norm_pool).and_then(|r| r.1) {
                         if rst > now {
-                            (Some((rst - 7.0 * 86_400.0).min(now)), true)
+                            (
+                                Some(
+                                    crate::quota_log::forecast::agy_start(
+                                        &self.data_dir,
+                                        norm_pool,
+                                        1,
+                                        rst,
+                                    )
+                                    .unwrap_or(rst - 7. * 86_400.)
+                                    .min(now),
+                                ),
+                                true,
+                            )
                         } else {
                             (Some(now - 7.0 * 86_400.0), false)
                         }
@@ -475,7 +498,8 @@ impl super::LocalTelemetry {
                 }
             }
             "week" => (Some(now - 7.0 * 86_400.0), false),
-            "month" => (Some(now - 30.0 * 86_400.0), false),
+            "month" => (calendar_start(month_start_ymd()), false),
+            "year" => (calendar_start(year_start_ymd()), false),
             _ => (None, false),
         };
 
@@ -504,13 +528,7 @@ impl super::LocalTelemetry {
         let mut total_usd = 0.0_f64;
         let mut active_secs = 0u64;
 
-        let sessions = self.build_session_flows(
-            norm_pool,
-            match norm_win {
-                "cycle_5h" | "5h" | "today" | "cycle_7d" | "week" => event_cutoff,
-                _ => None,
-            },
-        );
+        let sessions = self.build_session_flows(norm_pool, event_cutoff);
         let task_count = sessions.len() as u32;
 
         if matches!(norm_win, "cycle_5h" | "5h" | "today" | "cycle_7d" | "week") {
@@ -528,21 +546,23 @@ impl super::LocalTelemetry {
                     total_drops = total_drops.saturating_add(1);
                 }
                 let usd = estimate_event_usd_with_pricing(
-                    &self.pricing,
+                    self.pricing.at(ev.ts),
                     &ev.model,
                     ev.input_tokens,
                     ev.cache_read_tokens,
                     ev.output_tokens,
                 );
                 total_usd += usd;
-                let agg = by_model.entry(ev.model.clone()).or_insert_with(|| ModelAgg {
-                    pool: ev.pool.clone(),
-                    turns: 0,
-                    input: 0,
-                    cache: 0,
-                    output: 0,
-                    usd: 0.0,
-                });
+                let agg = by_model
+                    .entry(ev.model.clone())
+                    .or_insert_with(|| ModelAgg {
+                        pool: ev.pool.clone(),
+                        turns: 0,
+                        input: 0,
+                        cache: 0,
+                        output: 0,
+                        usd: 0.0,
+                    });
                 agg.turns = agg.turns.saturating_add(1);
                 agg.input = agg.input.saturating_add(ev.input_tokens);
                 agg.cache = agg.cache.saturating_add(ev.cache_read_tokens);
@@ -578,14 +598,16 @@ impl super::LocalTelemetry {
                 active_secs = active_secs.saturating_add(rec.active_secs);
                 total_drops = total_drops.saturating_add(rec.cache_drop_count);
                 total_usd += rec.equiv_usd;
-                let agg = by_model.entry(rec.model.clone()).or_insert_with(|| ModelAgg {
-                    pool: rec.pool.clone(),
-                    turns: 0,
-                    input: 0,
-                    cache: 0,
-                    output: 0,
-                    usd: 0.0,
-                });
+                let agg = by_model
+                    .entry(rec.model.clone())
+                    .or_insert_with(|| ModelAgg {
+                        pool: rec.pool.clone(),
+                        turns: 0,
+                        input: 0,
+                        cache: 0,
+                        output: 0,
+                        usd: 0.0,
+                    });
                 agg.turns = agg.turns.saturating_add(rec.turns);
                 agg.input = agg.input.saturating_add(rec.input_tokens);
                 agg.cache = agg.cache.saturating_add(rec.cache_read_tokens);
@@ -603,8 +625,10 @@ impl super::LocalTelemetry {
             ymd_cutoff.as_deref(),
         );
 
-        let base_gem_info = self.pool_base_info("ag_gem");
-        let base_cg_info = self.pool_base_info("ag_cg");
+        let gem = self.window_rates("ag_gem", false, now);
+        let cg = self.window_rates("ag_cg", false, now);
+        let gem_week = self.window_rates("ag_gem", true, now);
+        let cg_week = self.window_rates("ag_cg", true, now);
         let (pool_caps, pool_caps_weekly) = self.build_pool_caps_pair();
 
         let mut models: Vec<InsightModelRow> = by_model
@@ -620,11 +644,12 @@ impl super::LocalTelemetry {
                 let (tokens_per_pct, sample_count, weight_sample_count, solved_w, three_fit) =
                     match calib_entry {
                         Some(c) => {
-                            let tpp = if is_calib_ready(c.samples, c.sum_pct) && c.sum_weighted > 0.0 {
-                                Some(c.sum_weighted / c.sum_pct)
-                            } else {
-                                None
-                            };
+                            let tpp =
+                                if is_calib_ready(c.samples, c.sum_pct) && c.sum_weighted > 0.0 {
+                                    Some(c.sum_weighted / c.sum_pct)
+                                } else {
+                                    None
+                                };
                             let sw = solve_three_weights(&c.raw_obs);
                             let prior = lookup_model_rates(&self.pricing, &model_id);
                             let tf = fit_three_rates_with_prior(&c.raw_obs, prior);
@@ -642,19 +667,14 @@ impl super::LocalTelemetry {
                         None => (None, 0, 0, None, None),
                     };
 
-                let base_info = if agg.pool == "ag_cg" {
-                    &base_cg_info
-                } else {
-                    &base_gem_info
-                };
+                let rates = if agg.pool == "ag_cg" { &cg } else { &gem };
+                let joint = rates.inferred.get(&model_id);
+                let tokens_per_pct = tokens_per_pct.or_else(|| joint.map(|j| j.tpp));
+                let base_info = &rates.base;
                 let (est_multiplier, is_baseline) = match (base_info, tokens_per_pct) {
                     (Some((base_tpp, base_mid)), Some(tpp)) if *base_tpp > 0.0 && tpp > 0.0 => {
                         let is_base = *base_mid == model_id;
-                        let mult = if is_base {
-                            1.0
-                        } else {
-                            (*base_tpp / tpp).max(1.0)
-                        };
+                        let mult = if is_base { 1.0 } else { *base_tpp / tpp };
                         (Some(mult), is_base)
                     }
                     _ => (None, false),
@@ -674,32 +694,54 @@ impl super::LocalTelemetry {
                     fit_confidence,
                     fit_samples,
                     fit_mode,
-                ) = match three_fit {
-                    Some(tf) => {
-                        let (ipm, cpm, opm) = if tf.three_rate_reliable {
-                            (Some(tf.in_per_m), Some(tf.cache_per_m), Some(tf.out_per_m))
-                        } else {
-                            (None, None, None)
-                        };
-                        (
-                            ipm,
-                            cpm,
-                            opm,
-                            Some(tf.composite_per_m),
-                            Some(tf.r_squared),
-                            Some(tf.display_r_squared),
-                            tf.confidence,
-                            tf.sample_count,
-                            tf.fit_mode,
-                        )
-                    }
-                    None => (None, None, None, None, None, None, String::new(), 0, String::new()),
+                ) = match joint {
+                    Some(j) => (
+                        None,
+                        None,
+                        None,
+                        Some(STANDARD_WEIGHTED_PER_REAL * 1_000_000.0 / j.tpp),
+                        None,
+                        None,
+                        String::new(),
+                        j.count,
+                        "joint".to_string(),
+                    ),
+                    None => match three_fit {
+                        Some(tf) => {
+                            let (ipm, cpm, opm) = if tf.three_rate_reliable {
+                                (Some(tf.in_per_m), Some(tf.cache_per_m), Some(tf.out_per_m))
+                            } else {
+                                (None, None, None)
+                            };
+                            (
+                                ipm,
+                                cpm,
+                                opm,
+                                Some(tf.composite_per_m),
+                                Some(tf.r_squared),
+                                Some(tf.display_r_squared),
+                                tf.confidence,
+                                tf.sample_count,
+                                tf.fit_mode,
+                            )
+                        }
+                        None => (
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            String::new(),
+                            0,
+                            String::new(),
+                        ),
+                    },
                 };
 
                 let (in_rate, cache_read_rate, out_rate) =
                     model_rates_with_pricing(&self.pricing, &model_id);
-                let blended_usd_per_m =
-                    compute_composite_per_m(in_rate, cache_read_rate, out_rate);
+                let blended_usd_per_m = compute_composite_per_m(in_rate, cache_read_rate, out_rate);
 
                 let real_tokens_from_calib = |c: &ModelCalibEntry| -> Option<f64> {
                     let obs_pct: f64 = c
@@ -731,27 +773,37 @@ impl super::LocalTelemetry {
                             .filter(|c| is_calib_ready(c.samples, c.sum_pct))
                             .and_then(real_tokens_from_calib)
                     });
+                let price_since = self.pricing.model_since(&model_id, now);
                 let recalc_calib_usd_from_obs = |c: &ModelCalibEntry| -> Option<f64> {
                     if !c.raw_obs.is_empty() {
-                        let mut sum_usd = 0.0_f64;
-                        let mut sum_pct = 0.0_f64;
-                        for o in &c.raw_obs {
-                            if o.d_pct > 0.0 {
-                                let u = estimate_event_usd_with_pricing(
-                                    &self.pricing,
+                        let rows: Vec<_> = c
+                            .raw_obs
+                            .iter()
+                            .filter(|o| o.d_pct > 0. && o.ts >= price_since.max(now - 14. * 86400.))
+                            .map(|o| PoolCapSample {
+                                ts: o.ts,
+                                delta_pct: o.d_pct,
+                                delta_usd: estimate_event_usd_with_pricing(
+                                    self.pricing.at(o.ts),
                                     &model_id,
-                                    o.d_in.max(0.0).round() as u64,
-                                    o.d_cr.max(0.0).round() as u64,
-                                    o.d_out.max(0.0).round() as u64,
-                                );
-                                if u > 0.0 {
-                                    sum_usd += u;
-                                    sum_pct += o.d_pct;
-                                }
-                            }
+                                    o.d_in.max(0.).round() as u64,
+                                    o.d_cr.max(0.).round() as u64,
+                                    o.d_out.max(0.).round() as u64,
+                                ),
+                                ..Default::default()
+                            })
+                            .filter(|s| s.delta_usd > 0.)
+                            .collect();
+                        if let Some(v) =
+                            estimate_trimmed_pool_cap(&rows.iter().collect::<Vec<_>>(), false).1
+                        {
+                            return Some(v);
                         }
-                        if sum_usd > 0.0 && sum_pct >= 2.0 {
-                            return Some((sum_usd / sum_pct) * 100.0);
+                        let total: f64 = rows.iter().map(|r| r.delta_pct).sum();
+                        if total >= 2. {
+                            return Some(
+                                100. * rows.iter().map(|r| r.delta_usd).sum::<f64>() / total,
+                            );
                         }
                     }
                     None
@@ -760,16 +812,19 @@ impl super::LocalTelemetry {
                     if let Some(u) = recalc_calib_usd_from_obs(c) {
                         return Some(u);
                     }
-                    if c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0 {
+                    if price_since == 0. && c.sum_usd > 0.0 && c.sum_pct_usd >= 2.0 {
                         Some((c.sum_usd / c.sum_pct_usd) * 100.0)
                     } else {
                         None
                     }
                 };
                 let cap_5h_usd = cap_5h_tokens.and_then(|cap_tok| {
-                    if let Some(u) = calib_entry.and_then(recalc_calib_usd) {
+                    if let Some(u) = calib_entry
+                        .filter(|_| joint.is_none())
+                        .and_then(recalc_calib_usd)
+                    {
                         Some(u)
-                    } else if blended_usd_per_m > 0.0 {
+                    } else if price_since == 0. && blended_usd_per_m > 0.0 {
                         Some((cap_tok / 1_000_000.0) * blended_usd_per_m)
                     } else {
                         None
@@ -782,6 +837,9 @@ impl super::LocalTelemetry {
                 let resolve_7d_usd = |wc_opt: Option<&ModelCalibEntry>, tok7: f64| -> Option<f64> {
                     if let Some(u) = wc_opt.and_then(recalc_calib_usd_from_obs) {
                         return Some(u);
+                    }
+                    if price_since > 0. {
+                        return None;
                     }
                     let legacy_u = wc_opt.and_then(recalc_calib_usd);
                     if let (Some(u_leg), Some(rate_5h)) = (legacy_u, usd_per_m_from_5h) {
@@ -800,7 +858,7 @@ impl super::LocalTelemetry {
                     }
                     if let Some(rate_5h) = usd_per_m_from_5h {
                         Some((tok7 / 1_000_000.0) * rate_5h)
-                    } else if blended_usd_per_m > 0.0 {
+                    } else if price_since == 0. && blended_usd_per_m > 0.0 {
                         Some((tok7 / 1_000_000.0) * blended_usd_per_m)
                     } else {
                         None
@@ -835,7 +893,14 @@ impl super::LocalTelemetry {
                             .filter(|&k| k > 0.0)
                     });
                 let weekly_calib = self.get_model_calib(&agg.pool, &model_id, true);
-                let cap_7d_samples = weekly_calib.map_or(0, |wc| wc.samples);
+                let weekly_rates = if agg.pool == "ag_cg" {
+                    &cg_week
+                } else {
+                    &gem_week
+                };
+                let weekly_joint = weekly_rates.inferred.get(&model_id);
+                let cap_7d_samples = weekly_joint
+                    .map_or_else(|| weekly_calib.map_or(0, |wc| wc.samples), |j| j.count);
                 let prior_wk = lookup_model_rates(&self.pricing, &model_id);
                 let weekly_fit = weekly_calib
                     .filter(|wc| is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.samples >= 6)
@@ -845,13 +910,21 @@ impl super::LocalTelemetry {
                     let tok7 = (100.0 / wf.composite_per_m) * 1_000_000.0;
                     let usd7 = resolve_7d_usd(weekly_calib, tok7);
                     (Some(tok7), usd7, Some("direct".to_string()))
-                } else if let Some(wc) = weekly_calib
-                    .filter(|wc| is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.sum_weighted > 0.0)
-                {
-                    let tok7 = real_tokens_from_calib(wc)
-                        .unwrap_or_else(|| ((wc.sum_weighted / wc.sum_pct) * 100.0) / STANDARD_WEIGHTED_PER_REAL);
+                } else if let Some(wc) = weekly_calib.filter(|wc| {
+                    is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.sum_weighted > 0.0
+                }) {
+                    let tok7 = real_tokens_from_calib(wc).unwrap_or_else(|| {
+                        ((wc.sum_weighted / wc.sum_pct) * 100.0) / STANDARD_WEIGHTED_PER_REAL
+                    });
                     let usd7 = resolve_7d_usd(Some(wc), tok7);
                     (Some(tok7), usd7, Some("direct".to_string()))
+                } else if let Some(j) = weekly_joint {
+                    let tok7 = 100.0 * j.tpp / STANDARD_WEIGHTED_PER_REAL;
+                    (
+                        Some(tok7),
+                        resolve_7d_usd(None, tok7),
+                        Some("joint".to_string()),
+                    )
                 } else if let Some(k) = effective_ratio_k {
                     let tok7 = cap_5h_tokens.map(|c5| c5 * k);
                     let usd7 = cap_5h_usd.map(|u5| u5 * k);
@@ -865,7 +938,74 @@ impl super::LocalTelemetry {
                     (None, None, None)
                 };
 
+                let series = |entry: Option<&ModelCalibEntry>, week: bool| {
+                    let mut days = Vec::new();
+                    let Some(c) = entry else { return days };
+                    let caps = if week { &pool_caps_weekly } else { &pool_caps };
+                    let plan = caps.get(&agg.pool).map(|p| p.plan.as_str()).unwrap_or("");
+                    let mut by_day = BTreeMap::<String, usize>::new();
+                    let mut samples: Vec<_> = c
+                        .raw_obs
+                        .iter()
+                        .filter(|o| o.ts > 0. && o.ts <= now && o.d_pct > 0.)
+                        .map(|o| PoolCapSample {
+                            ts: o.ts,
+                            delta_pct: o.d_pct,
+                            delta_weighted: o.d_in + 0.1 * o.d_cr + 4. * o.d_out,
+                            delta_usd: estimate_event_usd_with_pricing(
+                                self.pricing.at(o.ts),
+                                &model_id,
+                                o.d_in.max(0.).round() as u64,
+                                o.d_cr.max(0.).round() as u64,
+                                o.d_out.max(0.).round() as u64,
+                            ),
+                            ..Default::default()
+                        })
+                        .collect();
+                    samples.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+                    for (i, s) in samples.iter().enumerate() {
+                        by_day.insert(unix_secs_to_ymd(s.ts), i + 1);
+                    }
+                    let mut prev = 0;
+                    for (date, end) in by_day {
+                        let ts = samples[end - 1].ts;
+                        let cutoff = self
+                            .pricing
+                            .model_since(&model_id, ts)
+                            .max(ts - 14. * 86400.);
+                        let obs: Vec<_> =
+                            samples[..end].iter().filter(|s| s.ts >= cutoff).collect();
+                        let count = end - prev;
+                        prev = end;
+                        if obs.len() < 5 {
+                            continue;
+                        }
+                        let (tok, usd) = estimate_trimmed_pool_cap(&obs, week);
+                        if tok.is_none() && usd.is_none() {
+                            continue;
+                        }
+                        days.push(DailyCapPoint {
+                            date_ymd: date,
+                            plan: plan.into(),
+                            samples: count as u32,
+                            window_samples: obs.len() as u32,
+                            est_capacity_tokens: tok.map(|v| v / STANDARD_WEIGHTED_PER_REAL),
+                            est_capacity_usd: usd,
+                        });
+                    }
+                    let key = format!("model:{}:{}:{}", agg.pool, week, model_id);
+                    crate::quota_log::ledger::restore_series(
+                        &self.data_dir,
+                        &key,
+                        plan,
+                        &unix_secs_to_ymd(now),
+                        &mut days,
+                    );
+                    days
+                };
                 InsightModelRow {
+                    daily_series: series(calib_entry, false),
+                    weekly_series: series(weekly_calib, true),
                     display_name: format_model_display_name(&model_id),
                     model_id,
                     pool: agg.pool,
@@ -898,12 +1038,16 @@ impl super::LocalTelemetry {
                     cap_7d_usd,
                     cap_7d_source,
                     cap_7d_samples,
-                    latest_obs_ts: calib_entry.and_then(|c| {
-                        c.raw_obs
-                            .iter()
-                            .filter(|o| o.d_pct > 0.0 && o.ts > 0.0)
-                            .map(|o| o.ts)
-                            .fold(None, |acc: Option<f64>, t| Some(acc.map_or(t, |m| m.max(t))))
+                    latest_obs_ts: joint.map(|j| j.latest).or_else(|| {
+                        calib_entry.and_then(|c| {
+                            c.raw_obs
+                                .iter()
+                                .filter(|o| o.d_pct > 0.0 && o.ts > 0.0)
+                                .map(|o| o.ts)
+                                .fold(None, |acc: Option<f64>, t| {
+                                    Some(acc.map_or(t, |m| m.max(t)))
+                                })
+                        })
                     }),
                 }
             })
@@ -936,16 +1080,7 @@ impl super::LocalTelemetry {
         };
 
         let turn_details = {
-            let details_cutoff = match norm_win {
-                "year" => {
-                    let today = Local::now().date_naive();
-                    NaiveDate::from_ymd_opt(today.year(), 1, 1)
-                        .and_then(|d| d.and_hms_opt(0, 0, 0))
-                        .and_then(|ndt| Local.from_local_datetime(&ndt).earliest())
-                        .map(|dt| dt.timestamp() as f64)
-                }
-                _ => event_cutoff,
-            };
+            let details_cutoff = event_cutoff;
             let pool_opt = if norm_pool == "all" {
                 None
             } else {
@@ -990,7 +1125,7 @@ impl super::LocalTelemetry {
                     0.0
                 };
                 let usd = estimate_event_usd_with_pricing(
-                    &self.pricing,
+                    self.pricing.at(t.ts),
                     &t.model_id,
                     t.input_tokens,
                     t.cache_read_tokens,
@@ -1051,7 +1186,7 @@ impl super::LocalTelemetry {
                         0.0
                     };
                     let usd = estimate_event_usd_with_pricing(
-                        &self.pricing,
+                        self.pricing.at(ev.ts),
                         &ev.model,
                         ev.input_tokens,
                         ev.cache_read_tokens,
@@ -1078,8 +1213,7 @@ impl super::LocalTelemetry {
                 }
             }
 
-            let mut rows: Vec<InsightTurnRow> =
-                dedup.into_values().map(|(_, row)| row).collect();
+            let mut rows: Vec<InsightTurnRow> = dedup.into_values().map(|(_, row)| row).collect();
             rows.sort_by(|a, b| b.ts.partial_cmp(&a.ts).unwrap_or(std::cmp::Ordering::Equal));
             if rows.len() > 1000 {
                 rows.truncate(1000);
@@ -1184,7 +1318,7 @@ impl super::LocalTelemetry {
                     .saturating_add(b.cache_read_tokens)
                     .saturating_add(b.output_tokens);
                 b.equiv_usd += estimate_event_usd_with_pricing(
-                    &self.pricing,
+                    self.pricing.at(ev.ts),
                     &ev.model,
                     ev.input_tokens,
                     ev.cache_read_tokens,
@@ -1206,11 +1340,7 @@ impl super::LocalTelemetry {
                     let ym: String = rec.date_ymd.chars().take(7).collect();
                     (ym.clone(), ym.clone(), ym)
                 } else {
-                    let lbl = rec
-                        .date_ymd
-                        .get(5..)
-                        .unwrap_or(&rec.date_ymd)
-                        .to_string();
+                    let lbl = rec.date_ymd.get(5..).unwrap_or(&rec.date_ymd).to_string();
                     (rec.date_ymd.clone(), lbl, rec.date_ymd.clone())
                 };
                 let b = str_buckets.entry(key).or_insert_with(|| TrendBucket {
@@ -1258,8 +1388,7 @@ impl super::LocalTelemetry {
 
     pub fn export_data(&self, format: &str) -> Result<String, String> {
         let exports_dir = self.data_dir.join("exports");
-        fs::create_dir_all(&exports_dir)
-            .map_err(|e| format!("创建导出目录失败: {e}"))?;
+        fs::create_dir_all(&exports_dir).map_err(|e| format!("创建导出目录失败: {e}"))?;
         let ts_id = Local::now().format("%Y%m%d_%H%M%S").to_string();
         let fmt = format.trim().to_ascii_lowercase();
 

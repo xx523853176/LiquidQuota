@@ -87,6 +87,19 @@ const SCRAPE_JS: &str = r#"
     return null;
   };
 
+  // 账号旁的套餐徽标。不要把模型菜单中的 Pro 或「升级到 Ultra」当成当前订阅。
+  const readGeminiPlan = () => {
+    const labels = document.querySelectorAll(
+      '.mavatar-tier-label, .mavatar-user-info [data-test-id="tier-label"], [data-test-id="account-plan-badge"]'
+    );
+    for (const el of labels) {
+      const text = getLabel(el);
+      const tier = text.match(/^(?:Google AI\s+)?(Plus|Pro|Ultra|Free|免费版|Advanced)(?:\s*(?:plan|方案|套餐))?$/i);
+      if (tier) return tier[1].toUpperCase();
+    }
+    return '';
+  };
+
   const parseQuota = () => {
     const text = document.body ? document.body.innerText : '';
     const hasCn = text.includes('当前用量') && text.includes('每周限额');
@@ -106,6 +119,7 @@ const SCRAPE_JS: &str = r#"
 
     return {
       ok: true,
+      plan: readGeminiPlan() || accountPlan,
       currentPct: cPct ? Number(cPct[1]) : null,
       currentReset: (curBlock.match(resetRe) || [])[1]?.trim() || '',
       weeklyPct: wPct ? Number(wPct[1]) : null,
@@ -262,6 +276,7 @@ const SCRAPE_JS: &str = r#"
     }
   };
 
+  let accountPlan = readGeminiPlan();
   let modelInfo = null;
   try {
     let chatPicker = findPicker();
@@ -309,6 +324,7 @@ const SCRAPE_JS: &str = r#"
   } catch (e) {}
 
   for (let i = 0; i < 15; i++) {
+    if (!accountPlan) accountPlan = readGeminiPlan();
     if (location.hostname.includes('accounts.google.com')) {
       return { ok: false, error: '未登录，请先登录账号' };
     }
@@ -642,6 +658,13 @@ pub fn cleanup_orphan_headless(data_dir: &Path) {
     }
     #[cfg(not(target_os = "windows"))]
     let _ = data_dir;
+}
+
+// The profile directory survives clearing logins. Only try silent recovery
+// when the dedicated browser still has a cookie database.
+pub fn has_login_cookies(data_dir: &Path) -> bool {
+    let profile = data_dir.join("browser_profile/Default");
+    profile.join("Network/Cookies").is_file() || profile.join("Cookies").is_file()
 }
 
 pub fn has_profile_browser_running(data_dir: &Path) -> bool {
@@ -2038,6 +2061,7 @@ async fn calibrate_gemini_on_cdp(
     let mut wk_ts = parse_reset_datetime(&wk_rst);
     let mut cur_rem = String::new();
     let mut wk_rem = String::new();
+    let plan = dom.get("plan").and_then(Value::as_str).unwrap_or_default().to_owned();
     let gemini_models = dom
         .get("geminiModels")
         .filter(|v| v.is_object())
@@ -2168,6 +2192,7 @@ async fn calibrate_gemini_on_cdp(
             if let Some(obj) = sess.as_object_mut() {
                 obj.insert("cookies".to_string(), Value::Object(cookies));
                 obj.insert("fingerprint".to_string(), fp);
+                obj.insert("plan".to_string(), Value::String(plan.clone()));
                 obj.insert("captured_at".to_string(), Value::from(now_unix_secs()));
             }
             let _ = atomic_write_json(&data_dir.join("api_session.json"), &sess);
@@ -2198,6 +2223,7 @@ async fn calibrate_gemini_on_cdp(
         weekly_reset_ts: wk_ts,
         weekly_remaining: wk_rem,
         elapsed,
+        plan: Some(plan),
         gemini_models,
     })
 }
@@ -2807,11 +2833,13 @@ async fn run_batch_on_cdp<F>(
     on_progress: &F,
 ) -> CdpBatchResult
 where
-    F: Fn(&str) + Sync,
+    F: Fn(&'static str, &str) + Sync,
 {
     let gemini = if want_gem {
-        on_progress("1/3 正在校准 Gemini Web...");
-        Some(calibrate_gemini_on_cdp(cdp, data_dir, logs).await)
+        on_progress("gem", "校准网页");
+        let result = calibrate_gemini_on_cdp(cdp, data_dir, logs).await;
+        on_progress("gem", "等待本批完成");
+        Some(result)
     } else {
         None
     };
@@ -2819,11 +2847,13 @@ where
 
     let agy = if want_agy {
         if let Some(err) = &short_circuit_err {
+            on_progress("agy", "登录失效，跳过校准");
             logs.push("[agy] short_circuit=NEED_LOGIN".to_string());
             Some(Err(err.clone()))
         } else {
-            on_progress("2/3 正在校准 Antigravity...");
+            on_progress("agy", "校准网页");
             let res = Some(calibrate_agy_on_cdp(cdp, data_dir, logs).await);
+            on_progress("agy", "等待本批完成");
             if short_circuit_err.is_none() {
                 short_circuit_err = is_need_login_err(&res);
             }
@@ -2835,11 +2865,14 @@ where
 
     let studio = if want_studio {
         if let Some(err) = &short_circuit_err {
+            on_progress("studio", "登录失效，跳过校准");
             logs.push("[studio] short_circuit=NEED_LOGIN".to_string());
             Some(Err(err.clone()))
         } else {
-            on_progress("3/3 正在校准 AI Studio...");
-            Some(calibrate_studio_on_cdp(cdp, data_dir, logs).await)
+            on_progress("studio", "校准网页");
+            let result = calibrate_studio_on_cdp(cdp, data_dir, logs).await;
+            on_progress("studio", "等待本批完成");
+            Some(result)
         }
     } else {
         None
@@ -2877,15 +2910,6 @@ fn batch_error_result(
     }
 }
 
-pub async fn calibrate_batch_cdp(
-    data_dir: &Path,
-    want_gem: bool,
-    want_agy: bool,
-    want_studio: bool,
-) -> CdpBatchResult {
-    calibrate_batch_cdp_with_progress(data_dir, want_gem, want_agy, want_studio, &|_| {}).await
-}
-
 pub async fn calibrate_batch_cdp_with_progress<F>(
     data_dir: &Path,
     want_gem: bool,
@@ -2894,7 +2918,7 @@ pub async fn calibrate_batch_cdp_with_progress<F>(
     on_progress: &F,
 ) -> CdpBatchResult
 where
-    F: Fn(&str) + Sync,
+    F: Fn(&'static str, &str) + Sync,
 {
     let mut logs = vec![format!(
         "[batch] mode=headless want_gem={want_gem} want_agy={want_agy} want_studio={want_studio}"
@@ -2908,7 +2932,9 @@ where
         };
     }
 
-    on_progress("正在启动后台浏览器...");
+    for (id, selected) in [("gem", want_gem), ("agy", want_agy), ("studio", want_studio)] {
+        if selected { on_progress(id, "启动校准浏览器"); }
+    }
     cleanup_orphan_headless(data_dir);
     tokio::time::sleep(Duration::from_millis(150)).await;
 
@@ -2953,6 +2979,9 @@ where
         }
     };
 
+    for (id, selected) in [("gem", want_gem), ("agy", want_agy), ("studio", want_studio)] {
+        if selected { on_progress(id, "等待网页校准"); }
+    }
     let result = run_batch_on_cdp(
         &mut cdp,
         data_dir,
@@ -3019,7 +3048,7 @@ pub async fn calibrate_on_existing_port(
         want_agy,
         want_studio,
         &mut logs,
-        &|_| {},
+        &|_, _| {},
     )
     .await;
     cdp.close().await;

@@ -30,6 +30,14 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Verify sidebar gaps, source toggles, drag handoff and detail focus
+        run: node --test tests/detail-gestures.test.cjs
+
+      - name: Verify native detail popup show and hide
+        working-directory: src-tauri
+        timeout-minutes: 20
+        run: cargo test --locked detail_native_visibility_round_trip -- --ignored --nocapture
+
       - name: Build Release binary
         working-directory: src-tauri
         run: |

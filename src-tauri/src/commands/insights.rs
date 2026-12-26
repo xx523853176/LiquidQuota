@@ -1,3 +1,4 @@
+pub(crate) mod filtered;
 use crate::config;
 use crate::config::{AppConfig, QuotaSnapshot};
 use crate::current_snapshot;
@@ -42,13 +43,18 @@ pub(crate) fn get_telemetry_badges(
         .unwrap_or_default()
 }
 
-pub(crate) fn merge_gemini_desktop_live(
+pub(crate) fn merge_local_work(
     state: &AppState,
     summary: &mut local_telemetry::LiveWorkSummary,
 ) {
     if let Ok(gem) = state.gemini_desktop.lock() {
         if let Some(gem_pool) = gem.to_pool_live_state() {
             summary.by_source.insert("gem".to_string(), gem_pool);
+        }
+    }
+    if state.config.lock().is_ok_and(|cfg| cfg.show_codex) {
+        if let Some(live) = state.codex_local.lock().ok().and_then(|index| index.live.clone()) {
+            summary.by_source.insert("codex".to_string(), live);
         }
     }
 }
@@ -141,7 +147,7 @@ pub(crate) async fn get_live_work_summary(
             .lock()
             .map(|tel| tel.live_work_summary())
             .unwrap_or_default();
-        merge_gemini_desktop_live(&state_arc, &mut summary);
+        merge_local_work(&state_arc, &mut summary);
         summary
     })
     .await
@@ -346,6 +352,63 @@ pub(crate) fn export_telemetry_data(
         .lock()
         .map_err(|_| "遥测状态锁定失败".to_string())?;
     tel.export_data(&format)
+}
+
+#[tauri::command]
+pub(crate) async fn select_ag_baseline(
+    state: tauri::State<'_, Arc<AppState>>, pool: String, model: String, epoch: u32,
+) -> Result<(), String> {
+    let state = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        state.telemetry.lock().map_err(|_| "校准库不可用")?
+            .select_baseline(&state.data_dir, &pool, &model, epoch)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn get_codex_local_summary(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<providers::codex::local::Summary, String> {
+    let state = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        if !state.config.lock().map_err(|_| "配置不可用")?.show_codex {
+            return Ok(Default::default());
+        }
+        let mut summary = state.codex_local.lock().map_err(|_| "本地会话索引不可用")?.load()?;
+        summary.price_requests(&crate::pricing::load_pricing(&state.data_dir));
+        Ok(summary)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct CodexHistory {
+    labels: [Option<String>; 2],
+    updated_at: f64,
+    tracks: [Vec<[f64; 2]>; 2],
+    changes: Option<[usize; 2]>,
+}
+
+// Curves and full-resolution diagnostics have different retention and precision.
+#[tauri::command]
+pub(crate) async fn get_codex_history(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<CodexHistory, String> {
+    let state = Arc::clone(&*state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let c = state.cache.lock().map_err(|_| "额度暂不可用")?.codex.clone();
+        let tracks = {
+            let history = state.history.lock().map_err(|_| "额度历史暂不可用")?;
+            ["codex_5h", "codex_weekly"].map(|key| history.get(key).cloned().unwrap_or_default())
+        };
+        Ok(CodexHistory {
+            labels: [c.cur.map(|_| c.label(false)), c.wk.map(|_| c.label(true))],
+            updated_at: c.updated_at,
+            tracks,
+            changes: crate::quota_log::codex_changes(&state.data_dir, &c),
+        })
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

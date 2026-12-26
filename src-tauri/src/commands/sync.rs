@@ -5,13 +5,13 @@ use crate::providers::google_web as api_client;
 use crate::providers::workbuddy as workbuddy_billing;
 use crate::providers::workbuddy as workbuddy_telemetry;
 use crate::scheduler;
-use crate::scheduler::{TARGET_AGY, TARGET_GEM, TARGET_STUDIO};
+use crate::scheduler::{TARGET_AGY, TARGET_CODEX, TARGET_GEM, TARGET_STUDIO};
 use crate::window_ops;
 use crate::{
     clear_debug_mock_state, commit_snapshot, compute_dock_height, compute_notch_width,
     current_snapshot, drain_pending_refresh, edge_gap_for_material, enabled_refresh_mask,
     enabled_source_count, get_user_idle_secs, preserve_untargeted_channel_states,
-    record_refresh_outcome, record_telemetry_observations, reset_refresh_backoff,
+    record_refresh_outcome, reset_refresh_backoff,
     run_refresh_inner, shaped_for_mode, AppState, RefreshGuard, DOCK_W, FULL_W, NOTCH_H,
 };
 use serde::Serialize;
@@ -33,6 +33,11 @@ pub(crate) struct RefreshSchedStatus {
     mode: String,
     refresh_seconds: i64,
     pools: Vec<PoolRefreshStatus>,
+    progress: crate::sync_progress::Progress,
+    backoff_until_ts: f64,
+    codex_account: String,
+    google_login: bool,
+    wb_login: bool,
 }
 
 #[tauri::command]
@@ -45,12 +50,15 @@ pub(crate) fn get_refresh_sched_status(state: tauri::State<'_, Arc<AppState>>) -
     let idle = get_user_idle_secs();
 
     let mut pools = Vec::new();
+    let mut backoff_until_ts = 0.0;
     if let Ok(sched) = state.refresh_sched.lock() {
+        backoff_until_ts = sched.backoff_until_ts;
         let fg_mask = sched.last_fg_mask;
         for (target, id, family) in [
             (TARGET_GEM, "gem", "W"),
             (TARGET_AGY, "agy", "L"),
             (TARGET_STUDIO, "studio", "W"),
+            (TARGET_CODEX, "codex", "W"),
         ] {
             if enabled_mask & target == 0 {
                 continue;
@@ -110,6 +118,15 @@ pub(crate) fn get_refresh_sched_status(state: tauri::State<'_, Arc<AppState>>) -
         mode: mode.to_string(),
         refresh_seconds,
         pools,
+        backoff_until_ts,
+        progress: state.sync_progress.lock().map(|p| p.clone()).unwrap_or_default(),
+        codex_account: if enabled_mask & TARGET_CODEX != 0
+            && state.last_channels.lock().is_ok_and(|ch| ch.codex == "已直连" && ch.codex_err.is_empty())
+        {
+            state.cache.lock().map(|c| c.codex.account_hint.clone()).unwrap_or_default()
+        } else { String::new() },
+        google_login: state.login_watching.load(Ordering::SeqCst),
+        wb_login: state.wb_login_watching.load(Ordering::SeqCst),
     }
 }
 
@@ -168,13 +185,31 @@ pub(crate) async fn refresh_wb_billing(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<workbuddy_billing::WbBilling, String> {
+    sync_wb_billing(&app, &state, false).await
+}
+
+// Manual and periodic refresh share one writer and the same cache/event path.
+pub(crate) async fn sync_wb_billing(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    periodic: bool,
+) -> Result<workbuddy_billing::WbBilling, String> {
+    let _guard = state.wb_refresh_lock.try_lock().map_err(|_| "正在同步 WorkBuddy 积分")?;
+    if state.wb_login_watching.load(Ordering::SeqCst) {
+        return Err("正在登录 WorkBuddy，请等待登录完成".into());
+    }
+    if periodic && !workbuddy_billing::has_saved_session(&state.data_dir) {
+        return Err("尚未登录 WorkBuddy 账号".into());
+    }
     let data_dir = state.data_dir.clone();
-    match workbuddy_billing::fetch_billing(&state.http_client, &data_dir).await {
+    let progress = crate::sync_progress::reporter(app);
+    match workbuddy_billing::fetch_billing(&state.http_client, &data_dir, progress).await {
         Ok(b) => {
             if let Ok(mut g) = state.wb_billing.lock() {
                 *g = b.clone();
             }
             let _ = app.emit("wb-billing-updated", &b);
+            crate::sync_progress::finish(app, "wb", "积分已更新");
             Ok(b)
         }
         Err(e) => {
@@ -188,6 +223,7 @@ pub(crate) async fn refresh_wb_billing(
                 *g = next.clone();
             }
             let _ = app.emit("wb-billing-updated", &next);
+            crate::sync_progress::finish(app, "wb", if next.logged_in { "查询失败" } else { "需登录" });
             Err(e)
         }
     }
@@ -202,6 +238,12 @@ pub(crate) fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState
         .is_err()
     {
         return Ok(wait_msg);
+    }
+    // Block a new billing fetch before opening the browser. An already-running
+    // fetch must finish before we can replace its session.
+    if state.wb_refresh_lock.try_lock().is_err() {
+        state.wb_login_watching.store(false, Ordering::SeqCst);
+        return Err("WorkBuddy 积分正在同步，请稍后再登录".into());
     }
     let _ = app.emit("wb-login-status", "opening");
     let (child, port) = match workbuddy_billing::open_login_window(&state.data_dir) {
@@ -260,14 +302,27 @@ pub(crate) fn open_wb_login(app: AppHandle, state: tauri::State<'_, Arc<AppState
 #[tauri::command]
 pub(crate) async fn refresh_quota(
     app: AppHandle,
+    codex_only: Option<bool>,
+    source: Option<String>,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<QuotaSnapshot, String> {
-    reset_refresh_backoff(&state);
+    if codex_only != Some(true) && source.is_none() {
+        reset_refresh_backoff(&state);
+    }
     let mask = state
         .config
         .lock()
         .map(|c| enabled_refresh_mask(&c))
         .unwrap_or(0);
+    let mask = match source.as_deref() {
+        Some("gem") => mask & TARGET_GEM,
+        Some("agy") => mask & TARGET_AGY,
+        Some("studio") => mask & TARGET_STUDIO,
+        Some("codex") => mask & TARGET_CODEX,
+        Some(_) => return Err("未知数据源".into()),
+        None if codex_only == Some(true) => mask & TARGET_CODEX,
+        None => mask,
+    };
     Ok(run_refresh_inner(&app, &state, mask, true).await)
 }
 
@@ -580,11 +635,12 @@ pub(crate) fn apply_debug_work_state(
         if let Ok(mut g) = state.debug_work_override.lock() {
             *g = None;
         }
-        let real = state
+        let mut real = state
             .telemetry
             .lock()
             .map(|tel| tel.live_work_summary())
             .unwrap_or_default();
+        crate::merge_local_work(&state, &mut real);
         let _ = app.emit("work-status-updated", &real);
         return Ok(real);
     }
@@ -635,11 +691,12 @@ pub(crate) fn clear_debug_mock(
     }
     let _ = app.emit("glass-tuning-updated", Option::<serde_json::Value>::None);
     window_ops::close_debug_preview_windows(&app);
-    let real_work = state
+    let mut real_work = state
         .telemetry
         .lock()
         .map(|tel| tel.live_work_summary())
         .unwrap_or_default();
+    crate::merge_local_work(&state, &mut real_work);
     let _ = app.emit("work-status-updated", &real_work);
     let real_snap = current_snapshot(&state, Vec::new());
     let _ = app.emit("quota-updated", &real_snap);
@@ -673,23 +730,22 @@ async fn calibrate_all_inner(app: &AppHandle, state: &Arc<AppState>) -> QuotaSna
         .map(|g| g.clone())
         .unwrap_or_default();
 
+    let progress = crate::sync_progress::reporter(app);
     let mut snapshot = api_client::calibrate_all_cdp(
         &state.cdp_lock,
         &state.data_dir,
         &cfg,
         &mut cache,
         &mut history,
-        |msg| {
-            let _ = app.emit("calibrate-progress", msg);
-        },
+        |id, msg| progress(id, msg),
     )
     .await;
 
-    let targets = enabled_refresh_mask(&cfg);
+    let targets = enabled_refresh_mask(&cfg) & !TARGET_CODEX;
     preserve_untargeted_channel_states(state, &cache, &mut snapshot, targets);
     let agy_auth_alert = record_refresh_outcome(state, &cfg, &cache, &snapshot, targets, true);
-    record_telemetry_observations(app, state, &cfg, &cache, &snapshot);
     let committed = commit_snapshot(app, state, cache, history, snapshot, agy_auth_alert);
+    crate::sync_progress::finish_quota(app, targets, &committed);
     drop(guard);
     drain_pending_refresh(app, state);
     committed

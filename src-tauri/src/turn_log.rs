@@ -3,7 +3,7 @@
 //! 数据库：`data_dir/turns.db`（`turns` 单总表，永久保留、永不截断）
 //! 首次打开空库时自动只读导入旧版 `data_dir/turn_log/*.jsonl`（及 `turn_logs/*.jsonl`），绝不删除或改写旧文件。
 
-use crate::models::UnifiedTurn;
+use crate::models::{TokenUsage, UnifiedTurn};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -125,7 +125,7 @@ impl From<&AgTurnRecord> for UnifiedTurn {
 
 impl From<&WbTurnRecord> for UnifiedTurn {
     fn from(rec: &WbTurnRecord) -> Self {
-        let hit = rec.ch.min(rec.pi);
+        let usage = TokenUsage::from_prompt(rec.pi, rec.ch, rec.po);
         Self {
             ts: rec.ts,
             source: "workbuddy".to_string(),
@@ -135,9 +135,9 @@ impl From<&WbTurnRecord> for UnifiedTurn {
             workspace_name: String::new(),
             model_id: rec.m.clone(),
             display_name: rec.m.clone(),
-            input_tokens: rec.pi.saturating_sub(hit),
-            cache_read_tokens: hit,
-            output_tokens: rec.po,
+            input_tokens: usage.uncached,
+            cache_read_tokens: usage.cached,
+            output_tokens: usage.output,
             credits: Some(rec.cr),
             steps: rec.st,
             nominal_multiplier: rec.k,
@@ -288,7 +288,12 @@ fn turns_db_cache_key(data_dir: &Path) -> PathBuf {
     dir.join("turns.db")
 }
 
-fn open_turns_db(data_dir: &Path) -> Option<Arc<Mutex<Connection>>> {
+#[cfg(test)]
+pub(crate) fn close_test_db(dir:&Path) {
+    if let Some(pool)=TURNS_DB_POOL.get(){pool.lock().unwrap().remove(&turns_db_cache_key(dir));}
+}
+
+pub(crate) fn open_turns_db(data_dir: &Path) -> Option<Arc<Mutex<Connection>>> {
     if fs::create_dir_all(data_dir).is_err() {
         return None;
     }
@@ -778,6 +783,24 @@ mod tests {
         let path = dir.join(format!("{}_{}.jsonl", prefix, month_of_ts(ts)));
         let mut f = OpenOptions::new().create(true).append(true).open(&path).unwrap();
         writeln!(f, "{}", line).unwrap();
+    }
+
+    #[test]
+    fn token_units_agree_for_split_and_inclusive_prompts() {
+        let ag = UnifiedTurn::from(&AgTurnRecord {
+            i: 40, c: 60, o: 20, ..Default::default()
+        });
+        let wb = UnifiedTurn::from(&WbTurnRecord {
+            pi: 100, ch: 60, po: 20, ..Default::default()
+        });
+        for row in [ag, wb] {
+            assert_eq!((row.input_tokens, row.cache_read_tokens, row.output_tokens), (40, 60, 20));
+            assert_eq!(row.input_tokens + row.cache_read_tokens + row.output_tokens, 120);
+            assert_eq!(crate::analytics::weighted_equiv_tokens(
+                row.input_tokens, row.cache_read_tokens, row.output_tokens), 126.0);
+        }
+        let bad = TokenUsage::from_prompt(100, 150, 20);
+        assert_eq!((bad.uncached, bad.cached, bad.total()), (0, 100, 120));
     }
 
     #[test]

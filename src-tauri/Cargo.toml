@@ -1,12 +1,16 @@
 [package]
 name = "liquid_quota"
-version = "2.4.0"
+version = "2.5.0"
 description = "LiquidQuota 多源 AI 用量监控 (Tauri v2 + Rust)"
 edition = "2021"
 
 [[bin]]
 name = "LiquidQuota"
 path = "src/main.rs"
+
+[features]
+# 双击测试版时直接展示偏好设置，避免只看到控制台或屏幕边缘的挂件。
+settings-preview = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -41,6 +45,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Memory",
   "Win32_System_Registry",
   "Win32_System_Threading",
+  "Win32_Storage_Packaging_Appx",
   "Win32_UI_Controls",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",

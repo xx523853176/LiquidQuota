@@ -36,10 +36,12 @@ pub(super) fn simplify_model_short_name(model_id: &str) -> String {
 pub(super) fn map_tool_action_label(tools: &[String]) -> &'static str {
     if tools.iter().any(|t| t == "invoke_subagent") {
         "等子代理"
-    } else if tools
-        .iter()
-        .any(|t| matches!(t.as_str(), "run_command" | "send_command_input" | "command_status"))
-    {
+    } else if tools.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "run_command" | "send_command_input" | "command_status"
+        )
+    }) {
         "执行命令"
     } else if tools.iter().any(|t| {
         matches!(
@@ -52,12 +54,17 @@ pub(super) fn map_tool_action_label(tools: &[String]) -> &'static str {
         )
     }) {
         "修改代码"
-    } else if tools.iter().any(|t| t == "browser" || t.starts_with("browser_")) {
-        "网页检索"
     } else if tools
         .iter()
-        .any(|t| matches!(t.as_str(), "read_file" | "view_file" | "find_by_name" | "grep_search"))
+        .any(|t| t == "browser" || t.starts_with("browser_"))
     {
+        "网页检索"
+    } else if tools.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "read_file" | "view_file" | "find_by_name" | "grep_search"
+        )
+    }) {
         "检索代码"
     } else {
         "执行工具"
@@ -130,7 +137,7 @@ pub(super) fn derive_instance_work_state(
     };
 
     if r.last_event_type == "PLANNER_RESPONSE" && r.last_tool_names.is_empty() {
-        if idle_secs <= 60.0 {
+        if idle_secs <= super::WORK_DONE_SECS {
             return ("just_done".to_string(), "已完成".to_string(), state_secs);
         }
         return ("idle".to_string(), "已静默".to_string(), state_secs);
@@ -147,9 +154,17 @@ pub(super) fn derive_instance_work_state(
 
     if has_pending_tools {
         if r.last_tool_names.iter().any(|t| t == "ask_question") {
-            ("waiting_input".to_string(), "等待答复".to_string(), state_secs)
+            (
+                "waiting_input".to_string(),
+                "等待答复".to_string(),
+                state_secs,
+            )
         } else if r.last_tool_bypass_sandbox && idle_secs >= 2.0 {
-            ("waiting_approval".to_string(), "等待审批".to_string(), state_secs)
+            (
+                "waiting_approval".to_string(),
+                "等待审批".to_string(),
+                state_secs,
+            )
         } else {
             let approval_threshold = r
                 .last_tool_names
@@ -165,10 +180,7 @@ pub(super) fn derive_instance_work_state(
                     | "write_to_file"
                     | "replace_file_content"
                     | "multi_replace_file_content" => Some(4.0_f64),
-                    "run_command"
-                    | "browser"
-                    | "call_mcp_tool"
-                    | "send_command_input"
+                    "run_command" | "browser" | "call_mcp_tool" | "send_command_input"
                     | "command_status" => Some(15.0_f64),
                     _ => None,
                 })
@@ -282,8 +294,10 @@ impl super::LocalTelemetry {
                     } else {
                         0.0
                     };
-                    pool_cands.entry(pool.to_string()).or_default().push(
-                        SummaryCandidate {
+                    pool_cands
+                        .entry(pool.to_string())
+                        .or_default()
+                        .push(SummaryCandidate {
                             title: f.title.clone(),
                             work_state: inst.work_state.clone(),
                             action_label: inst.action_label.clone(),
@@ -291,16 +305,17 @@ impl super::LocalTelemetry {
                             burn_rate_tpm: rate,
                             error_streak: inst.error_streak,
                             model_id: mid,
-                        },
-                    );
+                        });
                 } else if f.instances.is_empty() && f.pool == pool {
                     let rate = if f.work_state == "running" {
                         f.burn_rate_tpm
                     } else {
                         0.0
                     };
-                    pool_cands.entry(pool.to_string()).or_default().push(
-                        SummaryCandidate {
+                    pool_cands
+                        .entry(pool.to_string())
+                        .or_default()
+                        .push(SummaryCandidate {
                             title: f.title.clone(),
                             work_state: f.work_state.clone(),
                             action_label: f.action_label.clone(),
@@ -308,8 +323,7 @@ impl super::LocalTelemetry {
                             burn_rate_tpm: rate,
                             error_streak: f.error_streak,
                             model_id: f.primary_model.clone(),
-                        },
-                    );
+                        });
                 }
             }
 
@@ -366,12 +380,7 @@ impl super::LocalTelemetry {
                         active_m,
                     )
                 } else {
-                    (
-                        "idle".to_string(),
-                        "已静默".to_string(),
-                        0,
-                        String::new(),
-                    )
+                    ("idle".to_string(), "已静默".to_string(), 0, String::new())
                 };
             let p_burn_rate_tpm = if p_run > 0 {
                 burn_5m_by_pool.get(pool).copied().unwrap_or(0) as f64 / 5.0
@@ -455,12 +464,7 @@ impl super::LocalTelemetry {
                     truncate_short_title(&top.title, 20),
                 )
             } else {
-                (
-                    "idle".to_string(),
-                    "已静默".to_string(),
-                    0,
-                    String::new(),
-                )
+                ("idle".to_string(), "已静默".to_string(), 0, String::new())
             };
 
         let tooltip_lines: Vec<String> = candidates
@@ -513,7 +517,11 @@ impl super::LocalTelemetry {
         cur
     }
 
-    pub(super) fn build_session_flows(&self, norm_pool: &str, cutoff_ts: Option<f64>) -> Vec<SessionFlowRow> {
+    pub(super) fn build_session_flows(
+        &self,
+        norm_pool: &str,
+        cutoff_ts: Option<f64>,
+    ) -> Vec<SessionFlowRow> {
         let now = now_unix_secs();
         let cutoff_5m = now - 300.0;
         let mut by_root: HashMap<String, Vec<&TokenEvent>> = HashMap::new();
@@ -545,6 +553,7 @@ impl super::LocalTelemetry {
             };
 
             struct SliceAgg {
+                usd: f64,
                 turns: u32,
                 inp: u64,
                 cr: u64,
@@ -636,6 +645,7 @@ impl super::LocalTelemetry {
                         ));
                     }
                     let s_agg = root_by_m.entry(ev.model.clone()).or_insert(SliceAgg {
+                        usd: 0.,
                         turns: 0,
                         inp: 0,
                         cr: 0,
@@ -644,6 +654,13 @@ impl super::LocalTelemetry {
                         last_ts: 0.0,
                     });
                     s_agg.turns = s_agg.turns.saturating_add(1);
+                    s_agg.usd += crate::pricing::estimate_event_usd_with_pricing(
+                        self.pricing.at(ev.ts),
+                        &ev.model,
+                        ev.input_tokens,
+                        ev.cache_read_tokens,
+                        ev.output_tokens,
+                    );
                     s_agg.inp = s_agg.inp.saturating_add(ev.input_tokens);
                     s_agg.cr = s_agg.cr.saturating_add(ev.cache_read_tokens);
                     s_agg.out = s_agg.out.saturating_add(ev.output_tokens);
@@ -699,6 +716,7 @@ impl super::LocalTelemetry {
                         ));
                     }
                     let m_agg = c_agg.by_model.entry(ev.model.clone()).or_insert(SliceAgg {
+                        usd: 0.,
                         turns: 0,
                         inp: 0,
                         cr: 0,
@@ -707,6 +725,13 @@ impl super::LocalTelemetry {
                         last_ts: 0.0,
                     });
                     m_agg.turns = m_agg.turns.saturating_add(1);
+                    m_agg.usd += crate::pricing::estimate_event_usd_with_pricing(
+                        self.pricing.at(ev.ts),
+                        &ev.model,
+                        ev.input_tokens,
+                        ev.cache_read_tokens,
+                        ev.output_tokens,
+                    );
                     m_agg.inp = m_agg.inp.saturating_add(ev.input_tokens);
                     m_agg.cr = m_agg.cr.saturating_add(ev.cache_read_tokens);
                     m_agg.out = m_agg.out.saturating_add(ev.output_tokens);
@@ -742,9 +767,7 @@ impl super::LocalTelemetry {
             pool_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             let pools_used: Vec<String> = pool_list.into_iter().map(|(p, _)| p).collect();
 
-            if norm_pool != "all"
-                && pool != norm_pool
-                && !pools_used.iter().any(|p| p == norm_pool)
+            if norm_pool != "all" && pool != norm_pool && !pools_used.iter().any(|p| p == norm_pool)
             {
                 continue;
             }
@@ -762,7 +785,11 @@ impl super::LocalTelemetry {
                         })
                         .map(|s| s.last_ctx)
                 })
-                .unwrap_or_else(|| last_ev.input_tokens.saturating_add(last_ev.cache_read_tokens));
+                .unwrap_or_else(|| {
+                    last_ev
+                        .input_tokens
+                        .saturating_add(last_ev.cache_read_tokens)
+                });
             let ctx_limit = infer_context_limit(&primary_model, &self.pricing);
             let ctx_pct =
                 ((primary_ctx as f64 / ctx_limit.max(1) as f64) * 100.0).clamp(0.0, 100.0);
@@ -801,13 +828,7 @@ impl super::LocalTelemetry {
                     } else {
                         0.0
                     };
-                    let equiv_usd = crate::pricing::estimate_event_usd_with_pricing(
-                        &self.pricing,
-                        &mid,
-                        s.inp,
-                        s.cr,
-                        s.out,
-                    );
+                    let equiv_usd = s.usd;
                     SessionModelSlice {
                         display_name: format_model_display_name(&mid),
                         role_label: if mid == primary_model {
@@ -855,7 +876,11 @@ impl super::LocalTelemetry {
                     derive_instance_work_state(c_rt, c_not_idle, c_blocked, c_agg.last_ts, now);
                 let c_active = matches!(
                     c_state.as_str(),
-                    "running" | "waiting_input" | "waiting_approval" | "possibly_stalled" | "stalled"
+                    "running"
+                        | "waiting_input"
+                        | "waiting_approval"
+                        | "possibly_stalled"
+                        | "stalled"
                 );
                 if c_active {
                     any_child_busy = true;
@@ -905,13 +930,7 @@ impl super::LocalTelemetry {
                         } else {
                             0.0
                         };
-                        let equiv_usd = crate::pricing::estimate_event_usd_with_pricing(
-                            &self.pricing,
-                            &mid,
-                            s.inp,
-                            s.cr,
-                            s.out,
-                        );
+                        let equiv_usd = s.usd;
                         SessionModelSlice {
                             display_name: format_model_display_name(&mid),
                             role_label: format!("{c_label} {c_short}"),
@@ -957,7 +976,11 @@ impl super::LocalTelemetry {
                     .into_iter()
                     .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
                     .map(|(p, _)| p)
-                    .or_else(|| c_models.first().map(|m| classify_model_pool(&m.model_id).to_string()))
+                    .or_else(|| {
+                        c_models
+                            .first()
+                            .map(|m| classify_model_pool(&m.model_id).to_string())
+                    })
                     .unwrap_or_else(|| pool.clone());
 
                 let c_tot = c_agg.inp.saturating_add(c_agg.cr).saturating_add(c_agg.out);
@@ -1133,7 +1156,9 @@ impl super::LocalTelemetry {
             };
 
             let flow_last_turn_hit_pct = root_last_turn_hit_pct.or_else(|| {
-                let d = last_ev.input_tokens.saturating_add(last_ev.cache_read_tokens);
+                let d = last_ev
+                    .input_tokens
+                    .saturating_add(last_ev.cache_read_tokens);
                 (d > 0).then(|| (last_ev.cache_read_tokens as f64 / d as f64) * 100.0)
             });
 
@@ -1231,8 +1256,8 @@ impl super::LocalTelemetry {
                 st.as_str(),
                 "running" | "waiting_input" | "waiting_approval" | "possibly_stalled" | "stalled"
             );
-            let recent_cache_drop =
-                rt.last_cache_drop_ts > 0.0 && (now - rt.last_cache_drop_ts) <= RECENT_CACHE_DROP_SECS;
+            let recent_cache_drop = rt.last_cache_drop_ts > 0.0
+                && (now - rt.last_cache_drop_ts) <= RECENT_CACHE_DROP_SECS;
             let ctx_limit = if mid.is_empty() {
                 infer_context_limit("system-aux", &self.pricing)
             } else {
