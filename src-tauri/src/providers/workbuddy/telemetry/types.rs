@@ -98,6 +98,12 @@ pub struct WbModelStat {
     pub fit_confidence: String,
     pub fit_samples: u32,
     pub fit_mode: String,
+    #[serde(default)]
+    pub validation_error: Option<f64>,
+    #[serde(default)]
+    pub validation_tested: usize,
+    #[serde(default)]
+    pub validation_min_samples: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]

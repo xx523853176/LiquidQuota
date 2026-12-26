@@ -52,6 +52,19 @@ function isWbRouteTierId(modelId) {
     || base === "极致" || base === "均衡" || base === "快速";
 }
 
+const isHollowPeriod = (sd) => Boolean(sd?.period === "7d" || sd?.hollow);
+
+window.renderSeriesLegendSwatch = function(sd) {
+  const color = sd?.color || "currentColor";
+  const isDashed = Boolean(sd?.isModel || sd?.dashed || sd?.dash || sd?.dashArray);
+  const isHollow = isHollowPeriod(sd);
+  const dashAttr = isDashed ? ' stroke-dasharray="3 2.5"' : "";
+  const circleAttr = isHollow
+    ? `fill="var(--card-bg, #ffffff)" stroke="${color}" stroke-width="1.8"`
+    : `fill="${color}"`;
+  return `<svg width="26" height="10" viewBox="0 0 26 10" class="legend-swatch" aria-hidden="true"><line x1="1" y1="5" x2="25" y2="5" stroke="${color}" stroke-width="2" stroke-linecap="butt"${dashAttr}/><circle cx="13" cy="5" r="2.8" ${circleAttr}/></svg>`;
+};
+
 function renderMultiSeriesHistoryChart(opts) {
   const {
     svgEl,
@@ -183,7 +196,7 @@ function renderMultiSeriesHistoryChart(opts) {
     if (dates.length === 1 && validPts.length === 1) {
       const pt = validPts[0];
       const isLow = Boolean(pt.lowSample);
-      const isHollow = Boolean(sd.dashed || isLow);
+      const isHollow = Boolean(isHollowPeriod(sd) || isLow);
       svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="6" fill="${sd.color}" opacity="${isLow ? "0.14" : "0.22"}"/>`;
       svgHtml += isHollow
         ? `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.4" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="${isLow ? "1.5" : "1.6"}" ${isLow ? 'opacity="0.78"' : ""}/>`
@@ -213,20 +226,22 @@ function renderMultiSeriesHistoryChart(opts) {
       if (run.length >= 2) {
         const sw = sd.strokeWidth || (sd.dashed ? 1.8 : 2.0);
         const cap = sd.lineCap || "round";
-        const dashAttr = sd.dashArray ? `stroke-dasharray="${sd.dashArray}" opacity="${sd.isModel ? "0.90" : "0.86"}"` : "";
+        const lineOp = sd.projected ? "0.52" : (sd.isModel ? "0.90" : "0.88");
+        const dashAttr = sd.dashArray ? `stroke-dasharray="${sd.dashArray}" opacity="${lineOp}"` : (sd.projected ? `opacity="${lineOp}"` : "");
         svgHtml += `<path d="${buildMonotoneCubicPath(run)}" fill="none" stroke="${sd.color}" stroke-width="${sw}" ${dashAttr} stroke-linecap="${cap}"/>`;
       }
     }
     for (const [a, b] of missingSegments) {
-      svgHtml += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${sd.color}" stroke-width="1.3" stroke-dasharray="2 3" opacity="0.55"/>`;
+      svgHtml += `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${sd.color}" stroke-width="1.3" stroke-dasharray="2 3" opacity="${sd.projected ? "0.38" : "0.55"}"/>`;
     }
+    const dotOpAttr = sd.projected ? ' opacity="0.60"' : "";
     for (const pt of validPts) {
       if (pt.lowSample) {
         svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="1.5" opacity="0.78"/>`;
-      } else if (sd.dashed) {
-        svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="1.4"/>`;
+      } else if (isHollowPeriod(sd)) {
+        svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="var(--pop-bg)" stroke="${sd.color}" stroke-width="1.4"${dotOpAttr}/>`;
       } else {
-        svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="${sd.color}" />`;
+        svgHtml += `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="2.6" fill="${sd.color}"${dotOpAttr}/>`;
       }
     }
   });
@@ -244,7 +259,8 @@ function renderMultiSeriesHistoryChart(opts) {
   const yBase = padT + plotH;
   svgHtml += `<line id="capHoverCross" x1="0" y1="${padT}" x2="0" y2="${yBase}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="2 2" opacity="0.65" style="display:none;"/>`;
   series.forEach((sd, idx) => {
-    svgHtml += `<circle id="capDot_${idx}" cx="0" cy="0" r="3.6" fill="${sd.dashed ? "var(--pop-bg)" : sd.color}" stroke="${sd.dashed ? sd.color : "#FFFFFF"}" stroke-width="1.4" style="display:none;"/>`;
+    const hollow = isHollowPeriod(sd);
+    svgHtml += `<circle id="capDot_${idx}" cx="0" cy="0" r="3.6" fill="${hollow ? "var(--pop-bg)" : sd.color}" stroke="${hollow ? sd.color : "#FFFFFF"}" stroke-width="1.4" style="display:none;"/>`;
   });
   svgHtml += `<rect id="capHitOverlay" x="${padL}" y="${padT}" width="${plotW}" height="${plotH + padB}" fill="transparent" style="cursor:crosshair;"/>`;
   svgEl.innerHTML = svgHtml;
@@ -290,6 +306,7 @@ function renderMultiSeriesHistoryChart(opts) {
     capCross.style.display = "";
 
     let ttRows = "";
+    const visibleItems = [];
     series.forEach((sd, idx) => {
       const dotEl = svgEl.querySelector(`#capDot_${idx}`);
       if (!sd.visible) {
@@ -301,7 +318,7 @@ function renderMultiSeriesHistoryChart(opts) {
       if (pv !== undefined && Number.isFinite(pv)) {
         if (dotEl) {
           const dotHollow = Boolean(
-            sd.dashed
+            isHollowPeriod(sd)
             || entry?.low_sample
             || (entry?.rate_quality && entry.rate_quality !== "measured"),
           );
@@ -314,13 +331,23 @@ function renderMultiSeriesHistoryChart(opts) {
       } else if (dotEl) {
         dotEl.style.display = "none";
       }
-      ttRows += renderTooltipRow(sd, entry, pv);
+      visibleItems.push({ sd, entry, pv, origIdx: idx });
+    });
+    visibleItems.sort((a, b) => {
+      const aValid = a.pv !== undefined && Number.isFinite(a.pv);
+      const bValid = b.pv !== undefined && Number.isFinite(b.pv);
+      if (aValid !== bValid) return aValid ? -1 : 1;
+      if (aValid && bValid && b.pv !== a.pv) return b.pv - a.pv;
+      return a.origIdx - b.origIdx;
+    });
+    visibleItems.forEach((item) => {
+      ttRows += renderTooltipRow(item.sd, item.entry, item.pv);
     });
 
     const rightHead = isPinned
       ? `<span style="display:inline-flex;align-items:center;gap:6px;"><span>${esc(tooltipHeaderRight)}</span><button type="button" class="tt-pin-close" id="btnCapTtUnpin" title="解除锁定 (Esc)" aria-label="关闭">×</button></span>`
       : `<span>${esc(tooltipHeaderRight)}</span>`;
-    const nextHtml = `<div class="tt-head"><span>${esc(best.dt)}</span>${rightHead}</div>${ttRows || `<div class="tt-row"><span>当日无样本</span><b>—</b></div>`}`;
+    const nextHtml = `<div class="tt-head"><span>${esc(best.dt)}</span>${rightHead}</div><div class="tt-rows">${ttRows || `<div class="tt-row"><span>当日无样本</span><b>—</b></div>`}</div>`;
     const sameContent = isRefreshRestore
       && capChartPinnedState
       && capChartPinnedState.lastHtml === nextHtml
@@ -432,7 +459,7 @@ function capacityControls(series, dayCount, fallbackTokens = false) {
     const on = capacityVisible(s);
     return `<button type="button" class="cap-leg-pill ${on?"on":""}" data-capseries="${esc(s.key)}" data-ismodel="${+s.isModel}" aria-pressed="${on}" title="${esc(s.tip || s.label)} · 单击切换，双击只看此线">
       <span style="color:${s.color};font-size:10px;">${on?"☑":"☐"}</span>
-      <svg width="24" height="6" viewBox="0 0 24 6" aria-hidden="true"><line x1="1" y1="3" x2="23" y2="3" stroke="${s.color}" stroke-width="${s.strokeWidth||1.8}" stroke-dasharray="${s.dashArray||"none"}" stroke-linecap="${s.lineCap||"round"}"/></svg>
+      ${window.renderSeriesLegendSwatch(s)}
       <span>${esc(s.label)}</span></button>`;
   }
   function row(label, items) {
@@ -458,6 +485,7 @@ function capacityControls(series, dayCount, fallbackTokens = false) {
   </div><div class="cap-leg-rows" id="capLegBar">
     ${row("池级线",series.filter(s=>!s.isModel))}
     ${row("单模型参考线",series.filter(s=>s.isModel))}
+    <div style="font-size:9.2px;color:var(--text-muted);text-align:right;line-height:1.4;">实线=池 · 虚线=模型 · 实心=5h · 空心=7d${series.some(s=>s.projected) ? " · 浅色线=随池换算（仅供参考）" : ""}</div>
   </div>`;
 }
 function bindCapacityControls(host, series, redraw) {
@@ -914,7 +942,7 @@ function renderHistoryTab(d) {
     const c7 = capsWk[pid] || {};
     baseDefs.push(
       { key: `${pid}_5h`, period: "5h", pid, label: `${meta.short} 5h`, symbol: "●", color: meta.color, dashed: false, dashArray: "", strokeWidth: 2.0, lineCap: "round", capObj: c5, labelOff: -6 },
-      { key: `${pid}_7d`, period: "7d", pid, label: `${meta.short} 7d`, symbol: "◌", color: meta.color, dashed: true, dashArray: "11 6", strokeWidth: 1.8, lineCap: "butt", capObj: c7, labelOff: 10 },
+      { key: `${pid}_7d`, period: "7d", pid, label: `${meta.short} 7d`, symbol: "◌", color: meta.color, dashed: false, dashArray: "", strokeWidth: 2.0, lineCap: "round", capObj: c7, labelOff: 10 },
     );
     const planSeen = new Map();
     const dated = [];
@@ -974,10 +1002,49 @@ function renderHistoryTab(d) {
         || Number(m.cap_7d_tokens || 0) > 0 || Number(m.cap_7d_usd || 0) > 0
       ),
   );
+  const hexHue = (hex) => {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    if (d < 1e-6) return null;
+    let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h *= 60;
+    return h < 0 ? h + 360 : h;
+  };
+  const usedPoolHexes = [];
+  discoveredPools.forEach((pid) => {
+    const bc = window.LQCommon?.getBrandColor?.(pid, isLight);
+    if (bc) usedPoolHexes.push(bc);
+  });
+  seriesDefs.forEach((s) => {
+    if (/^#[0-9a-f]{6}$/i.test(String(s.color || "").trim())) usedPoolHexes.push(s.color);
+  });
+  const usedPoolHues = usedPoolHexes.map(hexHue).filter((h) => h !== null);
+  const usedPoolSet = new Set(usedPoolHexes.map((c) => String(c).trim().toUpperCase()));
+  const clashesWithPool = (c) => {
+    const up = String(c || "").trim().toUpperCase();
+    if (usedPoolSet.has(up)) return true;
+    const h = hexHue(up);
+    if (h === null) return false;
+    return usedPoolHues.some((ph) => {
+      const diff = Math.abs(h - ph);
+      return Math.min(diff, 360 - diff) < 22;
+    });
+  };
+  let nextModelColorSlot = 0;
+  const pickDistinctModelColor = () => {
+    for (let tries = 0; tries < 24; tries++) {
+      const c = getModelColor(nextModelColorSlot++, isLight);
+      if (!clashesWithPool(c)) return c;
+    }
+    return getModelColor(nextModelColorSlot++, isLight);
+  };
   agModels.forEach((m, mIdx) => {
     const c5 = caps5h[m.pool] || {};
     const c7 = capsWk[m.pool] || {};
-    const modelColor = getModelColor(mIdx, isLight);
+    const modelColor = pickDistinctModelColor();
     const st5 = MODEL_5H_STYLES[mIdx % MODEL_5H_STYLES.length];
     const st7 = MODEL_7D_STYLES[mIdx % MODEL_7D_STYLES.length];
     const baseLabel = shortModelRefLabel(m.display_name || m.model_id);
@@ -1252,7 +1319,10 @@ function renderHistoryTab(d) {
     tooltipHeaderRight: useUsdAxis ? `等效价值 (${currencySymbol()})` : "折算总 Token",
     renderTooltipRow: (sd, entry, pv) => {
       if (!sd.hasHist) {
-        return `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">采集中 (${sd.capObj.total_samples || 0})</span></div>`;
+        const prog = window.fmtAgThresholdProgress
+          ? window.fmtAgThresholdProgress(sd.capObj.total_samples || 0, sd.capObj.total_sum_pct || 0, sd.period === "7d", true)
+          : `采集中 (${sd.capObj.total_samples || 0})`;
+        return `<div class="tt-row-3"><span class="tt-name">${window.renderSeriesLegendSwatch(sd)}${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">${esc(prog)}</span></div>`;
       }
       if (pv !== undefined && entry) {
         const valParts = [];
@@ -1264,16 +1334,18 @@ function renderHistoryTab(d) {
         }
         const samples = Number(entry.samples || 0);
         const winSamples = Number(entry.window_samples || 0);
+        const winLabel = (sd.isModel && !sd.projected) ? "14日窗口" : "7日窗口";
         let metaStr = "—";
-        if (winSamples > 0 && winSamples !== samples) {
-          metaStr = `7日窗口 ${winSamples} 次（当日 +${samples}）`;
+        if (sd.projected) {
+          metaStr = "随池换算（仅供参考）";
+        } else if (winSamples > 0 && winSamples !== samples) {
+          metaStr = `${winLabel} ${winSamples} 次（当日 +${samples}）`;
         } else if (samples > 0) {
           metaStr = `当日 ${samples} 次样本`;
         }
-        if (sd.projected) metaStr = "随池换算 · "+metaStr;
-        return `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val">${valParts.join(" · ") || "—"}</span><span class="tt-meta">${metaStr}</span></div>`;
+        return `<div class="tt-row-3"><span class="tt-name">${window.renderSeriesLegendSwatch(sd)}${esc(sd.label)}</span><span class="tt-val">${valParts.join(" · ") || "—"}</span><span class="tt-meta">${metaStr}</span></div>`;
       }
-      return `<div class="tt-row-3"><span class="tt-name"><span style="color:${sd.color};margin-right:4px;">${sd.symbol}</span>${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">无样本</span></div>`;
+      return `<div class="tt-row-3"><span class="tt-name">${window.renderSeriesLegendSwatch(sd)}${esc(sd.label)}</span><span class="tt-val" style="color:var(--text-muted)">—</span><span class="tt-meta">当日无样本</span></div>`;
     },
   });
   restoreTabScroll("history");

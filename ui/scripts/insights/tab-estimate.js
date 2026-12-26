@@ -58,13 +58,37 @@ function rateMultiplier(value, baseline, tip) {
   return `<span class="mult-pill ${cls}" title="${esc(tip)}">${baseline ? "基准 " : ""}${Number(value).toFixed(2)}×</span>`;
 }
 
-function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "", displayRSquared = null, validationError = null) {
+window.fmtAgThresholdProgress = function(samples, sumPct, is7d = false, compact = false) {
+  const cnt = Number(samples || 0);
+  const pct = Number(sumPct || 0);
+  const pct5 = is7d ? 1.5 : 3.0;
+  const pct3 = is7d ? 2.5 : 5.0;
+  if (cnt < 3) {
+    return compact ? `采集中 ${cnt}/3` : `采集中 ${cnt}/3 组（差 ${3 - cnt} 组）`;
+  }
+  if (cnt >= 5) {
+    const need = Math.max(0.1, pct5 - pct).toFixed(1);
+    return compact ? `采集中 差 ${need}%` : `采集中（差 ${need}% 达 ${pct5.toFixed(1)}%）`;
+  }
+  const needPct = Math.max(0.1, pct3 - pct).toFixed(1);
+  return compact ? `采集中 ${cnt}/5` : `采集中（差 ${5 - cnt} 组或差 ${needPct}%）`;
+};
+
+function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "", displayRSquared = null, validationError = null, validationMeta = null) {
   const samples = Number(fitSamples || 0);
   const valid = n => n != null && Number.isFinite(Number(n));
   const r2 = valid(rSquared) ? Number(rSquared).toFixed(2) : null;
   const display = displayRSquared ?? rSquared;
   const pct = valid(display) && samples > 0 ? Math.round(Math.max(0,Math.min(1, Number(display)))*100)+"%" : null;
-  const error = Number.isFinite(validationError) ? (validationError*100).toFixed(1)+"%" : null;
+  const hasErr = valid(validationError);
+  const tested = validationMeta && valid(validationMeta.tested) ? Number(validationMeta.tested) : 0;
+  const minSamples = validationMeta && valid(validationMeta.minSamples) ? Number(validationMeta.minSamples) : null;
+  const error = hasErr ? (Number(validationError)*100).toFixed(1)+"%" : null;
+  const errorDisplay = hasErr
+    ? (tested > 0 ? `${error}（后段 ${tested} 组）` : error)
+    : (minSamples != null
+        ? (samples < minSamples ? `待验证（${samples}/${minSamples} 组，还差 ${minSamples - samples} 组）` : "暂无法验证")
+        : null);
   const mode = ({price_scale:"按价折算", joint:"联合推断", composite_only:"综合估算", prior_ratio:"价格比例辅助"})[fitMode] || "三项拟合";
   let label = pct ? pct+" · "+samples+" 组" : samples>=6 ? "暂无法拟合" : "待拟合 "+samples+"/6";
   let note = "根据未命中输入、缓存命中和输出的用量，分别估计三项消耗。";
@@ -83,10 +107,16 @@ function renderFitBadgeHtml(rSquared, fitConfidence, fitSamples, fitMode = "", d
     note=samples<6 ? "至少需要 6 组有效样本才能尝试三项拟合。" : "现有样本无法可靠区分三项消耗，等待更多不同配比的记录。";
   }
   if (r2!=null && pct && Math.abs(Number(r2)*100-parseFloat(pct))>20) {
-    note+=" 各组扣额差别很小时，R² 可能偏低。吻合度反映过去的偏差，判断预测效果请看回测误差。";
+    if (hasErr) {
+      note+=" 各组扣额差别很小时，R² 可能偏低。吻合度反映过去的偏差，判断预测效果请看回测误差。";
+    } else if (minSamples != null && samples < minSamples) {
+      note+=` 各组扣额差别很小时，R² 可能偏低。当前样本尚不足以留出回测（还差 ${minSamples - samples} 组达到 ${minSamples} 组门槛），暂以历史吻合度参考。`;
+    } else {
+      note+=" 各组扣额差别很小时，R² 可能偏低，暂以历史吻合度参考。";
+    }
   }
   const cls = pct ? (fitConfidence==="high"?"high":fitConfidence==="medium"?"med":"low") : "none";
-  const data=esc(JSON.stringify({mode,samples,pct,r2,error,note}));
+  const data=esc(JSON.stringify({mode,samples,pct,r2,error,errorDisplay,note}));
   return `<button type="button" class="fit-toggle" aria-label="${esc(label)}，拟合详情" aria-expanded="false" data-fit="${data}">
     <span class="fit-badge ${cls}">${esc(label)}<svg width="8" height="6" viewBox="0 0 8 6" aria-hidden="true"><path d="M1 1.5 4 4.5 7 1.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></span></button>`;
 }
@@ -226,11 +256,7 @@ function renderEstimateTab(d) {
     if(c?.price_since>0 && !c.est_capacity_usd) return "新价采集中";
     if(c?.est_capacity_usd>0) return "≈ "+formatMoney(c.est_capacity_usd,{pool});
     if (!isCapQualified(c)) {
-      const cnt = Number(c?.total_samples || 0);
-      const sumPct = Number(c?.total_sum_pct || 0);
-      if (cnt < 3) return `采集中 (${cnt}/3)`;
-      if (cnt < 5) return `采集中 (${cnt}/5)`;
-      return `采集中 (${sumPct.toFixed(1)}%)`;
+      return window.fmtAgThresholdProgress(c?.total_samples || 0, c?.total_sum_pct || 0, isWeekly, false);
     }
     const hasUsd = c.est_capacity_usd != null && Number(c.est_capacity_usd) > 0;
     if (hasUsd) {
@@ -414,16 +440,18 @@ function renderEstimateTab(d) {
               let multHtml;
               if (m.est_multiplier === null || m.est_multiplier === undefined) {
                 const sc = Number(m.sample_count || 0);
-                const badgeTxt = sc < 3 ? `采集中 (${sc}/3)` : (sc < 5 ? `采集中 (${sc}/5)` : `采集中 (${sc}次)`);
+                const sp = Number(m.sum_pct || 0);
+                const badgeTxt = window.fmtAgThresholdProgress(sc, sp, false, true);
+                const fullProg = window.fmtAgThresholdProgress(sc, sp, false, false);
                 const multTip = m.tokens_per_pct != null
                   ? "已锁定的基准模型暂无有效估算，等待新样本"
-                  : `已有 ${sc} 次单模型校准。5h 满 5 次且累计 ≥3%，或满 3 次且累计 ≥5% 后可直算。混用时需至少 8 个配比有变化的有效区间并通过预测检验。`;
+                  : `${fullProg}。5h 满 5 组且累计 ≥3%，或满 3 组且累计 ≥5% 后可直算。混用时需至少 8 个配比有变化的有效区间并通过预测检验。`;
                 multHtml = `<span class="mult-pill pending" title="${esc(multTip)}">${badgeTxt}</span>`;
               } else {
                 multHtml = rateMultiplier(m.est_multiplier, m.is_baseline, `${m.is_baseline ? "本周期基准已锁定，" : ""}1% ≈ ${fmtTok(m.tokens_per_pct)} 加权 Token`);
               }
               const cap7dTip = m.cap_7d_source === "direct"
-                ? "7d 实测直推（基于本机纯模型 7d 掉电样本，美元按实际缓存命中率折算）"
+                ? "7d 实测直推（Token 按标准配比归一化，样本不足 15 组时结合 5h×K 平滑；美元按实际缓存命中率折算）"
                 : m.cap_7d_source === "joint"
                   ? "由本池 7d 混合用量独立推断"
                   : (m.cap_7d_source === "pool_ratio"
@@ -444,7 +472,7 @@ function renderEstimateTab(d) {
                   <td>${multHtml}</td>
                   <td title="5h 满额 Token 按标准配比折算，费用优先按实际消耗计算">${fmtEstCapCell(m.cap_5h_tokens, m.cap_5h_usd, m.pool)}</td>
                   <td${cap7dTipAttr}>${fmtEstCapCell(m.cap_7d_tokens, m.cap_7d_usd, m.pool)}</td>
-                  <td class="fit-td">${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared)}</td>
+                  <td class="fit-td">${renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared, m.validation_error, { tested: m.validation_tested, minSamples: m.validation_min_samples || 8 })}</td>
                 </tr>
               `;
             }).join("");
@@ -558,7 +586,7 @@ function renderEstimateTab(d) {
               }
               const fitCellHtml = isFreeModel
                 ? `<span class="fit-badge high">免费</span>`
-                : renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared);
+                : renderFitBadgeHtml(m.r_squared, m.fit_confidence, fitObsCnt, m.fit_mode, m.display_r_squared, m.validation_error, { tested: m.validation_tested, minSamples: m.validation_min_samples || 8 });
               return `
                 <tr>
                   <td title="${esc(m.model || m.model_id)}"><span class="source-logo" aria-hidden="true" style="margin-right:5px;color:var(--c-wb)">${window.LQCommon.logoSvg("wb")}</span>${esc(m.display_name || m.model || m.model_id)}</td>

@@ -25,6 +25,61 @@ pub struct RawCalibObs {
     pub ts: f64,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct HoldoutEval {
+    pub error: Option<f64>,
+    pub tested: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub current: usize,
+    pub min_needed: usize,
+}
+
+/// 通用时间序留出回测：保留末段 `n = ceil(len / 5).max(2)` 作为测试集，
+/// 要求 `len >= n + min_train` 且测试集有效预测覆盖率 >= 80%（至少 2 条）。
+pub(crate) fn holdout_eval<T, M, FFit, FErr>(
+    rows: &[T],
+    min_train: usize,
+    fit_fn: FFit,
+    err_fn: FErr,
+) -> HoldoutEval
+where
+    FFit: FnOnce(&[T]) -> Option<M>,
+    FErr: Fn(&M, &T) -> Option<f64>,
+{
+    let n = rows.len().div_ceil(5).max(2);
+    let min_needed = min_train + 2;
+    if rows.len() < n + min_train {
+        return HoldoutEval {
+            error: None,
+            tested: 0,
+            current: rows.len(),
+            min_needed,
+        };
+    }
+    let (train, test) = rows.split_at(rows.len() - n);
+    let Some(model) = fit_fn(train) else {
+        return HoldoutEval {
+            error: None,
+            tested: 0,
+            current: rows.len(),
+            min_needed,
+        };
+    };
+    let errors: Vec<f64> = test
+        .iter()
+        .filter_map(|r| err_fn(&model, r).filter(|e| e.is_finite() && *e >= 0.0))
+        .collect();
+    let count = errors.len();
+    let error = (count >= 2 && count * 5 >= test.len() * 4)
+        .then(|| errors.iter().sum::<f64>() / count as f64);
+    HoldoutEval {
+        error,
+        tested: count,
+        current: rows.len(),
+        min_needed,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct ThreeRateFit {
     pub in_per_m: f64,
@@ -37,6 +92,12 @@ pub struct ThreeRateFit {
     pub confidence: String,
     pub three_rate_reliable: bool,
     pub fit_mode: String,
+    #[serde(default)]
+    pub holdout_error: Option<f64>,
+    #[serde(default)]
+    pub holdout_tested: usize,
+    #[serde(default)]
+    pub holdout_min_samples: usize,
 }
 
 pub fn compute_composite_per_m(in_rate: f64, cache_rate: f64, out_rate: f64) -> f64 {
@@ -670,6 +731,9 @@ pub fn fit_composite_only_with_prior(
         confidence,
         three_rate_reliable: false,
         fit_mode: "composite_only".to_string(),
+        holdout_error: None,
+        holdout_tested: 0,
+        holdout_min_samples: MIN_THREE_RATE_FIT_SAMPLES + 2,
     })
 }
 
@@ -729,6 +793,44 @@ pub fn fit_three_rates(obs: &[RawCalibObs]) -> Option<ThreeRateFit> {
 /// 2. 共线/负值/倒挂/经典 R² 偏低时，以官方比例先验中心 `r0` 进行收缩岭回归（或回退 `r0`），
 ///    返回 `fit_mode = "prior_ratio"`（`three_rate_reliable = true`），并取 `classic_r2.max(wmape_acc)` 修复台阶量化失真。
 pub fn fit_three_rates_with_prior(
+    obs: &[RawCalibObs],
+    prior_ratios: Option<(f64, f64, f64)>,
+) -> Option<ThreeRateFit> {
+    let mut fit = fit_three_rates_with_prior_inner(obs, prior_ratios)?;
+    let valid_obs: Vec<RawCalibObs> = obs
+        .iter()
+        .filter(|o| {
+            o.d_pct.is_finite()
+                && o.d_pct > 0.0
+                && o.d_in.is_finite()
+                && o.d_cr.is_finite()
+                && o.d_out.is_finite()
+                && (o.d_in > 0.0 || o.d_cr > 0.0 || o.d_out > 0.0)
+        })
+        .cloned()
+        .collect();
+    let eval = holdout_eval(
+        &valid_obs,
+        MIN_THREE_RATE_FIT_SAMPLES,
+        |train| fit_three_rates_with_prior_inner(train, prior_ratios),
+        |model, o| {
+            if !model.three_rate_reliable || o.d_pct <= 1e-9 {
+                return None;
+            }
+            let pred = (o.d_in * model.in_per_m
+                + o.d_cr * model.cache_per_m
+                + o.d_out * model.out_per_m)
+                / 1_000_000.0;
+            (pred.is_finite() && pred >= 0.0).then(|| (pred - o.d_pct).abs() / o.d_pct)
+        },
+    );
+    fit.holdout_error = eval.error;
+    fit.holdout_tested = eval.tested;
+    fit.holdout_min_samples = eval.min_needed;
+    Some(fit)
+}
+
+fn fit_three_rates_with_prior_inner(
     obs: &[RawCalibObs],
     prior_ratios: Option<(f64, f64, f64)>,
 ) -> Option<ThreeRateFit> {
@@ -810,6 +912,9 @@ pub fn fit_three_rates_with_prior(
                         confidence,
                         three_rate_reliable: true,
                         fit_mode: "three_rate".to_string(),
+                        holdout_error: None,
+                        holdout_tested: 0,
+                        holdout_min_samples: MIN_THREE_RATE_FIT_SAMPLES + 2,
                     });
                 }
             }
@@ -857,6 +962,9 @@ pub fn fit_three_rates_with_prior(
         confidence,
         three_rate_reliable: true,
         fit_mode: "prior_ratio".to_string(),
+        holdout_error: None,
+        holdout_tested: 0,
+        holdout_min_samples: MIN_THREE_RATE_FIT_SAMPLES + 2,
     })
 }
 
@@ -1398,5 +1506,50 @@ mod tests {
         let fit = fit_three_rates_with_prior(&obs, Some((1.0, 0.1, 4.0))).expect("fit");
         assert!(fit.in_per_m > 2.5, "new rate should dominate: in={}", fit.in_per_m);
         assert!(fit.out_per_m > 10.0, "new rate should dominate: out={}", fit.out_per_m);
+        assert_eq!(fit.holdout_min_samples, MIN_THREE_RATE_FIT_SAMPLES + 2);
+    }
+
+    #[test]
+    fn test_holdout_eval_thresholds_and_coverage() {
+        let short = [1.0, 2.0, 3.0, 4.0];
+        let res_short = holdout_eval(&short, 3, |_| Some(1.0), |_, x| Some(*x));
+        assert!(res_short.error.is_none());
+        assert_eq!(res_short.tested, 0);
+        assert_eq!(res_short.current, 4);
+        assert_eq!(res_short.min_needed, 5);
+
+        // 5 项，测试集 2 项，仅 1 项有效 (<80%) => error 为 None
+        let partial = [1.0, 1.0, 1.0, 0.2, f64::NAN];
+        let res_cov = holdout_eval(&partial, 3, |_| Some(1.0), |_, x| (!x.is_nan()).then_some(*x));
+        assert!(res_cov.error.is_none());
+        assert_eq!(res_cov.tested, 1);
+
+        // 10 项，测试集 2 项，全部有效 => 计算平均误差
+        let full = [0.0; 10];
+        let res_ok = holdout_eval(&full, 3, |_| Some(0.1), |m, _| Some(*m));
+        assert_eq!(res_ok.tested, 2);
+        assert!((res_ok.error.unwrap() - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_fit_three_rates_computes_holdout_without_recursion() {
+        let mut obs = Vec::new();
+        for i in 0..12 {
+            let d_in = (100_000 + (i % 5) * 40_000) as f64;
+            let d_cr = (300_000 + ((i * 2) % 7) * 150_000) as f64;
+            let d_out = (10_000 + (i % 4) * 15_000) as f64;
+            let d_pct = (d_in * 2.0 + d_cr * 0.2 + d_out * 10.0) / 1_000_000.0;
+            obs.push(RawCalibObs {
+                d_in,
+                d_cr,
+                d_out,
+                d_pct,
+                ts: 1_750_000_000.0 + (i as f64) * 60.0,
+            });
+        }
+        let fit = fit_three_rates_with_prior(&obs, Some((2.0, 0.2, 10.0))).expect("fit");
+        assert_eq!(fit.holdout_min_samples, 8);
+        assert!(fit.holdout_tested >= 2);
+        assert!(fit.holdout_error.expect("holdout error") < 0.05);
     }
 }

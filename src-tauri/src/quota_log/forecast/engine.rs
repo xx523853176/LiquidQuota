@@ -709,19 +709,13 @@ impl Method<'_> {
         })
     }
     fn validate(&self, rows: &[Row]) -> Option<(usize, f64)> {
-        let n = rows.len().div_ceil(5).max(2);
-        if rows.len() < n + 3 {
-            return None;
-        }
-        let (train, test) = rows.split_at(rows.len() - n);
-        let fit = self.fit(train)?;
-        let errors: Vec<_> = test
-            .iter()
-            .filter_map(|r| Some((fit.cost(&r.mix)? / r.delta - 1.).abs()))
-            .collect();
-        let count = errors.len();
-        (count >= 2 && count * 5 >= n * 4)
-            .then(|| (count, errors.iter().sum::<f64>() / count as f64))
+        let eval = math::holdout_eval(
+            rows,
+            3,
+            |train| self.fit(train),
+            |fit, r| Some((fit.cost(&r.mix)? / r.delta - 1.).abs()),
+        );
+        eval.error.map(|e| (eval.tested, e))
     }
     // Evaluate successive, disjoint blocks. Mixed rows cannot verify any
     // individual rate, even when the aggregate prediction is accurate.

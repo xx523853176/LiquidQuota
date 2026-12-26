@@ -58,25 +58,50 @@ fn pct_color_hex(pct: Option<f64>, exhausted: bool) -> String {
     }
 }
 
+fn format_int_commas(n: i64) -> String {
+    let neg = n < 0;
+    let s = n.abs().to_string();
+    let mut rev = String::with_capacity(s.len() + s.len() / 3);
+    for (idx, ch) in s.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            rev.push(',');
+        }
+        rev.push(ch);
+    }
+    let out: String = rev.chars().rev().collect();
+    if neg { format!("-{out}") } else { out }
+}
+
 fn fmt_credits(raw: &str) -> String {
     let t = raw.trim();
     if t.is_empty() {
         return String::new();
     }
     if let Ok(v) = t.parse::<f64>() {
-        if v.is_finite() && (v - v.round()).abs() < 1e-6 {
-            let n = v.round() as i64;
-            let neg = n < 0;
-            let s = n.abs().to_string();
-            let mut rev = String::with_capacity(s.len() + s.len() / 3);
-            for (idx, ch) in s.chars().rev().enumerate() {
-                if idx > 0 && idx % 3 == 0 {
-                    rev.push(',');
-                }
-                rev.push(ch);
+        if v.is_finite() {
+            let mut rounded = (v * 100.0).round() / 100.0;
+            if rounded == 0.0 {
+                rounded = 0.0;
             }
-            let out: String = rev.chars().rev().collect();
-            return if neg { format!("-{out}") } else { out };
+            if (rounded - rounded.round()).abs() < 1e-6 {
+                return format_int_commas(rounded.round() as i64);
+            }
+            let fixed = format!("{rounded:.2}");
+            if let Some((int_str, frac_str)) = fixed.split_once('.') {
+                let frac = frac_str.trim_end_matches('0');
+                let neg = rounded < 0.0 && int_str == "-0";
+                let int_fmt = if neg {
+                    "-0".to_string()
+                } else {
+                    format_int_commas(int_str.parse::<i64>().unwrap_or(0))
+                };
+                return if frac.is_empty() {
+                    int_fmt
+                } else {
+                    format!("{int_fmt}.{frac}")
+                };
+            }
+            return fixed;
         }
     }
     t.to_string()
@@ -762,4 +787,24 @@ pub(crate) fn close_detail_window(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     window_ops::hide_popup_window(app, state, "detail".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fmt_credits;
+
+    #[test]
+    fn fmt_credits_rounds_and_formats_properly() {
+        assert_eq!(fmt_credits("1000.0"), "1,000");
+        assert_eq!(fmt_credits("922.870000003"), "922.87");
+        assert_eq!(fmt_credits("77.129999969"), "77.13");
+        assert_eq!(fmt_credits("1234.50"), "1,234.5");
+        assert_eq!(fmt_credits("-0.001"), "0");
+        assert_eq!(fmt_credits("0.0"), "0");
+        assert_eq!(fmt_credits("-1234.56"), "-1,234.56");
+        assert_eq!(fmt_credits("-0.25"), "-0.25");
+        assert_eq!(fmt_credits("1000000"), "1,000,000");
+        assert_eq!(fmt_credits(""), "");
+        assert_eq!(fmt_credits("N/A"), "N/A");
+    }
 }

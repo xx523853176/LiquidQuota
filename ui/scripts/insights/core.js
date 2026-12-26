@@ -519,7 +519,7 @@ function buildMonotoneCubicPath(pts) {
 function positionTooltipAvoidCursor(ttEl, anchorX, anchorY, containerW, containerH) {
   if (!ttEl) return { left: 4, top: 4 };
   const gap = 16;
-  const pad = 4;
+  const pad = 8;
   const w = Math.max(1, Number(containerW || 0));
   const h = Math.max(1, Number(containerH || 0));
   const ttW = ttEl.offsetWidth || parseFloat(ttEl.style.minWidth) || 190;

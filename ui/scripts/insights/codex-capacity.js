@@ -156,9 +156,9 @@ async function renderCodexHistory() {
         const points = new Map();
         const sd = {
           key:`codex:${w.index}:${isModel?"model:"+id:"pool"}`, period:w.label, label, isModel, points,
-          pairKey:id, dashed:isModel || week, symbol:isModel?"┄":week?"◌":"●",
+          pairKey:id, dashed:isModel, symbol:isModel?"┄":week?"◌":"●",
           color:isModel ? getModelColor(idx,isLightTheme()) : "var(--c-codex)",
-          ...(isModel ? styles[idx%styles.length] : {dashArray:week?"11 6":"",strokeWidth:week?1.8:2}),
+          ...(isModel ? styles[idx%styles.length] : {dashArray:"",strokeWidth:2.0,lineCap:"round"}),
           singlePointText:p=>w.label+" "+fmt(p.v),
         };
         sd.visible = capacityVisible(sd);
@@ -209,7 +209,7 @@ async function renderCodexHistory() {
       renderTooltipRow:(s,e,v)=>{
         const values = e ? [e.usd>0?formatMoney(e.usd,{pool:"codex"}):"",e.tok>0?"≈"+fmtTok(e.tok):""].filter(Boolean).join(" · ") : "—";
         const meta = e ? e.n+" 组"+(Number.isFinite(e.error)?" · 回测误差 "+cxPct(e.error):"")+(e.combined?" · 含审批混算":"") : "未验证";
-        return `<div class="tt-row-3"><span class="tt-name"><span style="color:${s.color};margin-right:4px;">${s.symbol}</span>${esc(s.label)}</span><span class="tt-val">${esc(values)}</span><span class="tt-meta">${esc(meta)}</span></div>`;
+        return `<div class="tt-row-3"><span class="tt-name">${window.renderSeriesLegendSwatch(s)}${esc(s.label)}</span><span class="tt-val">${esc(values)}</span><span class="tt-meta">${esc(meta)}</span></div>`;
       }});
   }
   draw();

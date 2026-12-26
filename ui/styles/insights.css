@@ -656,7 +656,7 @@
     z-index: 25;
     pointer-events: none;
     min-width: 170px;
-    max-width: min(460px, calc(100% - 16px));
+    max-width: min(540px, calc(100% - 16px));
     overflow: hidden;
     padding: 6px 9px;
     border-radius: 9px;
@@ -728,21 +728,53 @@
     font-variant-numeric: tabular-nums;
   }
   .tt-row b { font-family: var(--mono-font); color: var(--text-1); }
+  .legend-swatch {
+    display: inline-block;
+    vertical-align: middle;
+    margin-right: 5px;
+    flex-shrink: 0;
+  }
+  .tt-rows:has(.tt-row-3) {
+    display: table;
+    width: 100%;
+    border-collapse: collapse;
+  }
   .tt-row-3 {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: 10px;
-    line-height: 16px;
+    display: table-row;
+    line-height: 17px;
     color: var(--text-3);
     white-space: nowrap;
-    min-width: 0;
-    overflow: hidden;
     font-variant-numeric: tabular-nums;
   }
-  .tt-row-3 .tt-name { color: var(--text-2); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .tt-row-3 .tt-val { font-family: var(--mono-font); font-weight: 600; color: var(--text-1); text-align: right; white-space: nowrap; }
-  .tt-row-3 .tt-meta { font-family: var(--mono-font); font-size: 9.2px; color: var(--text-3); text-align: right; white-space: nowrap; }
+  .tt-row-3 .tt-name {
+    display: table-cell;
+    color: var(--text-2);
+    white-space: nowrap;
+    text-align: left;
+    vertical-align: middle;
+    padding: 1px 0;
+  }
+  .tt-row-3 .tt-val {
+    display: table-cell;
+    font-family: var(--mono-font);
+    font-weight: 600;
+    color: var(--text-1);
+    text-align: right;
+    white-space: nowrap;
+    vertical-align: middle;
+    padding: 1px 0 1px 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .tt-row-3 .tt-meta {
+    display: table-cell;
+    font-family: var(--mono-font);
+    font-size: 9.2px;
+    color: var(--text-3);
+    text-align: right;
+    white-space: nowrap;
+    vertical-align: middle;
+    padding: 1px 0 1px 10px;
+  }
   .tt-wb-item {
     display: flex;
     flex-direction: column;

@@ -17,14 +17,14 @@
     if(focus && button.isConnected) button.focus({preventScroll:true});
   }
   function expand(button,scroll=true) {
-    const {mode,samples,pct,r2,error,note}=JSON.parse(button.dataset.fit);
+    const {mode,samples,pct,r2,error,errorDisplay,note}=JSON.parse(button.dataset.fit);
     const tr=button.closest("tr");
     const row=document.createElement("tr");
     row.className="fit-detail";
     row.id="fitDetail";
     const cell=row.insertCell();
     cell.colSpan=Array.from(tr.cells).reduce((n,c)=>n+c.colSpan,0);
-    const metrics=[["估算方法",mode],["有效样本",samples+" 组"],["吻合度",pct],["统计拟合度 R²",r2],["回测误差",error]];
+    const metrics=[["估算方法",mode],["有效样本",samples+" 组"],["吻合度",pct],["统计拟合度 R²",r2],["回测误差",errorDisplay ?? error]];
     cell.innerHTML='<div class="fit-inspect"><dl>'+metrics.filter(([,v])=>v!=null).map(([k,v])=>
         '<div><dt>'+k+'</dt><dd>'+esc(v)+'</dd></div>').join("")+'</dl><p>'+esc(note)+
         (error?" 回测只检验综合消耗。":"")+'</p></div>';

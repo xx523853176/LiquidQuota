@@ -694,6 +694,9 @@ impl super::LocalTelemetry {
                     fit_confidence,
                     fit_samples,
                     fit_mode,
+                    validation_error,
+                    validation_tested,
+                    validation_min_samples,
                 ) = match joint {
                     Some(j) => (
                         None,
@@ -705,6 +708,9 @@ impl super::LocalTelemetry {
                         String::new(),
                         j.count,
                         "joint".to_string(),
+                        None,
+                        0,
+                        crate::analytics::MIN_THREE_RATE_FIT_SAMPLES + 2,
                     ),
                     None => match three_fit {
                         Some(tf) => {
@@ -723,6 +729,9 @@ impl super::LocalTelemetry {
                                 tf.confidence,
                                 tf.sample_count,
                                 tf.fit_mode,
+                                tf.holdout_error,
+                                tf.holdout_tested,
+                                tf.holdout_min_samples,
                             )
                         }
                         None => (
@@ -735,6 +744,9 @@ impl super::LocalTelemetry {
                             String::new(),
                             0,
                             String::new(),
+                            None,
+                            0,
+                            crate::analytics::MIN_THREE_RATE_FIT_SAMPLES + 2,
                         ),
                     },
                 };
@@ -743,35 +755,18 @@ impl super::LocalTelemetry {
                     model_rates_with_pricing(&self.pricing, &model_id);
                 let blended_usd_per_m = compute_composite_per_m(in_rate, cache_read_rate, out_rate);
 
-                let real_tokens_from_calib = |c: &ModelCalibEntry| -> Option<f64> {
-                    let obs_pct: f64 = c
-                        .raw_obs
-                        .iter()
-                        .filter(|o| o.d_pct > 0.0)
-                        .map(|o| o.d_pct)
-                        .sum();
-                    let obs_real: f64 = c
-                        .raw_obs
-                        .iter()
-                        .filter(|o| o.d_pct > 0.0)
-                        .map(|o| (o.d_in + o.d_cr + o.d_out).max(0.0))
-                        .sum();
-                    if obs_pct > 0.0 && obs_real > 0.0 {
-                        Some((obs_real / obs_pct) * 100.0)
-                    } else if c.sum_pct > 0.0 && c.sum_weighted > 0.0 {
-                        Some(((c.sum_weighted / c.sum_pct) * 100.0) / STANDARD_WEIGHTED_PER_REAL)
-                    } else {
-                        None
-                    }
-                };
-
                 let cap_5h_tokens = composite_per_m
                     .filter(|&c| c > 0.0)
                     .map(|c| (100.0 / c) * 1_000_000.0)
                     .or_else(|| {
                         calib_entry
                             .filter(|c| is_calib_ready(c.samples, c.sum_pct))
-                            .and_then(real_tokens_from_calib)
+                            .and_then(|c| {
+                                standard_tokens_from_calib(
+                                    c,
+                                    Some((in_rate, cache_read_rate, out_rate)),
+                                )
+                            })
                     });
                 let price_since = self.pricing.model_since(&model_id, now);
                 let recalc_calib_usd_from_obs = |c: &ModelCalibEntry| -> Option<f64> {
@@ -909,15 +904,38 @@ impl super::LocalTelemetry {
                 let (cap_7d_tokens, cap_7d_usd, cap_7d_source) = if let Some(wf) = weekly_fit {
                     let tok7 = (100.0 / wf.composite_per_m) * 1_000_000.0;
                     let usd7 = resolve_7d_usd(weekly_calib, tok7);
-                    (Some(tok7), usd7, Some("direct".to_string()))
+                    let samples = weekly_calib.map_or(0, |wc| wc.samples);
+                    stabilize_single_model_7d(
+                        tok7,
+                        usd7,
+                        samples,
+                        cap_5h_tokens,
+                        cap_5h_usd,
+                        effective_ratio_k,
+                    )
                 } else if let Some(wc) = weekly_calib.filter(|wc| {
                     is_weekly_calib_ready(wc.samples, wc.sum_pct) && wc.sum_weighted > 0.0
                 }) {
-                    let tok7 = real_tokens_from_calib(wc).unwrap_or_else(|| {
+                    let norm_ratios = match (in_per_m, cache_per_m, out_per_m) {
+                        (Some(ri), Some(rc), Some(ro))
+                            if ri >= 0.0 && rc >= 0.0 && ro >= 0.0 =>
+                        {
+                            Some((ri, rc, ro))
+                        }
+                        _ => Some((in_rate, cache_read_rate, out_rate)),
+                    };
+                    let tok7 = standard_tokens_from_calib(wc, norm_ratios).unwrap_or_else(|| {
                         ((wc.sum_weighted / wc.sum_pct) * 100.0) / STANDARD_WEIGHTED_PER_REAL
                     });
                     let usd7 = resolve_7d_usd(Some(wc), tok7);
-                    (Some(tok7), usd7, Some("direct".to_string()))
+                    stabilize_single_model_7d(
+                        tok7,
+                        usd7,
+                        wc.samples,
+                        cap_5h_tokens,
+                        cap_5h_usd,
+                        effective_ratio_k,
+                    )
                 } else if let Some(j) = weekly_joint {
                     let tok7 = 100.0 * j.tpp / STANDARD_WEIGHTED_PER_REAL;
                     (
@@ -1032,6 +1050,9 @@ impl super::LocalTelemetry {
                     fit_confidence,
                     fit_samples,
                     fit_mode,
+                    validation_error,
+                    validation_tested,
+                    validation_min_samples,
                     cap_5h_tokens,
                     cap_5h_usd,
                     cap_7d_tokens,
@@ -1433,5 +1454,185 @@ impl super::LocalTelemetry {
         }
         fs::write(&out_path, csv.as_bytes()).map_err(|e| format!("写入 CSV 失败: {e}"))?;
         Ok(out_path.to_string_lossy().to_string())
+    }
+}
+
+/// 按给定三项比例（优先 5h 已拟合系数，否则官方单价比例）将模型观测归一化到
+/// 统一标准配比（95% 缓存命中、1% 输出）下的满池 Token 容量；缺失原始样本或比例无效时
+/// 回退 `sum_weighted / sum_pct * 100 / STANDARD_WEIGHTED_PER_REAL`。
+pub(super) fn standard_tokens_from_calib(
+    c: &ModelCalibEntry,
+    ratios: Option<(f64, f64, f64)>,
+) -> Option<f64> {
+    if let Some((r_in, r_cr, r_out)) = ratios {
+        if r_in.is_finite()
+            && r_cr.is_finite()
+            && r_out.is_finite()
+            && r_in >= 0.0
+            && r_cr >= 0.0
+            && r_out >= 0.0
+        {
+            let denom = 0.0495 * r_in + 0.9405 * r_cr + 0.01 * r_out;
+            if denom > 1e-12 {
+                let mut obs_pct = 0.0_f64;
+                let mut obs_std_tokens = 0.0_f64;
+                for o in &c.raw_obs {
+                    if o.d_pct.is_finite() && o.d_pct > 0.0 {
+                        obs_pct += o.d_pct;
+                        obs_std_tokens += (r_in * o.d_in.max(0.0)
+                            + r_cr * o.d_cr.max(0.0)
+                            + r_out * o.d_out.max(0.0))
+                            / denom;
+                    }
+                }
+                if obs_pct > 0.0 && obs_std_tokens > 0.0 {
+                    return Some((obs_std_tokens / obs_pct) * 100.0);
+                }
+            }
+        }
+    }
+    if c.sum_pct > 0.0 && c.sum_weighted > 0.0 {
+        Some(((c.sum_weighted / c.sum_pct) * 100.0) / STANDARD_WEIGHTED_PER_REAL)
+    } else {
+        None
+    }
+}
+
+/// 单模型 7d 小样本平滑收缩与偏离保护：
+/// 当直接观测样本 < 15 且具备有效 5h 基准与池级 7d/5h 倍率 K 时，
+/// 若偏离先验超出 [0.45, 2.2]，视为噪声失真直接回退 pool_ratio；
+/// 否则按池级同权重 8.0 进行收缩融合。
+pub(super) fn stabilize_single_model_7d(
+    direct_tok7: f64,
+    direct_usd7: Option<f64>,
+    wc_samples: u32,
+    cap_5h_tokens: Option<f64>,
+    cap_5h_usd: Option<f64>,
+    effective_ratio_k: Option<f64>,
+) -> (Option<f64>, Option<f64>, Option<String>) {
+    if wc_samples >= 15 {
+        return (Some(direct_tok7), direct_usd7, Some("direct".to_string()));
+    }
+    let (Some(c5), Some(k)) = (
+        cap_5h_tokens.filter(|&v| v.is_finite() && v > 0.0),
+        effective_ratio_k.filter(|&v| v.is_finite() && v > 0.0),
+    ) else {
+        return (Some(direct_tok7), direct_usd7, Some("direct".to_string()));
+    };
+    let prior_tok7 = c5 * k;
+    let prior_usd7 = cap_5h_usd.filter(|&v| v.is_finite() && v > 0.0).map(|u| u * k);
+    let ratio = direct_tok7 / prior_tok7;
+    if !(0.45..=2.2).contains(&ratio) {
+        return (Some(prior_tok7), prior_usd7, Some("pool_ratio".to_string()));
+    }
+    let n = wc_samples as f64;
+    let w = 8.0_f64;
+    let tok7 = (n * direct_tok7 + w * prior_tok7) / (n + w);
+    let usd7 = match (direct_usd7, prior_usd7) {
+        (Some(du), Some(pu)) => Some((n * du + w * pu) / (n + w)),
+        (Some(du), None) if direct_tok7 > 0.0 => Some(du * (tok7 / direct_tok7)),
+        (None, Some(pu)) if prior_tok7 > 0.0 => Some(pu * (tok7 / prior_tok7)),
+        _ => None,
+    };
+    (Some(tok7), usd7, Some("direct".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{stabilize_single_model_7d, standard_tokens_from_calib};
+    use crate::analytics::{RawCalibObs, STANDARD_WEIGHTED_PER_REAL};
+    use crate::providers::antigravity::ModelCalibEntry;
+
+    #[test]
+    fn standard_tokens_normalizes_high_cache_obs_accurately() {
+        // 真实比例 1 : 0.04 : 5.1，观测样本为 99% 缓存命中、1% 输出
+        let total = 1_000_000.0_f64;
+        let d_in = total * 0.0099;
+        let d_cr = total * 0.9801;
+        let d_out = total * 0.01;
+        // 假设标准配比下每百万 Token 耗点 = 1.0 => denom = 0.0495*1 + 0.9405*0.04 + 0.01*5.1 = 0.13812
+        let denom = 0.0495 * 1.0 + 0.9405 * 0.04 + 0.01 * 5.1;
+        let d_pct = (1.0 * d_in + 0.04 * d_cr + 5.1 * d_out) / denom * 1e-6 * 100.0;
+        let entry = ModelCalibEntry {
+            sum_weighted: d_in + 0.1 * d_cr + 4.0 * d_out,
+            sum_pct: d_pct,
+            samples: 5,
+            raw_obs: vec![RawCalibObs {
+                d_in,
+                d_cr,
+                d_out,
+                d_pct,
+                ts: 1_750_000_000.0,
+            }],
+            ..Default::default()
+        };
+        let got = standard_tokens_from_calib(&entry, Some((1.0, 0.04, 5.1))).unwrap();
+        let expected = 1_000_000.0;
+        let rel_err = (got / expected - 1.0).abs();
+        assert!(rel_err < 0.01, "got={got} expected={expected} rel_err={rel_err}");
+    }
+
+    #[test]
+    fn standard_tokens_falls_back_to_weighted_when_no_raw_obs() {
+        let entry = ModelCalibEntry {
+            sum_weighted: 1_835_500.0,
+            sum_pct: 10.0,
+            samples: 5,
+            raw_obs: vec![],
+            ..Default::default()
+        };
+        let got = standard_tokens_from_calib(&entry, Some((1.0, 0.1, 4.0))).unwrap();
+        let expected = ((1_835_500.0 / 10.0) * 100.0) / STANDARD_WEIGHTED_PER_REAL;
+        assert!((got - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn small_sample_7d_rejects_extreme_low_outlier() {
+        // Helium 类：5h = 109.3M / $20.18，K = 5.5 => prior_tok7 = 601.15M, prior_usd7 = $110.99
+        // direct = 190.2M (ratio = 1.74 / 5.5 ≈ 0.316 < 0.45)，samples = 4 => 回退 pool_ratio
+        let (tok, usd, src) = stabilize_single_model_7d(
+            190.2,
+            Some(35.14),
+            4,
+            Some(109.3),
+            Some(20.18),
+            Some(5.5),
+        );
+        assert_eq!(src.as_deref(), Some("pool_ratio"));
+        assert!((tok.unwrap() - 109.3 * 5.5).abs() < 1e-6);
+        assert!((usd.unwrap() - 20.18 * 5.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn small_sample_7d_blends_moderate_deviation() {
+        // samples = 6, prior = 500, direct = 400 (ratio = 0.8 在 [0.45, 2.2] 内)
+        let (tok, usd, src) = stabilize_single_model_7d(
+            400.0,
+            Some(80.0),
+            6,
+            Some(100.0),
+            Some(20.0),
+            Some(5.0),
+        );
+        assert_eq!(src.as_deref(), Some("direct"));
+        let expected_tok = (6.0 * 400.0 + 8.0 * 500.0) / 14.0;
+        let expected_usd = (6.0 * 80.0 + 8.0 * 100.0) / 14.0;
+        assert!((tok.unwrap() - expected_tok).abs() < 1e-6);
+        assert!((usd.unwrap() - expected_usd).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sufficient_samples_7d_trusts_direct() {
+        let (tok, usd, src) = stabilize_single_model_7d(
+            190.2,
+            Some(35.14),
+            15,
+            Some(109.3),
+            Some(20.18),
+            Some(5.5),
+        );
+        assert_eq!(src.as_deref(), Some("direct"));
+        assert_eq!(tok, Some(190.2));
+        assert_eq!(usd, Some(35.14));
     }
 }

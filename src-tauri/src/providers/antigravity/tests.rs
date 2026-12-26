@@ -1937,13 +1937,21 @@ fn test_model_7d_direct_priority_and_pool_ratio_fallback() {
         .unwrap();
     assert_eq!(neon.cap_7d_source.as_deref(), Some("direct"));
     assert_eq!(neon.cap_7d_samples, 4);
-    let expected_neon_tok7 = 60_000_000.0 / STANDARD_WEIGHTED_PER_REAL;
+    let direct_neon_tok7 = 60_000_000.0 / STANDARD_WEIGHTED_PER_REAL;
+    let prior_neon_tok7 = neon.cap_5h_tokens.unwrap() * 5.0;
+    let expected_neon_tok7 = (4.0 * direct_neon_tok7 + 8.0 * prior_neon_tok7) / 12.0;
     assert!(
         (neon.cap_7d_tokens.unwrap() - expected_neon_tok7).abs() < 1e-2,
         "tok7={:?} expected={expected_neon_tok7}",
         neon.cap_7d_tokens
     );
-    assert!((neon.cap_7d_usd.unwrap() - 90.0).abs() < 1e-4);
+    let prior_neon_usd7 = neon.cap_5h_usd.unwrap() * 5.0;
+    let expected_neon_usd7 = (4.0 * 90.0 + 8.0 * prior_neon_usd7) / 12.0;
+    assert!(
+        (neon.cap_7d_usd.unwrap() - expected_neon_usd7).abs() < 1e-4,
+        "usd7={:?} expected={expected_neon_usd7}",
+        neon.cap_7d_usd
+    );
 
     let pro = ins
         .models

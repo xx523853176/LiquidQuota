@@ -331,6 +331,11 @@ impl WorkbuddyTelemetry {
                     fit_confidence: fit.map(|f| f.confidence.clone()).unwrap_or_default(),
                     fit_samples: fit.map(|f| f.sample_count).unwrap_or(0),
                     fit_mode: fit.map(|f| f.fit_mode.clone()).unwrap_or_default(),
+                    validation_error: fit.and_then(|f| f.holdout_error.map(round4)),
+                    validation_tested: fit.map(|f| f.holdout_tested).unwrap_or(0),
+                    validation_min_samples: fit
+                        .map(|f| f.holdout_min_samples)
+                        .unwrap_or(crate::analytics::MIN_THREE_RATE_FIT_SAMPLES + 2),
                 }
             })
             .collect();
