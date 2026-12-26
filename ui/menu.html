@@ -4,12 +4,9 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>LiquidQuota · 快捷菜单</title>
+<link rel="stylesheet" href="styles/tokens.css" />
 <style>
   :root {
-    color-scheme: dark;
-    --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-    --text-1: #FFFFFF;
-    --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
     --item-hv: rgba(255, 255, 255, 0.14);
     --item-hv-bd: rgba(255, 255, 255, 0.20);
     --danger-fg: #F87171;
@@ -19,9 +16,6 @@
   }
   body.native-backdrop.native-light,
   body:not(.native-backdrop).lg-light {
-    color-scheme: light;
-    --text-1: #141821;
-    --tshadow: none;
     --item-hv: rgba(15, 23, 42, 0.08);
     --item-hv-bd: rgba(15, 23, 42, 0.12);
     --danger-fg: #BE123C;
@@ -207,7 +201,7 @@
   </div>
 </div>
 
-<script src="glass.js"></script>
+<script src="scripts/glass.js"></script>
 <script>
 const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
 const getWin = () => window.__TAURI__?.window?.getCurrentWindow();

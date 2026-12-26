@@ -4,25 +4,14 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>LiquidQuota · 来源详情</title>
+<link rel="stylesheet" href="styles/tokens.css" />
 <style>
   :root {
-    color-scheme: dark;
-    --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-    --pill-opt-y: 0px;
     --card-bg: rgba(255, 255, 255, 0.048);
     --card-bd: rgba(255, 255, 255, 0.095);
     --pill-bg: rgba(255, 255, 255, 0.065);
     --pill-bd: rgba(255, 255, 255, 0.11);
-    --text-1: #FFFFFF;
-    --text-2: rgba(255, 255, 255, 0.94);
-    --text-3: rgba(255, 255, 255, 0.84);
     --text-muted: rgba(255, 255, 255, 0.78);
-    --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
-    --div: rgba(255, 255, 255, 0.10);
-    --c-warn-txt: #FBBF24;
-    --c-crit-txt: #FF6B7A;
-    --c-exh-txt: #FDA4AF;
-    --c-ok-green: #34C78A;
   }
   body.native-backdrop {
     --card-bg: rgba(255, 255, 255, 0.045);
@@ -30,21 +19,11 @@
   }
   body.native-backdrop.native-light,
   body:not(.native-backdrop).lg-light {
-    color-scheme: light;
     --card-bg: rgba(255, 255, 255, 0.24);
     --card-bd: rgba(15, 23, 42, 0.09);
     --pill-bg: rgba(15, 23, 42, 0.06);
     --pill-bd: rgba(15, 23, 42, 0.12);
-    --text-1: #141821;
-    --text-2: rgba(20, 24, 33, 0.84);
-    --text-3: rgba(20, 24, 33, 0.72);
     --text-muted: rgba(20, 24, 33, 0.62);
-    --tshadow: none;
-    --div: rgba(15, 23, 42, 0.12);
-    --c-warn-txt: #B45309;
-    --c-crit-txt: #BE123C;
-    --c-exh-txt: #9F1239;
-    --c-ok-green: #047857;
   }
   body:not(.native-backdrop).lg-light {
     --card-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.44));
@@ -487,8 +466,8 @@
   </div>
 </div>
 
-<script src="common.js"></script>
-<script src="glass.js"></script>
+<script src="scripts/common.js"></script>
+<script src="scripts/glass.js"></script>
 <script>
 const { invoke, getWin, listen, listenWin, bindScreenshotHotkey, bindThemeSync } = window.LQCommon;
 
@@ -535,11 +514,6 @@ function renderGemDesktopStatus() {
   el.style.display = "flex";
 }
 
-function applyWindowMaterial(mat) {
-  currentMaterial = mat || "liquid_glass";
-  glass?.setNativeBackdrop(currentMaterial !== "liquid_glass", currentMaterial);
-}
-
 function resolveDetailColor(hex) {
   const c = (hex || "").toUpperCase();
   if (c === "#FFFFFF" || !c) return "var(--text-1)";
@@ -551,10 +525,15 @@ function resolveDetailColor(hex) {
   return hex;
 }
 
+let lastDetailRenderSig = "";
+
 function renderDetail(d) {
   if (!d) return;
   currentDetailSourceId = String(d.source_id || "");
   renderGemDesktopStatus();
+  const sig = JSON.stringify(d);
+  if (sig === lastDetailRenderSig) return;
+  lastDetailRenderSig = sig;
   const dotEl = document.getElementById("srcDot");
   dotEl.style.background = d.dot_color || "#5B9BFF";
   dotEl.style.boxShadow = `0 0 8px ${d.dot_color || "#5B9BFF"}88`;
@@ -722,14 +701,14 @@ bindThemeSync({
       screenshotHotkey = cfg.screenshot_hotkey.trim();
     }
     if (cfg?.window_material) {
-      applyWindowMaterial(cfg.window_material);
+      currentMaterial = window.applyWindowMaterial(cfg.window_material, glass);
     }
     if (cfg) {
       glass?.setColorScheme(cfg.color_scheme || "system");
     }
   },
   onMaterial: (mat) => {
-    applyWindowMaterial(mat);
+    currentMaterial = window.applyWindowMaterial(mat, glass);
   },
 });
 
@@ -785,7 +764,7 @@ if (window.__TAURI__) {
         screenshotHotkey = cfgRes.value.screenshot_hotkey.trim();
       }
       if (cfgRes.value.window_material) {
-        applyWindowMaterial(cfgRes.value.window_material);
+        currentMaterial = window.applyWindowMaterial(cfgRes.value.window_material, glass);
       }
       glass?.setColorScheme(cfgRes.value.color_scheme || "system");
     }

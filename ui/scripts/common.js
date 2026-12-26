@@ -165,34 +165,20 @@
   function bindThemeSync(opts = {}) {
     const unsubs = [];
     if (hasTauri()) {
-      if (typeof opts.onConfig === "function") {
-        const u = listen("config-updated", (e) => {
-          const payload = e?.payload;
-          if (payload && typeof payload === "object") {
-            if (payload.currency || payload.currency_mode || payload.source_currencies) {
-              setCurrencyState(payload.currency, undefined, {
-                currencyMode: payload.currency_mode,
-                sourceCurrencies: payload.source_currencies,
-              });
-            }
+      const onConfigCb = typeof opts.onConfig === "function" ? opts.onConfig : null;
+      const u = listen("config-updated", (e) => {
+        const payload = e?.payload;
+        if (payload && typeof payload === "object") {
+          if (payload.currency || payload.currency_mode || payload.source_currencies) {
+            setCurrencyState(payload.currency, undefined, {
+              currencyMode: payload.currency_mode,
+              sourceCurrencies: payload.source_currencies,
+            });
           }
-          opts.onConfig(payload, e);
-        });
-        if (u) unsubs.push(u);
-      } else {
-        const u = listen("config-updated", (e) => {
-          const payload = e?.payload;
-          if (payload && typeof payload === "object") {
-            if (payload.currency || payload.currency_mode || payload.source_currencies) {
-              setCurrencyState(payload.currency, undefined, {
-                currencyMode: payload.currency_mode,
-                sourceCurrencies: payload.source_currencies,
-              });
-            }
-          }
-        });
-        if (u) unsubs.push(u);
-      }
+        }
+        if (onConfigCb) onConfigCb(payload, e);
+      });
+      if (u) unsubs.push(u);
       if (typeof opts.onMaterial === "function") {
         const u = listen("material-changed", (e) => {
           if (e?.payload) opts.onMaterial(e.payload, e);
@@ -393,6 +379,33 @@
     return `${sym}${val.toFixed(d)}${suffix}`;
   }
 
+  function applyWindowMaterial(mat, glassInstance, opts = {}) {
+    const m = mat || "liquid_glass";
+    const g = glassInstance !== undefined ? glassInstance : root.glass;
+    g?.setNativeBackdrop?.(m !== "liquid_glass", m);
+    if (typeof opts.onAfter === "function") {
+      opts.onAfter(m);
+    }
+    return m;
+  }
+
+  function sortWbPackagesByExpire(packages) {
+    return (Array.isArray(packages) ? packages : [])
+      .filter((p) => Number(p?.total || 0) > 0)
+      .slice()
+      .sort((a, b) => {
+        const ea = Number(a?.reset_at || a?.expire_at || 0);
+        const eb = Number(b?.reset_at || b?.expire_at || 0);
+        if (ea > 0 && eb > 0) return ea - eb;
+        if (ea > 0) return -1;
+        if (eb > 0) return 1;
+        return 0;
+      });
+  }
+
+  root.applyWindowMaterial = applyWindowMaterial;
+  root.sortWbPackagesByExpire = sortWbPackagesByExpire;
+
   root.LQCommon = Object.freeze({
     invoke,
     getWin,
@@ -408,6 +421,8 @@
     eventMatchesHotkey,
     bindScreenshotHotkey,
     bindThemeSync,
+    applyWindowMaterial,
+    sortWbPackagesByExpire,
     SUPPORTED_CURRENCIES,
     resolveCurrencyForPool,
     setCurrencyState,

@@ -4,16 +4,14 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>LiquidQuota · 猫耳梦话</title>
+<link rel="stylesheet" href="styles/tokens.css" />
 <style>
   :root {
-    --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-    --pill-opt-y: 0px;
     --accent: #9D7BFF;
     --accent-bg: rgba(157, 123, 255, 0.18);
     --accent-bd: rgba(157, 123, 255, 0.45);
     --accent-fg: #EDE9FE;
     --accent-fg-light: #4C1D95;
-    --text-1: #FFFFFF;
     --text-2: rgba(255, 255, 255, 0.88);
     --text-3: rgba(255, 255, 255, 0.68);
     --text-muted: rgba(255, 255, 255, 0.58);
@@ -22,13 +20,8 @@
   }
   body.native-backdrop.native-light,
   body:not(.native-backdrop).lg-light {
-    color-scheme: light;
-    --text-1: #141821;
     --text-2: rgba(20, 24, 33, 0.86);
     --text-3: rgba(20, 24, 33, 0.68);
-    --text-muted: rgba(20, 24, 33, 0.52);
-    --div: rgba(15, 23, 42, 0.12);
-    --tshadow: none;
   }
   body:not(.native-backdrop).lg-light {
     --text-1: rgba(15, 23, 42, 0.95);
@@ -316,7 +309,8 @@
   <div class="toast-body" id="measureText"></div>
 </div>
 
-<script src="glass.js"></script>
+<script src="scripts/common.js"></script>
+<script src="scripts/glass.js"></script>
 <script>
 const invoke = (cmd, args = {}) => window.__TAURI__?.core?.invoke(cmd, args);
 const getWin = () => window.__TAURI__?.window?.getCurrentWindow();
@@ -435,16 +429,13 @@ function syncMicaBg() {
   }
 }
 
-function applyWindowMaterial(mat) {
-  const m = mat || "liquid_glass";
-  currentMaterial = m;
-  glass?.setNativeBackdrop(m !== "liquid_glass", m);
+const onMaterialApplied = (m) => {
   syncMicaBg();
   if (m === "liquid_glass" && activeId > 0) {
     glass?.ensureCanvasSize();
     glass?.resume();
   }
-}
+};
 
 function clearTimers() {
   if (dismissTimer) {
@@ -507,15 +498,21 @@ shellEl.addEventListener("click", () => {
 if (window.__TAURI__) {
   invoke("get_config")
     .then((cfg) => {
-      if (cfg?.window_material) applyWindowMaterial(cfg.window_material);
+      if (cfg?.window_material) {
+        currentMaterial = window.applyWindowMaterial(cfg.window_material, glass, { onAfter: onMaterialApplied });
+      }
       if (cfg) glass?.setColorScheme(cfg.color_scheme || "system");
     })
     .catch(() => {});
   listen("material-changed", (e) => {
-    if (e.payload) applyWindowMaterial(e.payload);
+    if (e.payload) {
+      currentMaterial = window.applyWindowMaterial(e.payload, glass, { onAfter: onMaterialApplied });
+    }
   });
   listen("config-updated", (e) => {
-    if (e.payload?.window_material) applyWindowMaterial(e.payload.window_material);
+    if (e.payload?.window_material) {
+      currentMaterial = window.applyWindowMaterial(e.payload.window_material, glass, { onAfter: onMaterialApplied });
+    }
     if (e.payload) glass?.setColorScheme(e.payload.color_scheme || "system");
   });
   listenWin("mica-tint", (e) => {

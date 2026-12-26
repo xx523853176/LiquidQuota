@@ -1,0 +1,77 @@
+/* Shared design tokens for all LiquidQuota windows */
+:root {
+  color-scheme: dark;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --pill-font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --disp-font: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono-font: "Cascadia Mono", Consolas, "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --pill-opt-y: 0px;
+
+  /* Core text & surface semantics (dark) */
+  --text-1: #FFFFFF;
+  --text-2: rgba(255, 255, 255, 0.94);
+  --text-3: rgba(255, 255, 255, 0.84);
+  --text-muted: rgba(255, 255, 255, 0.56);
+  --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
+  --div: rgba(255, 255, 255, 0.10);
+  --track: rgba(255, 255, 255, 0.14);
+
+  /* Platform brand accents (dark) */
+  --c-gem: #5B9BFF;
+  --c-aggem: #9D7BFF;
+  --c-agcg: #F06A9E;
+  --c-cg: #F06A9E;
+  --c-studio: #34C78A;
+  --c-wb: #2ED1B2;
+  --c-gem-web: #4285F4;
+  --c-blue: #5B9BFF;
+
+  /* Status accents (dark) */
+  --c-ok-green: #34C78A;
+  --c-warn-txt: #FBBF24;
+  --c-crit-txt: #FF6B7A;
+  --c-exh-txt: #FDA4AF;
+  --c-bar-warn: #FBBF24;
+  --c-bar-crit: #FF6B7A;
+  --c-bar-exh: #F43F5E;
+
+  /* Common radius, border & control baselines */
+  --radius-shell: 8px;
+  --radius-dock: 10px;
+  --radius-card: 10px;
+  --radius-pill: 999px;
+  --border-shell-dark: rgba(255, 255, 255, 0.14);
+  --border-shell-light: rgba(15, 23, 42, 0.12);
+}
+
+body.native-backdrop.native-light,
+body:not(.native-backdrop).lg-light {
+  color-scheme: light;
+
+  /* Core text & surface semantics (light) */
+  --text-1: #141821;
+  --text-2: rgba(20, 24, 33, 0.84);
+  --text-3: rgba(20, 24, 33, 0.72);
+  --text-muted: rgba(20, 24, 33, 0.52);
+  --tshadow: none;
+  --div: rgba(15, 23, 42, 0.12);
+  --track: rgba(15, 23, 42, 0.12);
+
+  /* Platform brand accents (light) */
+  --c-gem: #2563EB;
+  --c-aggem: #7C3AED;
+  --c-agcg: #DB2777;
+  --c-cg: #DB2777;
+  --c-studio: #059669;
+  --c-wb: #0D9488;
+  --c-blue: #2563EB;
+
+  /* Status accents (light) */
+  --c-ok-green: #047857;
+  --c-warn-txt: #B45309;
+  --c-crit-txt: #BE123C;
+  --c-exh-txt: #9F1239;
+  --c-bar-warn: #D97706;
+  --c-bar-crit: #E11D48;
+  --c-bar-exh: #BE123C;
+}

@@ -14,9 +14,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-#[allow(dead_code)]
-pub const TURN_LOG_KEEP_DAYS: i64 = 365;
-
 const CREATE_TURNS_SQL: &str = "
 CREATE TABLE IF NOT EXISTS turns (
   source TEXT NOT NULL,
@@ -147,11 +144,6 @@ impl From<&WbTurnRecord> for UnifiedTurn {
             routed_model: rec.rm.clone(),
         }
     }
-}
-
-#[allow(dead_code)]
-pub fn turn_log_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("turn_log")
 }
 
 pub fn turns_db_path(data_dir: &Path) -> PathBuf {
@@ -522,11 +514,6 @@ pub fn append_wb_turn(data_dir: &Path, rec: &WbTurnRecord) {
         rec.rid.clone()
     };
     upsert_items_with_ids(data_dir, &[(tid, turn)]);
-}
-
-#[allow(dead_code)]
-pub fn append_unified_turn(data_dir: &Path, turn: &UnifiedTurn) {
-    upsert_unified_turns(data_dir, std::slice::from_ref(turn));
 }
 
 /// 兼容保留的旧接口：全面切入 `turns.db` 后永不截断、不删除任何历史记录与旧文件。

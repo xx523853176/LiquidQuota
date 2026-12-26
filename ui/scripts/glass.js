@@ -1519,61 +1519,7 @@
         const elapsed = performance.now() - t0;
         const budget = Date.now() < fastUntilTs ? 16 : 50;
         const delay = Math.max(0, budget - elapsed);
-        function stopAllLoopsAndTimers() {
-      isDragging = false;
-      dragMoved = false;
-      setDraggingClass(false);
-      stopDragSnapLoop();
-      backdropQueued = false;
-      backdropQueuedForce = false;
-      pendingMovePos = null;
-      if (backdropTimer) {
-        clearTimeout(backdropTimer);
-        backdropTimer = 0;
-      }
-      if (queuedBackdropTimer) {
-        clearTimeout(queuedBackdropTimer);
-        queuedBackdropTimer = 0;
-      }
-      if (bootStartTimer) {
-        clearTimeout(bootStartTimer);
-        bootStartTimer = 0;
-      }
-      if (resumeSnapTimer) {
-        clearTimeout(resumeSnapTimer);
-        resumeSnapTimer = 0;
-      }
-      if (dragEndSnapTimer) {
-        clearTimeout(dragEndSnapTimer);
-        dragEndSnapTimer = 0;
-      }
-      if (dirtySnapTimer) {
-        clearTimeout(dirtySnapTimer);
-        dirtySnapTimer = 0;
-      }
-      if (bgChangedTrailTimer) {
-        clearTimeout(bgChangedTrailTimer);
-        bgChangedTrailTimer = 0;
-      }
-      if (moveRafId) {
-        cancelAnimationFrame(moveRafId);
-        moveRafId = 0;
-      }
-      if (earSpringRaf) {
-        cancelAnimationFrame(earSpringRaf);
-        earSpringRaf = 0;
-      }
-      if (ptrRaf) {
-        cancelAnimationFrame(ptrRaf);
-        ptrRaf = 0;
-      }
-      if (clickRaf) {
-        cancelAnimationFrame(clickRaf);
-        clickRaf = 0;
-      }
-    }
-
-    if (!paused) {
+        if (!paused) {
           backdropTimer = setTimeout(run, delay);
         }
       };
