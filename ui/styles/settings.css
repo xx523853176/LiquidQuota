@@ -2,36 +2,24 @@
     --settings-title: 13px;
     --settings-body: 11px;
     --settings-caption: 10px;
-    --card-bg: rgba(255, 255, 255, 0.045);
-    --card-bd: rgba(255, 255, 255, 0.095);
     --tile-bg: rgba(255, 255, 255, 0.04);
     --tile-bd: rgba(255, 255, 255, 0.095);
     --tile-hv: rgba(255, 255, 255, 0.08);
-    --div: rgba(255, 255, 255, 0.09);
   }
   body.native-backdrop {
-    --card-bg: rgba(255, 255, 255, 0.045);
-    --card-bd: rgba(255, 255, 255, 0.08);
     --tile-bg: rgba(255, 255, 255, 0.045);
     --tile-bd: rgba(255, 255, 255, 0.08);
   }
-  body.native-backdrop.native-light,
-  body:not(.native-backdrop).lg-light {
+  body.native-backdrop.native-light {
     --card-bg: rgba(255, 255, 255, 0.24);
-    --card-bd: rgba(15, 23, 42, 0.09);
     --tile-bg: rgba(255, 255, 255, 0.24);
     --tile-bd: rgba(15, 23, 42, 0.09);
     --tile-hv: rgba(255, 255, 255, 0.48);
   }
   body:not(.native-backdrop).lg-light {
-    --card-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.42));
-    --card-bd: var(--lg-card-bd, rgba(15, 23, 42, 0.12));
     --tile-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.34));
     --tile-bd: var(--lg-card-bd, rgba(15, 23, 42, 0.11));
     --tile-hv: var(--lg-card-hv, rgba(255, 255, 255, 0.62));
-    --text-1: rgba(15, 23, 42, 0.95);
-    --text-2: rgba(15, 23, 42, 0.74);
-    --text-3: rgba(15, 23, 42, 0.62);
     -webkit-font-smoothing: antialiased;
   }
   body.lg-dragging *,
@@ -249,13 +237,7 @@
   body:not(.native-backdrop).lg-light .status-msg.ok { color: #047857; }
   body.native-backdrop.native-light .status-msg.err,
   body:not(.native-backdrop).lg-light .status-msg.err { color: #BE123C; }
-  body.native-backdrop.native-light .tab-body::-webkit-scrollbar-thumb,
-  body:not(.native-backdrop).lg-light .tab-body::-webkit-scrollbar-thumb {
-    background: rgba(15, 23, 42, 0.18);
-  }
   body:not(.native-backdrop) {
-    --card-bg: var(--lg-card-bg, rgba(10, 16, 28, 0.28));
-    --card-bd: var(--lg-card-bd, rgba(255, 255, 255, 0.14));
     --tile-bg: var(--lg-card-bg, rgba(10, 16, 28, 0.24));
     --tile-bd: var(--lg-card-bd, rgba(255, 255, 255, 0.14));
     --tile-hv: var(--lg-card-hv, rgba(10, 16, 28, 0.40));
@@ -426,11 +408,11 @@
     background: transparent;
   }
   .tab-body::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.18);
+    background: var(--scroll-thumb);
     border-radius: 999px;
   }
   .tab-body::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.30);
+    background: var(--scroll-thumb-hv);
   }
 
   .tab-panel {

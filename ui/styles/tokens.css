@@ -19,7 +19,7 @@
   --mono-font: "Cascadia Mono", Consolas, "Microsoft YaHei UI", "PingFang SC", sans-serif;
   --pill-opt-y: 0px;
 
-  /* Core text & surface semantics (dark) */
+  /* Core text & surface semantics (dark default) */
   --text-1: #FFFFFF;
   --text-2: rgba(255, 255, 255, 0.94);
   --text-3: rgba(255, 255, 255, 0.84);
@@ -27,6 +27,21 @@
   --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
   --div: rgba(255, 255, 255, 0.10);
   --track: rgba(255, 255, 255, 0.14);
+  --grid-line: rgba(255, 255, 255, 0.08);
+  --mono-icon: rgba(255, 255, 255, 0.94);
+
+  /* Shared surfaces & controls (dark default) */
+  --card-bg: rgba(255, 255, 255, 0.048);
+  --card-hv: rgba(255, 255, 255, 0.082);
+  --card-bd: rgba(255, 255, 255, 0.105);
+  --pill-bg: rgba(255, 255, 255, 0.065);
+  --pill-bd: rgba(255, 255, 255, 0.12);
+  --pill-act-bg: rgba(255, 255, 255, 0.17);
+  --pill-act-bd: rgba(255, 255, 255, 0.28);
+  --pop-bg: rgba(10, 15, 26, 0.94);
+  --pop-bd: rgba(255, 255, 255, 0.22);
+  --scroll-thumb: rgba(255, 255, 255, 0.20);
+  --scroll-thumb-hv: rgba(255, 255, 255, 0.30);
 
   /* Platform brand accents (dark) */
   --c-gem: #5B9BFF;
@@ -41,6 +56,7 @@
 
   /* Status accents (dark) */
   --c-ok-green: #34C78A;
+  --c-warn: #F59E0B;
   --c-warn-txt: #FBBF24;
   --c-crit-txt: #FF6B7A;
   --c-exh-txt: #FDA4AF;
@@ -57,18 +73,36 @@
   --border-shell-light: rgba(15, 23, 42, 0.12);
 }
 
+/* Quadrant 2: Dark Native Backdrop */
+body.native-backdrop {
+  --card-bg: rgba(255, 255, 255, 0.045);
+  --card-bd: rgba(255, 255, 255, 0.085);
+}
+
+/* Quadrant 1 (explicit): Dark Liquid Glass — follows glass.js runtime --lg-card-* */
+body:not(.native-backdrop) {
+  --card-bg: var(--lg-card-bg, rgba(10, 16, 28, 0.28));
+  --card-hv: var(--lg-card-hv, rgba(10, 16, 28, 0.42));
+  --card-bd: var(--lg-card-bd, rgba(255, 255, 255, 0.14));
+  --pill-bg: var(--lg-card-bg, rgba(10, 16, 28, 0.30));
+  --pill-bd: var(--lg-card-bd, rgba(255, 255, 255, 0.16));
+}
+
+/* Shared light semantics (Quadrants 3 & 4) */
 body.native-backdrop.native-light,
 body:not(.native-backdrop).lg-light {
   color-scheme: light;
 
-  /* Core text & surface semantics (light) */
-  --text-1: #141821;
-  --text-2: rgba(20, 24, 33, 0.84);
-  --text-3: rgba(20, 24, 33, 0.72);
-  --text-muted: rgba(20, 24, 33, 0.52);
   --tshadow: none;
   --div: rgba(15, 23, 42, 0.12);
   --track: rgba(15, 23, 42, 0.12);
+  --grid-line: rgba(15, 23, 42, 0.09);
+  --pill-act-bg: rgba(255, 255, 255, 0.86);
+  --pill-act-bd: rgba(15, 23, 42, 0.14);
+  --pop-bg: rgba(250, 252, 255, 0.96);
+  --pop-bd: rgba(15, 23, 42, 0.14);
+  --scroll-thumb: rgba(15, 23, 42, 0.18);
+  --scroll-thumb-hv: rgba(15, 23, 42, 0.26);
 
   /* Platform brand accents (light) */
   --c-gem: #2563EB;
@@ -81,10 +115,39 @@ body:not(.native-backdrop).lg-light {
 
   /* Status accents (light) */
   --c-ok-green: #047857;
+  --c-warn: #D97706;
   --c-warn-txt: #B45309;
   --c-crit-txt: #BE123C;
   --c-exh-txt: #9F1239;
   --c-bar-warn: #D97706;
   --c-bar-crit: #E11D48;
   --c-bar-exh: #BE123C;
+}
+
+/* Quadrant 4: Light Native Backdrop */
+body.native-backdrop.native-light {
+  --text-1: #141821;
+  --text-2: rgba(20, 24, 33, 0.84);
+  --text-3: rgba(20, 24, 33, 0.72);
+  --text-muted: rgba(20, 24, 33, 0.52);
+  --mono-icon: #141821;
+  --card-bg: rgba(255, 255, 255, 0.36);
+  --card-hv: rgba(255, 255, 255, 0.62);
+  --card-bd: rgba(15, 23, 42, 0.09);
+  --pill-bg: rgba(255, 255, 255, 0.34);
+  --pill-bd: rgba(15, 23, 42, 0.11);
+}
+
+/* Quadrant 3: Light Liquid Glass — crisp text & follows glass.js runtime --lg-card-* */
+body:not(.native-backdrop).lg-light {
+  --text-1: rgba(15, 23, 42, 0.95);
+  --text-2: rgba(15, 23, 42, 0.74);
+  --text-3: rgba(15, 23, 42, 0.62);
+  --text-muted: rgba(15, 23, 42, 0.62);
+  --mono-icon: #0F172A;
+  --card-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.44));
+  --card-hv: var(--lg-card-hv, rgba(255, 255, 255, 0.62));
+  --card-bd: var(--lg-card-bd, rgba(15, 23, 42, 0.12));
+  --pill-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.36));
+  --pill-bd: var(--lg-card-bd, rgba(15, 23, 42, 0.12));
 }

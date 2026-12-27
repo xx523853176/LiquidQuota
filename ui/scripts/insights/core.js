@@ -2419,11 +2419,27 @@ if (window.__TAURI__) {
     glass?.pause();
   });
 
+  const VALID_POOL_KEYS = new Set(["ag_gem", "ag_cg", "wb", "codex", "gem"]);
+  let pendingSelectPool = "";
+
+  listenWin("insights-select-pool", (e) => {
+    const pool = String(e.payload || "").trim();
+    if (!VALID_POOL_KEYS.has(pool)) return;
+    if (isWindowHidden) {
+      pendingSelectPool = pool;
+      return;
+    }
+    pendingSelectPool = "";
+    selectInsightsPool(pool);
+  });
+
   listenWin("window-reopen", async () => {
     const seq = ++reopenSeq;
     isWindowHidden = false;
     codexReadAt = 0;
-    await loadInsightsBootData();
+    const reqPool = pendingSelectPool || undefined;
+    pendingSelectPool = "";
+    await loadInsightsBootData(reqPool);
     if (isWindowHidden || seq !== reopenSeq) return;
     startInsightsTimers();
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));

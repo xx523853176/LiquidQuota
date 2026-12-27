@@ -44,6 +44,8 @@ pub(crate) struct SourceDetail {
     pub(crate) cards: Vec<DetailCard>,
     pub(crate) usage_details: Vec<DetailUsageRow>,
     pub(crate) model_groups: Vec<DetailModelGroup>,
+    #[serde(default)]
+    pub(crate) enabled_sources: Vec<String>,
 }
 
 fn pct_color_hex(pct: Option<f64>, exhausted: bool) -> String {
@@ -135,6 +137,29 @@ fn json_str_list(v: Option<&serde_json::Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn resolve_enabled_sources(state: &Arc<AppState>, source_id: &str) -> Vec<String> {
+    let mut list: Vec<String> = if state.debug_mock_active.load(std::sync::atomic::Ordering::SeqCst) {
+        ["ag_gem", "ag_cg", "codex", "gem", "studio", "wb"]
+            .into_iter()
+            .map(String::from)
+            .collect()
+    } else if let Ok(cfg) = state.config.lock() {
+        let mut out: Vec<String> = crate::enabled_quota_ids(&cfg)
+            .map(String::from)
+            .collect();
+        if cfg.show_workbuddy {
+            out.push("wb".to_string());
+        }
+        out
+    } else {
+        Vec::new()
+    };
+    if !source_id.is_empty() && !list.iter().any(|s| s == source_id) {
+        list.push(source_id.to_string());
+    }
+    list
+}
+
 fn workbuddy_detail(b: &crate::workbuddy_billing::WbBilling) -> SourceDetail {
     let mut detail = SourceDetail {
         source_id: "wb".into(),
@@ -144,6 +169,7 @@ fn workbuddy_detail(b: &crate::workbuddy_billing::WbBilling) -> SourceDetail {
         cards: Vec::new(),
         usage_details: Vec::new(),
         model_groups: Vec::new(),
+        enabled_sources: Vec::new(),
     };
     if !b.logged_in {
         detail.sub = "积分余额未同步，请在偏好设置中登录 WorkBuddy".into();
@@ -172,17 +198,17 @@ fn workbuddy_detail(b: &crate::workbuddy_billing::WbBilling) -> SourceDetail {
 }
 
 pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> SourceDetail {
-    if source_id == "wb" {
+    let mut detail = if source_id == "wb" {
         let billing = state.wb_billing.lock().unwrap_or_else(|err| err.into_inner());
-        return workbuddy_detail(&billing);
-    }
-    let cache = state
-        .cache
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
+        workbuddy_detail(&billing)
+    } else {
+        let cache = state
+            .cache
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
 
-    match source_id {
+        match source_id {
         "codex" => {
             let c = &cache.codex;
             let cards = [(false, c.cur, c.cur_reset_ts), (true, c.wk, c.wk_reset_ts)]
@@ -212,6 +238,7 @@ pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> Sou
                 cards,
                 usage_details: Vec::new(),
                 model_groups: Vec::new(),
+                enabled_sources: Vec::new(),
             }
         }
         "gem" => {
@@ -341,6 +368,7 @@ pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> Sou
                 ],
                 usage_details: Vec::new(),
                 model_groups: mgroups,
+                enabled_sources: Vec::new(),
             }
         }
         "ag_gem" => {
@@ -426,6 +454,7 @@ pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> Sou
                 ],
                 usage_details: Vec::new(),
                 model_groups: mgroups,
+                enabled_sources: Vec::new(),
             }
         }
         "ag_cg" => {
@@ -494,6 +523,7 @@ pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> Sou
                 ],
                 usage_details: Vec::new(),
                 model_groups: mgroups,
+                enabled_sources: Vec::new(),
             }
         }
         _ => {
@@ -649,9 +679,13 @@ pub(crate) fn build_source_detail(state: &Arc<AppState>, source_id: &str) -> Sou
                 cards,
                 usage_details,
                 model_groups: mgroups,
+                enabled_sources: Vec::new(),
             }
         }
     }
+    };
+    detail.enabled_sources = resolve_enabled_sources(state, &detail.source_id);
+    detail
 }
 
 #[tauri::command]
@@ -759,6 +793,37 @@ pub(crate) async fn toggle_source_detail(
 }
 
 #[tauri::command]
+pub(crate) async fn switch_source_detail(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    source_id: String,
+) -> Result<(), String> {
+    let id = source_id.trim();
+    if !matches!(id, "gem" | "ag_gem" | "ag_cg" | "studio" | "codex" | "wb") {
+        return Ok(());
+    }
+    if !state.debug_mock_active.load(std::sync::atomic::Ordering::SeqCst)
+        && !state.config.lock().is_ok_and(|cfg| crate::source_enabled(&cfg, id))
+    {
+        return Ok(());
+    }
+    let cur_active = state
+        .active_detail_source
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    if cur_active.as_deref() == Some(id) {
+        return Ok(());
+    }
+    if let Ok(mut g) = state.active_detail_source.lock() {
+        *g = Some(id.to_string());
+    }
+    let detail = build_source_detail(&state, id);
+    let _ = app.emit_to("detail", "detail-switch", &detail);
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) fn reveal_detail_window(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
@@ -775,7 +840,7 @@ pub(crate) fn reveal_detail_window(
         "detail",
         386.0,
         180.0,
-        540.0,
+        500.0,
         height,
         focus.unwrap_or(false),
     )

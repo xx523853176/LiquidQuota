@@ -87,7 +87,7 @@ test("coalesced toggles preserve every final source across 32805 cases",async()=
   }
 });
 test("detail reveal leaves the initiating window focused",()=>{
-  const ui=fs.readFileSync(path.join(root,"ui/detail.html"),"utf8");
+  const ui=fs.readFileSync(path.join(root,"ui/scripts/detail.js"),"utf8");
   const rust=fs.readFileSync(path.join(root,"src-tauri/src/detail.rs"),"utf8");
   assert.match(ui,/invoke\("reveal_detail_window",\s*\{[^}]*focus:\s*false/);
   assert.match(rust,/\.focused\(false\)/);

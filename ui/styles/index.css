@@ -5,7 +5,6 @@
     --btn-bd: rgba(255, 255, 255, 0.13);
     --btn-hv: rgba(255, 255, 255, 0.16);
     --ring-inner: rgba(0, 0, 0, 0.34);
-    --mono-icon: rgba(255, 255, 255, 0.94);
     --c-warn-txt: #FDE68A;
     --c-crit-txt: #FECDD3;
     --spark-grid: rgba(255, 255, 255, 0.10);
@@ -18,7 +17,6 @@
     --btn-bd: rgba(15, 23, 42, 0.12);
     --btn-hv: rgba(15, 23, 42, 0.12);
     --ring-inner: rgba(255, 255, 255, 0.62);
-    --mono-icon: #141821;
     --spark-grid: rgba(15, 23, 42, 0.12);
     --spark-txt: rgba(20, 24, 33, 0.72);
     --spark-shadow: transparent;
@@ -132,18 +130,11 @@
     background: rgba(15, 23, 42, 0.075);
     border: 1px solid rgba(15, 23, 42, 0.08);
   }
-  body:not(.native-backdrop) {
-    --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
-  }
   body:not(.native-backdrop):not(.lg-light) button {
     text-shadow: var(--tshadow);
   }
   body:not(.native-backdrop).lg-light {
     --tshadow: var(--lg-light-text-halo, 0 1px 1.5px rgba(255, 255, 255, 0.42));
-    --text-1: rgba(15, 23, 42, 0.95);
-    --text-2: rgba(15, 23, 42, 0.74);
-    --text-3: rgba(15, 23, 42, 0.62);
-    --mono-icon: #0F172A;
     font-weight: 500;
     -webkit-font-smoothing: antialiased;
   }

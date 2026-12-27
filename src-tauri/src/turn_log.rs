@@ -328,6 +328,32 @@ pub(crate) fn open_turns_db(data_dir: &Path) -> Option<Arc<Mutex<Connection>>> {
     Some(arc)
 }
 
+/// 低频收敛 `turns.db-wal`：文件不存在或小于阈值时零 SQLite 开销直接返回。
+pub(crate) fn checkpoint_turns_db_wal(
+    data_dir: &Path,
+    min_wal_bytes: u64,
+) -> Result<(bool, u64), String> {
+    let wal_path = data_dir.join("turns.db-wal");
+    let before_size = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+    if before_size == 0 || before_size < min_wal_bytes {
+        return Ok((false, before_size));
+    }
+    let Some(con_arc) = open_turns_db(data_dir) else {
+        return Err("无法打开 turns.db".to_string());
+    };
+    let (_busy, _log_frames, checkpointed_frames): (i64, i64, i64) = {
+        let con = con_arc
+            .lock()
+            .map_err(|_| "turns.db 锁已损坏".to_string())?;
+        con.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|e| format!("WAL checkpoint 失败: {e}"))?
+    };
+    let after_size = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+    Ok((checkpointed_frames > 0 || after_size < before_size, after_size))
+}
+
 fn upsert_items_with_ids(data_dir: &Path, items: &[(String, UnifiedTurn)]) {
     if items.is_empty() {
         return;
@@ -1196,6 +1222,70 @@ mod tests {
         assert_eq!(in_tok, 60);
         assert_eq!(out_tok, 192);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_wal_truncates_and_preserves_all_turns() {
+        let dir = std::env::temp_dir().join(format!(
+            "turn_log_wal_ckpt_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // WAL 文件不存在时零开销直接返回
+        assert_eq!(checkpoint_turns_db_wal(&dir, 1).unwrap(), (false, 0));
+
+        let now = Local::now().timestamp() as f64;
+        let count = 120usize;
+        let batch: Vec<UnifiedTurn> = (0..count)
+            .map(|i| UnifiedTurn {
+                ts: now + i as f64,
+                source: "antigravity".to_string(),
+                pool: "ag_gem".to_string(),
+                session_id: format!("sess-{i:04}"),
+                session_title: format!("WAL checkpoint 测试 {i}"),
+                workspace_name: "LiquidQuota".to_string(),
+                model_id: "gemini-4-neon".to_string(),
+                display_name: "Gemini 4 Neon".to_string(),
+                input_tokens: 100 + i as u64,
+                cache_read_tokens: 200,
+                output_tokens: 50,
+                credits: None,
+                steps: 1,
+                nominal_multiplier: None,
+                routed_model: None,
+            })
+            .collect();
+        upsert_unified_turns(&dir, &batch);
+
+        let wal_path = dir.join("turns.db-wal");
+        let before_wal = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        assert!(before_wal > 0, "expected WAL to grow after writes");
+
+        // 高于阈值时跳过
+        let (ran_high, seen_size) = checkpoint_turns_db_wal(&dir, u64::MAX).unwrap();
+        assert!(!ran_high);
+        assert_eq!(seen_size, before_wal);
+
+        // 低于阈值时执行 TRUNCATE checkpoint 并保持所有记录完整
+        let (ran_ckpt, after_wal) = checkpoint_turns_db_wal(&dir, 1).unwrap();
+        assert!(ran_ckpt);
+        assert!(after_wal < before_wal);
+        assert_eq!(after_wal, 0);
+
+        let rows = query_unified_turns(&dir, None, None);
+        assert_eq!(rows.len(), count);
+        assert_eq!(rows[0].session_id, "sess-0000");
+        assert_eq!(rows[count - 1].session_id, format!("sess-{:04}", count - 1));
+        assert_eq!(rows[count - 1].input_tokens, 100 + (count - 1) as u64);
+
+        close_test_db(&dir);
         let _ = fs::remove_dir_all(&dir);
     }
 }

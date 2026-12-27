@@ -1,32 +1,12 @@
   :root {
-    --card-bg: rgba(255, 255, 255, 0.048);
-    --card-hv: rgba(255, 255, 255, 0.082);
-    --card-bd: rgba(255, 255, 255, 0.105);
-    --pill-bg: rgba(255, 255, 255, 0.065);
-    --pill-bd: rgba(255, 255, 255, 0.12);
-    --pill-act-bg: rgba(255, 255, 255, 0.17);
-    --pill-act-bd: rgba(255, 255, 255, 0.28);
-    --text-2: rgba(255, 255, 255, 0.92);
-    --text-3: rgba(255, 255, 255, 0.76);
-    --track: rgba(255, 255, 255, 0.11);
-    --grid-line: rgba(255, 255, 255, 0.08);
     --c-in: #F59E0B;
     --c-cr: #34D399;
     --c-out: #A78BFA;
-    --c-gem: #9D7BFF;
+    /* 洞察页内 --c-gem 语义固定为 AGY·Gemini 紫色（Gemini Web 蓝色用 --c-gem-web） */
+    --c-gem: var(--c-aggem);
     --c-ok-txt: #6EE7B7;
     --c-crit-txt: #FDA4AF;
     --c-exh-txt: #FB7185;
-    --pop-bg: rgba(10, 15, 26, 0.94);
-    --pop-bd: rgba(255, 255, 255, 0.22);
-  }
-  body:not(.native-backdrop) {
-    --card-bg: var(--lg-card-bg, rgba(10, 16, 28, 0.28));
-    --card-hv: var(--lg-card-hv, rgba(10, 16, 28, 0.42));
-    --card-bd: var(--lg-card-bd, rgba(255, 255, 255, 0.14));
-    --pill-bg: var(--lg-card-bg, rgba(10, 16, 28, 0.30));
-    --pill-bd: var(--lg-card-bd, rgba(255, 255, 255, 0.16));
-    --tshadow: 0 1px 1.5px rgba(0, 0, 0, 0.72), 0 0 3px rgba(0, 0, 0, 0.42);
   }
   body:not(.native-backdrop):not(.lg-light) button {
     text-shadow: var(--tshadow);
@@ -50,40 +30,16 @@
   body:not(.native-backdrop) .cap-slot {
     box-shadow: var(--lg-card-top-spec, none);
   }
-  body.native-backdrop {
-    --card-bg: rgba(255, 255, 255, 0.045);
-    --card-bd: rgba(255, 255, 255, 0.085);
+  body.native-backdrop.native-light {
+    --card-bg: rgba(255, 255, 255, 0.44);
   }
   body.native-backdrop.native-light,
   body:not(.native-backdrop).lg-light {
-    --card-bg: rgba(255, 255, 255, 0.44);
-    --card-hv: rgba(255, 255, 255, 0.62);
-    --card-bd: rgba(15, 23, 42, 0.09);
-    --pill-bg: rgba(255, 255, 255, 0.34);
-    --pill-bd: rgba(15, 23, 42, 0.11);
-    --pill-act-bg: rgba(255, 255, 255, 0.86);
-    --pill-act-bd: rgba(15, 23, 42, 0.14);
-    --text-2: rgba(20, 24, 33, 0.86);
-    --text-3: rgba(20, 24, 33, 0.68);
-    --text-muted: rgba(20, 24, 33, 0.50);
-    --div: rgba(15, 23, 42, 0.11);
-    --track: rgba(15, 23, 42, 0.10);
-    --grid-line: rgba(15, 23, 42, 0.09);
-    --c-gem: #7C3AED;
+    /* 浅色下重新解析 --c-aggem 以保持 AGY·Gemini 为紫色 #7C3AED */
+    --c-gem: var(--c-aggem);
     --c-ok-txt: #047857;
-    --pop-bg: rgba(250, 252, 255, 0.96);
-    --pop-bd: rgba(15, 23, 42, 0.14);
   }
   body:not(.native-backdrop).lg-light {
-    --card-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.44));
-    --card-hv: var(--lg-card-hv, rgba(255, 255, 255, 0.62));
-    --card-bd: var(--lg-card-bd, rgba(15, 23, 42, 0.12));
-    --pill-bg: var(--lg-card-bg, rgba(255, 255, 255, 0.36));
-    --pill-bd: var(--lg-card-bd, rgba(15, 23, 42, 0.12));
-    --text-1: rgba(15, 23, 42, 0.95);
-    --text-2: rgba(15, 23, 42, 0.74);
-    --text-3: rgba(15, 23, 42, 0.62);
-    --text-muted: rgba(15, 23, 42, 0.62);
     font-weight: 500;
     -webkit-font-smoothing: antialiased;
   }
@@ -160,7 +116,7 @@
     scrollbar-color: transparent transparent;
   }
   .scroll-y:hover {
-    scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+    scrollbar-color: var(--scroll-thumb) transparent;
   }
   .scroll-y::-webkit-scrollbar { width: 3px; }
   .scroll-y::-webkit-scrollbar-track { background: transparent; }
@@ -170,23 +126,7 @@
     transition: background 0.18s ease;
   }
   .scroll-y:hover::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.24);
-  }
-  body.native-backdrop.native-light .scroll-y,
-  body:not(.native-backdrop).lg-light .scroll-y {
-    scrollbar-color: transparent transparent;
-  }
-  body.native-backdrop.native-light .scroll-y:hover,
-  body:not(.native-backdrop).lg-light .scroll-y:hover {
-    scrollbar-color: rgba(15, 23, 42, 0.20) transparent;
-  }
-  body.native-backdrop.native-light .scroll-y::-webkit-scrollbar-thumb,
-  body:not(.native-backdrop).lg-light .scroll-y::-webkit-scrollbar-thumb {
-    background: transparent;
-  }
-  body.native-backdrop.native-light .scroll-y:hover::-webkit-scrollbar-thumb,
-  body:not(.native-backdrop).lg-light .scroll-y:hover::-webkit-scrollbar-thumb {
-    background: rgba(15, 23, 42, 0.20);
+    background: var(--scroll-thumb-hv);
   }
 
   /* 1. 顶部标题与工具栏 */

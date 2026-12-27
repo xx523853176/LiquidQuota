@@ -1290,6 +1290,7 @@ fn main() {
             window_ops::open_external_url,
             detail::get_source_detail,
             detail::toggle_source_detail,
+            detail::switch_source_detail,
             detail::reveal_detail_window,
             window_ops::hide_popup_window,
             detail::close_detail_window,

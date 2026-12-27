@@ -7,14 +7,14 @@ use crate::window_ops;
 use crate::{
     api_client, cdp, collect_enabled_reset_ts, enabled_refresh_mask, enqueue_toast, foreground,
     get_user_idle_secs, merge_local_work, providers, run_agy_targeted_refresh,
-    run_refresh_inner, try_sync_pricing, workbuddy_telemetry, AppState,
+    run_refresh_inner, try_sync_pricing, turn_log, workbuddy_telemetry, AppState,
 };
 use crate::scheduler::{compute_due_mask, TARGET_GEM};
 #[cfg(target_os = "windows")]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 #[cfg(target_os = "windows")]
 use tauri::WebviewWindow;
 use tauri::{AppHandle, Emitter};
@@ -22,6 +22,16 @@ use tauri::{AppHandle, Emitter};
 use tauri::Manager;
 
 pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
+    // 2. 启动 15s 后独立执行一次低频 WAL checkpoint（避免干扰首屏启动）
+    let wal_init_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = turn_log::checkpoint_turns_db_wal(&wal_init_dir, 1_048_576);
+        })
+        .await;
+    });
+
     // 3. 后台启动清理 & 定时刷新任务
     let app_bg = app.clone();
     let state_bg = Arc::clone(state);
@@ -44,6 +54,7 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
             let _ = run_refresh_inner(&app_bg, &state_bg, start_mask, false).await;
         }
 
+        let mut last_wal_ckpt = Instant::now();
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
             if state_bg.debug_mock_active.load(Ordering::SeqCst)
@@ -51,6 +62,16 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                 || state_bg.refreshing.load(Ordering::SeqCst)
             {
                 continue;
+            }
+            if last_wal_ckpt.elapsed() >= Duration::from_secs(1800)
+                && !state_bg.refreshing.load(Ordering::Relaxed)
+            {
+                last_wal_ckpt = Instant::now();
+                let ckpt_dir = state_bg.data_dir.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let _ = turn_log::checkpoint_turns_db_wal(&ckpt_dir, 1_048_576);
+                })
+                .await;
             }
 
             let now = api_client::now_unix_secs();

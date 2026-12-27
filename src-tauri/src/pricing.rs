@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 pub const GOOGLE_AI_STUDIO_PRICING_URL: &str = "https://aistudio.google.com/docs/pricing";
 pub const LITELLM_PRICING_URL: &str =
@@ -838,7 +839,75 @@ pub fn estimate_event_usd_with_pricing(
     (input as f64 * in_rate + cache_read as f64 * cr_rate + output as f64 * out_rate) / 1_000_000.0
 }
 
-pub fn load_pricing(data_dir: &Path) -> PricingCache {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PricingCacheSig {
+    cache_meta: Option<(u64, SystemTime)>,
+    history: Vec<(String, u64, SystemTime)>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedPricing {
+    sig: PricingCacheSig,
+    pricing: PricingCache,
+}
+
+#[derive(Debug, Default)]
+struct PricingCacheSlot {
+    gen: u64,
+    cached: Option<CachedPricing>,
+}
+
+static PRICING_MEM_CACHE: OnceLock<Mutex<HashMap<PathBuf, PricingCacheSlot>>> = OnceLock::new();
+
+fn pricing_cache_key(data_dir: &Path) -> PathBuf {
+    fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf())
+}
+
+fn read_file_meta(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+fn compute_pricing_sig(data_dir: &Path) -> PricingCacheSig {
+    let cache_meta = read_file_meta(&data_dir.join("pricing_cache.json"));
+    let mut history = Vec::new();
+    if let Ok(entries) = fs::read_dir(data_dir.join("price_history")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if !ext.eq_ignore_ascii_case("json") {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if let Some((len, modified)) = read_file_meta(&path) {
+                history.push((name.to_string(), len, modified));
+            }
+        }
+    }
+    history.sort_by(|a, b| a.0.cmp(&b.0));
+    PricingCacheSig {
+        cache_meta,
+        history,
+    }
+}
+
+fn invalidate_pricing_cache(data_dir: &Path) {
+    let key = pricing_cache_key(data_dir);
+    let cache = PRICING_MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = map.entry(key).or_default();
+    slot.gen = slot.gen.wrapping_add(1);
+    slot.cached = None;
+}
+
+fn load_pricing_uncached(data_dir: &Path) -> PricingCache {
     let path = data_dir.join("pricing_cache.json");
     let Ok(text) = fs::read_to_string(&path) else {
         return builtin_fallback_pricing();
@@ -885,6 +954,38 @@ pub fn load_pricing(data_dir: &Path) -> PricingCache {
     }
 }
 
+pub fn load_pricing(data_dir: &Path) -> PricingCache {
+    let key = pricing_cache_key(data_dir);
+    let cache = PRICING_MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let gen_before = {
+        let map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&key).map_or(0, |s| s.gen)
+    };
+    let sig = compute_pricing_sig(data_dir);
+    {
+        let map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = map.get(&key) {
+            if let Some(ref entry) = slot.cached {
+                if entry.sig == sig {
+                    return entry.pricing.clone();
+                }
+            }
+        }
+    }
+    let loaded = load_pricing_uncached(data_dir);
+    {
+        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = map.entry(key).or_default();
+        if slot.gen == gen_before {
+            slot.cached = Some(CachedPricing {
+                sig,
+                pricing: loaded.clone(),
+            });
+        }
+    }
+    loaded
+}
+
 pub fn save_pricing(data_dir: &Path, pricing: &PricingCache) {
     for (ts, prev) in &pricing.snapshots {
         let dir = data_dir.join("price_history");
@@ -898,6 +999,7 @@ pub fn save_pricing(data_dir: &Path, pricing: &PricingCache) {
         }
     }
     let _ = atomic_write_json(&data_dir.join("pricing_cache.json"), pricing);
+    invalidate_pricing_cache(data_dir);
 }
 
 pub(crate) fn is_dated_snapshot_suffix(key: &str) -> bool {
@@ -1968,5 +2070,73 @@ mod tests {
         assert!((sg.input_per_m - 2.0).abs() < 1e-6);
         let qsrc = cache.official_sources.iter().find(|s| s.provider == "qwen").unwrap();
         assert_eq!(qsrc.name, "千问(新加坡)");
+    }
+
+    #[test]
+    fn test_pricing_mem_cache_hit_invalidate_and_external_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "lq_pricing_mem_cache_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 4) 缺失文件回退，随后创建文件能自动恢复
+        assert!(load_pricing(&dir).is_fallback);
+        let old = builtin_fallback_pricing();
+        let key = old.prices[0].model_key.clone();
+        let mut v1 = old.clone();
+        v1.is_fallback = false;
+        v1.updated_at = 200.0;
+        v1.prices[0].input_per_m += 1.0;
+        v1.keep_previous(&old);
+        save_pricing(&dir, &v1);
+
+        // 1) 连续 load_pricing 命中缓存且结果一致（快照 Arc 指针相同）
+        let c1 = load_pricing(&dir);
+        let c2 = load_pricing(&dir);
+        assert!(!c1.is_fallback);
+        assert_eq!(c1.snapshots.len(), 1);
+        assert_eq!(c2.snapshots.len(), 1);
+        assert!(std::sync::Arc::ptr_eq(&c1.snapshots[0].1, &c2.snapshots[0].1));
+        assert_eq!(c1.prices[0].input_per_m, c2.prices[0].input_per_m);
+
+        // 2) save_pricing 后立刻 load_pricing 能读到最新费率与新快照（不依赖 mtime 粒度）
+        let mut v2 = v1.clone();
+        v2.updated_at = 300.0;
+        v2.prices[0].input_per_m += 2.0;
+        v2.keep_previous(&v1);
+        save_pricing(&dir, &v2);
+        let c3 = load_pricing(&dir);
+        assert_eq!(c3.snapshots.len(), 2);
+        assert!((c3.prices[0].input_per_m - v2.prices[0].input_per_m).abs() < 1e-9);
+        assert_eq!(c3.model_since(&key, 350.0), 300.0);
+
+        // 3a) 外部直接修改 pricing_cache.json 后自动失效重读
+        let mut ext = c3.clone();
+        ext.source = "external-direct-edit-marker".to_string();
+        ext.prices[0].input_per_m = 42.125;
+        let json = serde_json::to_string_pretty(&ext).unwrap();
+        fs::write(dir.join("pricing_cache.json"), json).unwrap();
+        let c4 = load_pricing(&dir);
+        assert_eq!(c4.source, "external-direct-edit-marker");
+        assert!((c4.prices[0].input_per_m - 42.125).abs() < 1e-9);
+
+        // 3b) 外部新增 price_history/*.json 后自动失效重读
+        let mut snap = old.clone();
+        snap.source = "external-history-snap".to_string();
+        let snap_path = dir.join("price_history").join("150000.json");
+        fs::write(&snap_path, serde_json::to_vec(&snap).unwrap()).unwrap();
+        let c5 = load_pricing(&dir);
+        assert_eq!(c5.snapshots.len(), 3);
+        assert_eq!(c5.snapshots[0].0, 150.0);
+        assert_eq!(c5.snapshots[0].1.source, "external-history-snap");
+
+        invalidate_pricing_cache(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

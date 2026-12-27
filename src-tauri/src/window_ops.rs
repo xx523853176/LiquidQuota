@@ -846,6 +846,9 @@ fn show_insights(app: &AppHandle, pool: Option<&str>) -> Result<(), String> {
             let _ = win.show();
             let _ = win.set_focus();
         }
+        if let Some(pool) = pool {
+            let _ = app.emit_to("insights", "insights-select-pool", pool);
+        }
         return Ok(());
     }
 
