@@ -122,34 +122,33 @@ fn test_work_state_derivation_and_error_streak() {
         "idle"
     );
 
-    // 长耗时工具 (run_command / browser / call_mcp_tool) >= 15s -> waiting_approval (< 15s 为 running)
+    // 终端命令工具 (run_command) 无活跃子进程时 >= 5s -> waiting_approval ("等命令审批")；< 5s 为 running
     rt.last_tool_names = vec!["run_command".to_string()];
     rt.last_tool_bypass_sandbox = false;
-    rt.last_ts = now - 12.0;
-    rt.last_file_mtime = now - 12.0;
+    rt.last_ts = now - 3.5;
+    rt.last_file_mtime = now - 3.5;
     assert_eq!(
         derive_instance_work_state(Some(&rt), true, false, 0.0, now).0,
         "running"
     );
-    rt.last_ts = now - 15.5;
-    rt.last_file_mtime = now - 15.5;
-    assert_eq!(
-        derive_instance_work_state(Some(&rt), true, false, 0.0, now).0,
-        "waiting_approval"
-    );
+    rt.last_ts = now - 5.5;
+    rt.last_file_mtime = now - 5.5;
+    let (cmd_wait_st, cmd_wait_act, _) = derive_instance_work_state(Some(&rt), true, false, 0.0, now);
+    assert_eq!(cmd_wait_st, "waiting_approval");
+    assert_eq!(cmd_wait_act, "等命令审批");
 
-    // run_command 携带 BypassSandbox: true/"true" 时，2 秒即判 waiting_approval
+    // run_command 携带 BypassSandbox: true/"true" 时，2 秒即判 waiting_approval ("等授权确认")
     let parsed_bypass: RawTranscriptLine = serde_json::from_str(
         r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"BypassSandbox":"true","CommandLine":"echo hi"}}]}"#,
     )
     .unwrap();
-    assert_eq!(parsed_bypass.tool_calls.0, vec!["run_command".to_string()]);
-    assert!(parsed_bypass.tool_calls.1);
+    assert_eq!(parsed_bypass.tool_calls.names, vec!["run_command".to_string()]);
+    assert!(parsed_bypass.tool_calls.has_bypass);
     let parsed_bypass_bool: RawTranscriptLine = serde_json::from_str(
         r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"BypassSandbox":true}}]}"#,
     )
     .unwrap();
-    assert!(parsed_bypass_bool.tool_calls.1);
+    assert!(parsed_bypass_bool.tool_calls.has_bypass);
     rt.last_tool_bypass_sandbox = true;
     rt.last_ts = now - 1.5;
     rt.last_file_mtime = now - 1.5;
@@ -170,7 +169,7 @@ fn test_work_state_derivation_and_error_streak() {
     rt.last_file_mtime = now - 12.0;
     let (br_st, br_act, _) = derive_instance_work_state(Some(&rt), true, false, 0.0, now);
     assert_eq!(br_st, "running");
-    assert_eq!(br_act, "网页检索");
+    assert_eq!(br_act, "操控网页");
     rt.last_ts = now - 15.5;
     rt.last_file_mtime = now - 15.5;
     assert_eq!(
@@ -234,13 +233,13 @@ fn test_work_state_derivation_and_error_streak() {
     rt.last_file_mtime = now - 65.0;
     let (t1_st, t1_act, _) = derive_instance_work_state(Some(&rt), true, false, 0.0, now);
     assert_eq!(t1_st, "possibly_stalled");
-    assert_eq!(t1_act, "可能卡顿");
+    assert_eq!(t1_act, "可能断流");
 
     rt.last_ts = now - 125.0;
     rt.last_file_mtime = now - 125.0;
     let (t2_st, t2_act, _) = derive_instance_work_state(Some(&rt), true, false, 0.0, now);
     assert_eq!(t2_st, "stalled");
-    assert_eq!(t2_act, "响应卡顿");
+    assert_eq!(t2_act, "响应超时");
 
     // PLANNER_RESPONSE 无工具且 <= 60s -> 即使 not_fully_idle=true 也判 just_done ("已完成")
     rt.last_event_type = "PLANNER_RESPONSE".to_string();
@@ -497,9 +496,9 @@ fn test_hydrogen_pricing_and_quota_anchor_outlier_rejection() {
     let fallback = builtin_fallback_pricing();
     assert_eq!(
         model_rates_with_pricing(&fallback, "gemini-4-hydrogen"),
-        (1.50, 0.15, 6.00)
+        (1.50, 0.075, 7.50)
     );
-    assert_eq!(default_model_rates("4-hydrogen"), (1.50, 0.15, 6.00));
+    assert_eq!(default_model_rates("4-hydrogen"), (1.50, 0.075, 7.50));
     assert_eq!(infer_context_limit("gemini-4-neon", &fallback), 512_000);
     assert_eq!(infer_context_limit("gemini-4-hydrogen", &fallback), 512_000);
     assert_eq!(infer_context_limit("gemini-4-helium", &fallback), 512_000);
@@ -2360,6 +2359,275 @@ fn test_cap_5h_usd_recomputes_from_raw_obs_on_pricing_change() {
         .expect("helium model updated");
     let u2 = m2.cap_5h_usd.expect("cap_5h_usd updated");
     assert!((u2 - 30.0).abs() < 0.05, "expected ~30.0, got {u2}");
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn test_v251b_cmd_approval_vs_active_build_and_bypass_released() {
+    use super::proc_tree::ActiveCommandProc;
+    use super::session_flow::derive_instance_work_state_with_proc;
+
+    let now = now_unix_secs();
+    let mut rt = SessionRuntimeState {
+        last_event_type: "PLANNER_RESPONSE".to_string(),
+        last_tool_names: vec!["run_command".to_string()],
+        last_ts: now - 8.0,
+        last_file_mtime: now - 8.0,
+        ..Default::default()
+    };
+
+    // 无活跃子进程 -> >= 5s 快响等命令审批
+    let (st, act, _) = derive_instance_work_state_with_proc(Some(&rt), true, false, 0.0, now, None);
+    assert_eq!(st, "waiting_approval");
+    assert_eq!(act, "等命令审批");
+
+    // 检测到 cargo 构建子进程 -> 保持绿灯 "构建中(cargo)"
+    let cargo_proc = ActiveCommandProc {
+        exe_name: "cargo".to_string(),
+        is_build_tool: true,
+        created_unix_secs: Some(now - 6.0),
+    };
+    let (st2, act2, _) =
+        derive_instance_work_state_with_proc(Some(&rt), true, false, 0.0, now, Some(&cargo_proc));
+    assert_eq!(st2, "running");
+    assert_eq!(act2, "构建中(cargo)");
+
+    // BypassSandbox 已放行（检测到子进程）-> 也走绿灯构建，不误报等授权确认
+    rt.last_tool_bypass_sandbox = true;
+    let (st3, act3, _) =
+        derive_instance_work_state_with_proc(Some(&rt), true, false, 0.0, now, Some(&cargo_proc));
+    assert_eq!(st3, "running");
+    assert_eq!(act3, "构建中(cargo)");
+
+    // 有构建子进程但超过 600s -> 真卡死兜底 stalled / 工具卡顿
+    rt.last_ts = now - 610.0;
+    rt.last_file_mtime = now - 610.0;
+    let (st4, act4, _) =
+        derive_instance_work_state_with_proc(Some(&rt), true, false, 0.0, now, Some(&cargo_proc));
+    assert_eq!(st4, "stalled");
+    assert_eq!(act4, "工具卡顿");
+}
+
+#[test]
+fn test_v251b_non_approval_tools_and_error_classification_and_compact() {
+    use super::telemetry::classify_error_kind;
+
+    let now = now_unix_secs();
+
+    // 免审批工具 search_web: <60 running, 60..120 possibly_stalled/耗时较长, >=120 stalled/工具卡顿
+    let mut rt = SessionRuntimeState {
+        last_event_type: "PLANNER_RESPONSE".to_string(),
+        last_tool_names: vec!["search_web".to_string()],
+        last_ts: now - 20.0,
+        last_file_mtime: now - 20.0,
+        ..Default::default()
+    };
+    assert_eq!(
+        derive_instance_work_state(Some(&rt), true, false, 0.0, now).1,
+        "联网搜索"
+    );
+    rt.last_ts = now - 70.0;
+    rt.last_file_mtime = now - 70.0;
+    let (ps_st, ps_act, _) = derive_instance_work_state(Some(&rt), true, false, 0.0, now);
+    assert_eq!(ps_st, "possibly_stalled");
+    assert_eq!(ps_act, "耗时较长");
+    rt.last_ts = now - 130.0;
+    rt.last_file_mtime = now - 130.0;
+    let (st_st, st_act, _) = derive_instance_work_state(Some(&rt), true, false, 0.0, now);
+    assert_eq!(st_st, "stalled");
+    assert_eq!(st_act, "工具卡顿");
+
+    // schedule 等待不报卡顿，保持 running / 定时等待
+    rt.last_tool_names = vec!["schedule".to_string()];
+    rt.last_ts = now - 180.0;
+    rt.last_file_mtime = now - 180.0;
+    let (sch_st, sch_act, _) = derive_instance_work_state(Some(&rt), true, false, 0.0, now);
+    assert_eq!(sch_st, "running");
+    assert_eq!(sch_act, "定时等待");
+
+    // 错误行分类（不保留原文）
+    assert_eq!(
+        classify_error_kind(br#"{"status":"ERROR","error":"HTTP 429 resource_exhausted"}"#, "PLANNER_RESPONSE", false),
+        ErrorKind::RateLimited
+    );
+    assert_eq!(
+        classify_error_kind(br#"{"status":"ERROR","message":"stream EOF broken pipe"}"#, "PLANNER_RESPONSE", false),
+        ErrorKind::StreamRetry
+    );
+    assert_eq!(
+        classify_error_kind(br#"{"status":"ERROR","message":"request timed out network"}"#, "PLANNER_RESPONSE", false),
+        ErrorKind::NetworkRetry
+    );
+    assert_eq!(
+        classify_error_kind(br#"{"status":"ERROR","message":"503 service overloaded"}"#, "PLANNER_RESPONSE", false),
+        ErrorKind::ServiceRetry
+    );
+    assert_eq!(
+        classify_error_kind(br#"{"status":"ERROR","message":"user cancelled request"}"#, "PLANNER_RESPONSE", false),
+        ErrorKind::Aborted
+    );
+
+    // 上下文压缩：<=12s 且晚于等于 last_ts -> 整理上下文
+    let rt_compact = SessionRuntimeState {
+        last_event_type: "CHECKPOINT".to_string(),
+        last_ts: now - 5.0,
+        last_file_mtime: now - 5.0,
+        last_compact_ts: now - 5.0,
+        ..Default::default()
+    };
+    let (c_st, c_act, _) = derive_instance_work_state(Some(&rt_compact), true, false, 0.0, now);
+    assert_eq!(c_st, "running");
+    assert_eq!(c_act, "整理上下文");
+
+    // 隐私安全短提示：路径只保留 basename，含 secret/token 过滤
+    let parsed_file: RawTranscriptLine = serde_json::from_str(
+        r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file","args":{"Path":"D:\\AI\\plugin\\LiquidQuota\\src\\pricing.rs"}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed_file.tool_calls.hint.as_deref(), Some("pricing.rs"));
+
+    let parsed_secret: RawTranscriptLine = serde_json::from_str(
+        r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"toolSummary":"copy api_key token secret"}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed_secret.tool_calls.hint, None);
+}
+
+#[test]
+fn test_v251b_subagent_bubbling_single_multi_and_alert() {
+    let tmp_root =
+        std::env::temp_dir().join(format!("gem_quota_v251b_sub_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    let data_dir = tmp_root.join("data");
+    let brain_dir = tmp_root.join("brain");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&brain_dir).unwrap();
+
+    let now = now_unix_secs();
+    let mut tel = LocalTelemetry::with_brain_dir(&data_dir, Some(brain_dir));
+    tel.child_to_parent
+        .insert("child-1".to_string(), "root-1".to_string());
+    tel.child_to_parent
+        .insert("child-2".to_string(), "root-1".to_string());
+    tel.subagent_roles
+        .insert("child-1".to_string(), "调研员A".to_string());
+    tel.subagent_roles
+        .insert("child-2".to_string(), "调研员B".to_string());
+
+    tel.events.push(TokenEvent {
+        ts: now - 30.0,
+        model: "gemini-4-neon".to_string(),
+        pool: "ag_gem".to_string(),
+        input_tokens: 1000,
+        cache_read_tokens: 1000,
+        output_tokens: 200,
+        session_id: "root-1".to_string(),
+        is_cache_drop: false,
+    });
+    tel.events.push(TokenEvent {
+        ts: now - 10.0,
+        model: "gemini-4-neon".to_string(),
+        pool: "ag_gem".to_string(),
+        input_tokens: 500,
+        cache_read_tokens: 500,
+        output_tokens: 100,
+        session_id: "child-1".to_string(),
+        is_cache_drop: false,
+    });
+    tel.events.push(TokenEvent {
+        ts: now - 10.0,
+        model: "gemini-4-neon".to_string(),
+        pool: "ag_gem".to_string(),
+        input_tokens: 500,
+        cache_read_tokens: 500,
+        output_tokens: 100,
+        session_id: "child-2".to_string(),
+        is_cache_drop: false,
+    });
+
+    tel.session_runtime.insert(
+        "root-1".to_string(),
+        SessionRuntimeState {
+            last_event_type: "PLANNER_RESPONSE".to_string(),
+            last_tool_names: vec!["invoke_subagent".to_string()],
+            last_ts: now - 8.0,
+            last_file_mtime: now - 8.0,
+            ..Default::default()
+        },
+    );
+    // 两个活跃子代理同动作 "检索代码" -> 主会话 "子代理×2·检索代码"
+    tel.session_runtime.insert(
+        "child-1".to_string(),
+        SessionRuntimeState {
+            last_event_type: "PLANNER_RESPONSE".to_string(),
+            last_tool_names: vec!["read_file".to_string()],
+            last_tool_hint: Some("pricing.rs".to_string()),
+            last_ts: now - 2.0,
+            last_file_mtime: now - 2.0,
+            ..Default::default()
+        },
+    );
+    tel.session_runtime.insert(
+        "child-2".to_string(),
+        SessionRuntimeState {
+            last_event_type: "PLANNER_RESPONSE".to_string(),
+            last_tool_names: vec!["grep_search".to_string()],
+            last_ts: now - 2.0,
+            last_file_mtime: now - 2.0,
+            ..Default::default()
+        },
+    );
+
+    let flows = tel.build_session_flows("all", None);
+    let root = flows.iter().find(|f| f.session_id == "root-1").unwrap();
+    assert_eq!(root.active_subagent_count, 2);
+    assert_eq!(root.work_state, "running");
+    assert_eq!(root.action_label, "子代理×2·检索代码");
+
+    let summary = tel.live_work_summary();
+    assert!(summary.tooltip_lines.iter().any(|l| l.contains("调研员A") && l.contains("pricing.rs")));
+
+    // 其中一个子代理触发等命令审批 -> 高优先级告警冒泡至主会话
+    if let Some(c1) = tel.session_runtime.get_mut("child-1") {
+        c1.last_tool_names = vec!["run_command".to_string()];
+        c1.last_ts = now - 8.0;
+        c1.last_file_mtime = now - 8.0;
+    }
+    let flows2 = tel.build_session_flows("all", None);
+    let root2 = flows2.iter().find(|f| f.session_id == "root-1").unwrap();
+    assert_eq!(root2.work_state, "waiting_approval");
+    assert_eq!(root2.action_label, "子代理·等命令审批");
+    // 主会话空闲 215s，子代理等了 26s -> 冒泡后主会话秒数必须同步为 26
+    if let Some(rt) = tel.session_runtime.get_mut("root-1") {
+        rt.last_ts = now - 215.0;
+        rt.last_file_mtime = now - 215.0;
+    }
+    if let Some(ev) = tel.events.iter_mut().find(|e| e.session_id == "child-1") {
+        ev.ts = now - 26.0;
+    }
+    tel.summary_cache.rows.insert(
+        "child-1".to_string(),
+        SummaryDbRow {
+            not_fully_idle: true,
+            ..Default::default()
+        },
+    );
+    if let Some(c1) = tel.session_runtime.get_mut("child-1") {
+        c1.last_ts = now - 26.0;
+        c1.last_file_mtime = now - 26.0;
+    }
+    let flows3 = tel.build_session_flows("all", None);
+    let root3 = flows3.iter().find(|f| f.session_id == "root-1").unwrap();
+    assert_eq!(root3.action_label, "子代理·等命令审批");
+    assert!(root3.state_secs >= 25 && root3.state_secs <= 27, "expected ~26, got {}", root3.state_secs);
+
+    // 单轮多工具：高优阻塞工具 hint 覆盖低优文件工具 hint
+    let multi_tc: RawTranscriptLine = serde_json::from_str(
+        r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"ui/styles/insights.css"}},{"name":"run_command","args":{"toolSummary":"Check release build","CommandLine":"cargo check --release --locked --offline"}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(multi_tc.tool_calls.hint.as_deref(), Some("Check release build"));
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

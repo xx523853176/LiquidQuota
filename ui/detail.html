@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>LiquidQuota · 来源详情</title>
 <link rel="stylesheet" href="styles/tokens.css" />
+<link rel="stylesheet" href="styles/tooltip.css" />
 <style>
   :root {
     --card-bg: rgba(255, 255, 255, 0.048);
@@ -858,5 +859,7 @@ if (window.__TAURI__) {
   })();
 }
 </script>
+<script src="scripts/tooltip.js"></script>
+<script>window.LQTooltip?.initDom();</script>
 </body>
 </html>

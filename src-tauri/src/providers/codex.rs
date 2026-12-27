@@ -213,8 +213,11 @@ fn read_quota(mut input: impl Write, output: impl BufRead, mut stage: impl FnMut
     Ok(cache)
 }
 
-pub async fn fetch(progress: crate::sync_progress::Reporter) -> Query<CodexCache> {
-    query("codex", &["app-server"], move |input, output| {
+pub async fn fetch(
+    custom_path: Option<&str>,
+    progress: crate::sync_progress::Reporter,
+) -> Query<CodexCache> {
+    query("codex", custom_path, &["app-server"], move |input, output| {
         read_quota(input, output, |stage| progress("codex", stage))
     }).await
 }

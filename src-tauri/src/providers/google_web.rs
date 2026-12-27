@@ -2591,7 +2591,8 @@ pub async fn refresh_direct_subset(
         async {
             if !want_codex { return None; }
             progress("codex", "启动本机客户端");
-            let result = codex::fetch(progress.clone()).await;
+            let custom = Some(cfg.codex_cli_path.as_str()).filter(|s| !s.trim().is_empty());
+            let result = codex::fetch(custom, progress.clone()).await;
             progress("codex", if result.is_ok() { "已查到，等待本批完成" } else { "等待本批完成" });
             Some(result)
         }

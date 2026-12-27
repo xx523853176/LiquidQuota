@@ -2,6 +2,7 @@ mod calibration;
 pub(crate) use calibration::{estimate_trimmed_pool_cap,assess_fees};
 mod insights;
 pub(crate) mod joint;
+pub(crate) mod proc_tree;
 mod session_flow;
 mod telemetry;
 
@@ -306,6 +307,8 @@ pub struct SessionInstanceNode {
     pub is_active: bool,
     pub work_state: String,
     pub action_label: String,
+    #[serde(default)]
+    pub action_detail: String,
     pub state_secs: u64,
     pub last_output_tps: Option<f64>,
     pub burn_rate_tpm: f64,
@@ -347,6 +350,8 @@ pub struct SessionFlowRow {
     pub primary_display: String,
     pub thinking_level: String,
     pub subagent_count: u32,
+    #[serde(default)]
+    pub active_subagent_count: u32,
     pub turns: u32,
     pub active_secs: u64,
     pub input_tokens: u64,
@@ -500,6 +505,26 @@ pub struct InsightsPayload {
     pub turn_details: Vec<InsightTurnRow>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ErrorKind {
+    RateLimited,
+    StreamRetry,
+    NetworkRetry,
+    ServiceRetry,
+    Aborted,
+    ToolError,
+    GenericError,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(super) struct ToolCallsMeta {
+    pub names: Vec<String>,
+    pub has_bypass: bool,
+    pub hint: Option<String>,
+    pub subagent_roles: Vec<String>,
+    pub subagent_types: Vec<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct RawToolCallMeta {
     name: Option<String>,
@@ -516,56 +541,244 @@ fn value_is_truthy(v: &Value) -> bool {
     }
 }
 
-fn args_has_bypass_sandbox(args: Option<&Value>) -> bool {
-    let Some(val) = args else {
-        return false;
-    };
+fn parse_args_object(args: Option<&Value>) -> Option<std::borrow::Cow<'_, Value>> {
+    let val = args?;
     match val {
-        Value::Object(map) => map
-            .get("BypassSandbox")
-            .or_else(|| map.get("bypassSandbox"))
-            .is_some_and(value_is_truthy),
+        Value::Object(_) => Some(std::borrow::Cow::Borrowed(val)),
         Value::String(s) => serde_json::from_str::<Value>(s)
             .ok()
-            .is_some_and(|parsed| args_has_bypass_sandbox(Some(&parsed))),
-        _ => false,
+            .filter(|v| v.is_object())
+            .map(std::borrow::Cow::Owned),
+        _ => None,
     }
 }
 
-fn deserialize_tool_calls_meta<'de, D>(deserializer: D) -> Result<(Vec<String>, bool), D::Error>
+fn args_has_bypass_sandbox(args: Option<&Value>) -> bool {
+    let Some(obj) = parse_args_object(args) else {
+        return false;
+    };
+    obj.get("BypassSandbox")
+        .or_else(|| obj.get("bypassSandbox"))
+        .is_some_and(value_is_truthy)
+}
+
+fn is_suspicious_secret_hint(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("bearer")
+        || lower.contains("apikey")
+        || lower.contains("api_key")
+        || lower.contains("api-key")
+    {
+        return true;
+    }
+    if lower.contains("--") && s.len() > 18 {
+        return true;
+    }
+    // 过滤含 key= 或 key: 或单独 "key" 长串
+    if lower.contains("key=") || lower.contains("key:") || lower.split_whitespace().any(|w| w == "key") {
+        return true;
+    }
+    false
+}
+
+fn sanitize_short_hint(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() || is_suspicious_secret_hint(trimmed) {
+        return None;
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        Some(out)
+    }
+}
+
+fn extract_path_basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let seg = trimmed
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())?;
+    if seg.is_empty() || (seg.len() == 2 && seg.ends_with(':')) {
+        return None;
+    }
+    sanitize_short_hint(seg, 28)
+}
+
+fn extract_cmd_first_word(raw: &str) -> Option<String> {
+    let first = raw.split_whitespace().next()?;
+    let trimmed = first.trim_matches('"').trim_matches('\'');
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(trimmed);
+    let base = base.strip_suffix(".exe").or_else(|| base.strip_suffix(".EXE")).unwrap_or(base);
+    if base.is_empty()
+        || base.len() > 24
+        || !base
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return None;
+    }
+    if is_suspicious_secret_hint(base) {
+        return None;
+    }
+    Some(base.to_string())
+}
+
+fn extract_tool_hint(tool_name: &str, args: Option<&Value>) -> Option<String> {
+    let obj = parse_args_object(args);
+    match tool_name {
+        "run_command" | "send_command_input" | "command_status" => {
+            let map = obj.as_deref()?.as_object()?;
+            if let Some(summary) = map
+                .get("toolSummary")
+                .or_else(|| map.get("tool_summary"))
+                .and_then(|v| v.as_str())
+            {
+                if let Some(h) = sanitize_short_hint(summary, 28) {
+                    return Some(h);
+                }
+            }
+            if let Some(cmd) = map
+                .get("CommandLine")
+                .or_else(|| map.get("command"))
+                .and_then(|v| v.as_str())
+            {
+                return extract_cmd_first_word(cmd);
+            }
+            None
+        }
+        "read_file"
+        | "view_file"
+        | "edit_file"
+        | "write_file"
+        | "write_to_file"
+        | "replace_file_content"
+        | "multi_replace_file_content" => {
+            let map = obj.as_deref()?.as_object()?;
+            let path_val = map
+                .get("Path")
+                .or_else(|| map.get("path"))
+                .or_else(|| map.get("TargetFile"))
+                .or_else(|| map.get("AbsolutePath"))
+                .and_then(|v| v.as_str())?;
+            extract_path_basename(path_val)
+        }
+        "call_mcp_tool" => {
+            let map = obj.as_deref()?.as_object()?;
+            let name = map
+                .get("tool")
+                .or_else(|| map.get("name"))
+                .or_else(|| map.get("tool_name"))
+                .and_then(|v| v.as_str())?;
+            let short = name.rsplit([':', '/', '.']).next().unwrap_or(name);
+            sanitize_short_hint(short, 24)
+        }
+        other if other.starts_with("mcp_") => {
+            let trimmed = other.strip_prefix("mcp_").unwrap_or(other);
+            let short = trimmed.rsplit("__").next().unwrap_or(trimmed);
+            sanitize_short_hint(short, 24)
+        }
+        _ => None,
+    }
+}
+
+fn tool_hint_priority(tool_name: &str) -> u8 {
+    match tool_name {
+        "ask_question" => 4,
+        "run_command" | "send_command_input" | "command_status" => 3,
+        "browser" | "call_mcp_tool" => 2,
+        other if other.starts_with("browser_") || other.starts_with("mcp_") => 2,
+        "read_file"
+        | "view_file"
+        | "list_dir"
+        | "find_by_name"
+        | "grep_search"
+        | "edit_file"
+        | "write_file"
+        | "write_to_file"
+        | "replace_file_content"
+        | "multi_replace_file_content" => 1,
+        _ => 0,
+    }
+}
+
+fn deserialize_tool_calls_meta<'de, D>(deserializer: D) -> Result<ToolCallsMeta, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     struct ToolCallsVisitor;
     impl<'de> serde::de::Visitor<'de> for ToolCallsVisitor {
-        type Value = (Vec<String>, bool);
+        type Value = ToolCallsMeta;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
             f.write_str("optional array of tool call objects")
         }
         fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok((Vec::new(), false))
+            Ok(ToolCallsMeta::default())
         }
         fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok((Vec::new(), false))
+            Ok(ToolCallsMeta::default())
         }
         fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
         where
             A: serde::de::SeqAccess<'de>,
         {
-            let mut names = Vec::new();
-            let mut has_bypass = false;
+            let mut meta = ToolCallsMeta::default();
+            let mut best_hint_prio: u8 = 0;
             while let Some(item) = seq.next_element::<RawToolCallMeta>()? {
                 if let Some(n) = item.name {
                     let trimmed = n.trim();
                     if !trimmed.is_empty() {
-                        names.push(trimmed.to_string());
+                        meta.names.push(trimmed.to_string());
+                        let prio = tool_hint_priority(trimmed);
+                        if meta.hint.is_none() || prio > best_hint_prio {
+                            if let Some(h) = extract_tool_hint(trimmed, item.args.as_ref()) {
+                                meta.hint = Some(h);
+                                best_hint_prio = prio;
+                            }
+                        }
+                        if trimmed == "invoke_subagent" {
+                            if let Some(obj) = parse_args_object(item.args.as_ref()) {
+                                if let Some(role) = obj
+                                    .get("Role")
+                                    .or_else(|| obj.get("role"))
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.trim().trim_matches('"').trim())
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    meta.subagent_roles.push(role.to_string());
+                                }
+                                if let Some(tn) = obj
+                                    .get("TypeName")
+                                    .or_else(|| obj.get("typeName"))
+                                    .or_else(|| obj.get("type_name"))
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.trim().trim_matches('"').trim())
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    meta.subagent_types.push(tn.to_string());
+                                }
+                            }
+                        }
                     }
                 }
                 if args_has_bypass_sandbox(item.args.as_ref()) {
-                    has_bypass = true;
+                    meta.has_bypass = true;
                 }
             }
-            Ok((names, has_bypass))
+            Ok(meta)
         }
         fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
         where
@@ -586,7 +799,7 @@ struct RawTranscriptLine {
     #[serde(default, alias = "exitCode")]
     exit_code: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_tool_calls_meta", alias = "toolCalls")]
-    tool_calls: (Vec<String>, bool),
+    tool_calls: ToolCallsMeta,
     model: Option<String>,
     created_at: Option<Value>,
     input_tokens: Option<u64>,
@@ -600,11 +813,15 @@ struct SessionRuntimeState {
     last_event_type: String,
     last_status: String,
     last_tool_names: Vec<String>,
+    last_tool_hint: Option<String>,
     last_tool_bypass_sandbox: bool,
     pending_tool_count: usize,
     last_ts: f64,
     last_file_mtime: f64,
     error_streak: u32,
+    last_error_kind: Option<ErrorKind>,
+    last_error_ts: f64,
+    last_compact_ts: f64,
     recent_cache_drop: bool,
     last_cache_drop_ts: f64,
     last_output_tps: Option<f64>,
@@ -612,6 +829,7 @@ struct SessionRuntimeState {
     pending_planner_out_tokens: u64,
     compact_count: u32,
     pending_subagent_roles: std::collections::VecDeque<String>,
+    pending_subagent_types: std::collections::VecDeque<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -652,8 +870,10 @@ pub struct LocalTelemetry {
     session_runtime: HashMap<String, SessionRuntimeState>,
     child_to_parent: HashMap<String, String>,
     subagent_roles: HashMap<String, String>,
+    subagent_types: HashMap<String, String>,
     session_last_hist_ts: HashMap<(String, String, String, String), f64>,
     summary_cache: SummaryMetaCache,
+    cached_proc_probe: Option<(f64, Option<proc_tree::ActiveCommandProc>)>,
 }
 
 fn format_model_display_name(model_id: &str) -> String {

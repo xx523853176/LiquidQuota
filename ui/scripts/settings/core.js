@@ -24,6 +24,8 @@ let currentConfig = {
   show_studio: false,
   show_codex: false,
   prefer_agy_cli: false,
+  agy_cli_path: "",
+  codex_cli_path: "",
   show_workbuddy: false,
   gemini_sync_enabled: false,
   sparkline_window: "5h",
@@ -571,6 +573,16 @@ function syncConfigControls(cfg) {
   document.getElementById("swAgCg").checked = Boolean(currentConfig.show_ag_cg);
 
   document.getElementById("swAgyCli").checked = Boolean(currentConfig.prefer_agy_cli);
+  const agyPathWrap = document.getElementById("agyCliPathWrap");
+  if (agyPathWrap) agyPathWrap.hidden = !currentConfig.prefer_agy_cli;
+  const agyPathInp = document.getElementById("inpAgyCliPath");
+  if (agyPathInp && document.activeElement !== agyPathInp) {
+    agyPathInp.value = currentConfig.agy_cli_path || "";
+  }
+  const codexPathInp = document.getElementById("inpCodexCliPath");
+  if (codexPathInp && document.activeElement !== codexPathInp) {
+    codexPathInp.value = currentConfig.codex_cli_path || "";
+  }
   renderCliChannels();
   const chkGemSync = document.getElementById("chkGeminiSync");
   if (chkGemSync) chkGemSync.checked = Boolean(currentConfig.gemini_sync_enabled);
@@ -642,7 +654,31 @@ async function persistConfigPatch(patch) {
 
 // 平台开关与详情中的独立选项
 initPlatforms();
-document.getElementById("swAgyCli").addEventListener("change", (e) => persistConfigPatch({ prefer_agy_cli: e.target.checked }));
+document.getElementById("swAgyCli").addEventListener("change", (e) => {
+  const wrap = document.getElementById("agyCliPathWrap");
+  if (wrap) wrap.hidden = !e.target.checked;
+  persistConfigPatch({ prefer_agy_cli: e.target.checked });
+});
+function bindCliPathInput(id, field) {
+  const inp = document.getElementById(id);
+  if (!inp) return;
+  const commit = () => {
+    const next = inp.value.trim();
+    if (next !== (currentConfig[field] || "")) {
+      persistConfigPatch({ [field]: next });
+    }
+  };
+  inp.addEventListener("change", commit);
+  inp.addEventListener("blur", commit);
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      inp.blur();
+    }
+  });
+}
+bindCliPathInput("inpAgyCliPath", "agy_cli_path");
+bindCliPathInput("inpCodexCliPath", "codex_cli_path");
 document.getElementById("swAgGem").addEventListener("change", (e) => persistConfigPatch({ show_ag_gemini: e.target.checked }));
 document.getElementById("swAgCg").addEventListener("change", (e) => persistConfigPatch({ show_ag_cg: e.target.checked }));
 let lastGemSyncInfo = null;

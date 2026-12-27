@@ -54,6 +54,7 @@ pub(super) fn percent_decode_utf8(input: &str) -> String {
 }
 
 /// 从父会话 `PLANNER_RESPONSE` 的 `tool_calls` 中提取所有 `invoke_subagent` 的 `args.Role`。
+#[cfg(test)]
 pub(super) fn extract_invoke_subagent_roles(line_slice: &[u8]) -> Vec<String> {
     if !line_slice
         .windows(b"invoke_subagent".len())
@@ -88,6 +89,70 @@ pub(super) fn extract_invoke_subagent_roles(line_slice: &[u8]) -> Vec<String> {
         }
     }
     roles
+}
+
+/// 轻量错误行分类（仅在内存中做大小写不敏感子串分类并立即丢弃原文，绝不存储或透出错误全文）
+pub(super) fn classify_error_kind(line_slice: &[u8], ev_type: &str, is_generic_exit_err: bool) -> ErrorKind {
+    if let Ok(val) = serde_json::from_slice::<Value>(line_slice) {
+        for key in ["error", "message", "text", "content"] {
+            if let Some(s) = val.get(key).and_then(extract_text_from_value) {
+                let lower = s.to_ascii_lowercase();
+                if lower.contains("429")
+                    || lower.contains("rate limit")
+                    || lower.contains("rate_limit")
+                    || lower.contains("ratelimit")
+                    || lower.contains("quota")
+                    || lower.contains("resource_exhausted")
+                    || lower.contains("capacity")
+                {
+                    return ErrorKind::RateLimited;
+                }
+                if lower.contains("cancel")
+                    || lower.contains("abort")
+                    || lower.contains("interrupted")
+                    || lower.contains("user stopped")
+                {
+                    return ErrorKind::Aborted;
+                }
+                if lower.contains("stream")
+                    || lower.contains("eof")
+                    || lower.contains("broken pipe")
+                    || lower.contains("reset by peer")
+                    || lower.contains("chunked")
+                {
+                    return ErrorKind::StreamRetry;
+                }
+                if lower.contains("timeout")
+                    || lower.contains("timed out")
+                    || lower.contains("deadline")
+                    || lower.contains("network")
+                    || lower.contains("fetch failed")
+                    || lower.contains("econn")
+                    || lower.contains("dns")
+                    || lower.contains("socket")
+                    || lower.contains("connection")
+                {
+                    return ErrorKind::NetworkRetry;
+                }
+                if lower.contains("500")
+                    || lower.contains("502")
+                    || lower.contains("503")
+                    || lower.contains("504")
+                    || lower.contains("overloaded")
+                    || lower.contains("unavailable")
+                    || lower.contains("internal error")
+                    || lower.contains("bad gateway")
+                {
+                    return ErrorKind::ServiceRetry;
+                }
+            }
+        }
+    }
+    if ev_type == "GENERIC" || is_generic_exit_err {
+        ErrorKind::ToolError
+    } else {
+        ErrorKind::GenericError
+    }
 }
 
 /// 从父会话 `GENERIC` 输出中提取新创建的子代理 `conversationId`。
@@ -598,8 +663,10 @@ impl super::LocalTelemetry {
             session_runtime: HashMap::new(),
             child_to_parent,
             subagent_roles: HashMap::new(),
+            subagent_types: HashMap::new(),
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::new(resolve_antigravity_root()),
+            cached_proc_probe: None,
         };
         tel.backfill_initial_pool_plans(data_dir);
         tel
@@ -627,8 +694,10 @@ impl super::LocalTelemetry {
             session_runtime: HashMap::new(),
             child_to_parent,
             subagent_roles: HashMap::new(),
+            subagent_types: HashMap::new(),
             session_last_hist_ts: HashMap::new(),
             summary_cache: SummaryMetaCache::default(),
+            cached_proc_probe: None,
         };
         tel.backfill_initial_pool_plans(data_dir);
         tel
@@ -667,6 +736,57 @@ impl super::LocalTelemetry {
     pub fn set_pricing(&mut self, pricing: PricingCache) {
         self.pricing = pricing;
         save_pricing(&self.data_dir, &self.pricing);
+    }
+
+    /// 检查是否存在终端类 pending 工具且 idle >= 3.0s，返回最早一条命令的发起时间戳。
+    pub fn needs_proc_tree_probe(&self) -> Option<f64> {
+        let now = now_unix_secs();
+        let mut earliest: Option<f64> = None;
+        for rt in self.session_runtime.values() {
+            let last_act = rt.last_ts.max(rt.last_file_mtime);
+            if last_act <= 0.0 || (now - last_act) > ZOMBIE_IDLE_SECS {
+                continue;
+            }
+            let idle_secs = (now - last_act).max(0.0);
+            if idle_secs < 3.0 {
+                continue;
+            }
+            let has_pending = rt.last_event_type == "PLANNER_RESPONSE"
+                || (rt.last_event_type == "GENERIC"
+                    && rt.pending_tool_count > 0
+                    && !rt.last_tool_names.is_empty());
+            if !has_pending {
+                continue;
+            }
+            let is_cmd = rt.last_tool_names.iter().any(|t| {
+                matches!(
+                    t.as_str(),
+                    "run_command" | "send_command_input" | "command_status"
+                )
+            });
+            if is_cmd {
+                let ts = if rt.last_ts > 0.0 { rt.last_ts } else { last_act };
+                earliest = Some(earliest.map_or(ts, |cur| cur.min(ts)));
+            }
+        }
+        earliest
+    }
+
+    pub fn set_cached_proc_probe(
+        &mut self,
+        probed_at: f64,
+        proc_info: Option<proc_tree::ActiveCommandProc>,
+    ) {
+        self.cached_proc_probe = Some((probed_at, proc_info));
+    }
+
+    pub(super) fn active_cached_proc_probe(&self, now: f64) -> Option<&proc_tree::ActiveCommandProc> {
+        let (ts, ref opt) = self.cached_proc_probe.as_ref()?;
+        if (now - *ts).abs() <= 2.5 {
+            opt.as_ref()
+        } else {
+            None
+        }
     }
 
     pub(super) fn accumulate_daily_record(
@@ -752,29 +872,46 @@ impl super::LocalTelemetry {
         };
         let brain_dir_mtime = file_mtime_nanos(brain_dir);
         let brain_dir_changed = brain_dir_mtime != self.last_brain_dir_mtime;
-        if brain_dir_changed {
+        let need_full_read_dir =
+            brain_dir_changed || self.dir_last_file_mtime.is_empty() || (now - self.last_full_dir_scan) >= 5.0;
+
+        let candidate_dirs: Vec<(PathBuf, String)> = if need_full_read_dir {
             self.last_brain_dir_mtime = brain_dir_mtime;
             self.last_full_dir_scan = now;
-        } else if now - self.last_full_dir_scan >= 60.0 {
-            self.last_full_dir_scan = now;
-        }
-
-        let Ok(entries) = fs::read_dir(brain_dir) else {
-            if history_dirty {
-                let _ = atomic_write_json(&self.data_dir.join("telemetry_history.json"), &self.history);
-            }
-            return delta;
+            let Ok(entries) = fs::read_dir(brain_dir) else {
+                if history_dirty {
+                    let _ = atomic_write_json(&self.data_dir.join("telemetry_history.json"), &self.history);
+                }
+                return delta;
+            };
+            entries
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.path();
+                    if !p.is_dir() {
+                        return None;
+                    }
+                    let sid = e.file_name().to_string_lossy().to_string();
+                    Some((p, sid))
+                })
+                .collect()
+        } else {
+            // 热文件直扫：仅 stat 24h 内有活动的已知会话目录，避免高频 read_dir 持锁
+            self.dir_last_file_mtime
+                .iter()
+                .filter(|(_, &last_mtime)| (now - last_mtime) <= 86_400.0)
+                .filter_map(|(p, _)| {
+                    let sid = p.file_name()?.to_string_lossy().to_string();
+                    Some((p.clone(), sid))
+                })
+                .collect()
         };
 
         let mut pending_db_turns: Vec<UnifiedTurn> = Vec::new();
 
-        for entry in entries.flatten() {
-            let session_dir = entry.path();
-            if !session_dir.is_dir() {
-                continue;
-            }
+        for (session_dir, session_id) in candidate_dirs {
             // 冷热分层扫描：> 24h 的冷归档会话目录每 60s 才复查一次 stat；brain_dir 变动或热目录立即扫描
-            if !brain_dir_changed {
+            if !brain_dir_changed && need_full_read_dir {
                 if let (Some(&last_mtime), Some(&last_chk)) = (
                     self.dir_last_file_mtime.get(&session_dir),
                     self.dir_last_checked.get(&session_dir),
@@ -786,7 +923,6 @@ impl super::LocalTelemetry {
             }
             self.dir_last_checked.insert(session_dir.clone(), now);
 
-            let session_id = entry.file_name().to_string_lossy().to_string();
             let transcript_path = session_dir
                 .join(".system_generated")
                 .join("logs")
@@ -915,6 +1051,15 @@ impl super::LocalTelemetry {
                     continue;
                 };
 
+                let input_tokens = rec.input_tokens.unwrap_or(0);
+                let cache_read_tokens = rec.cache_read_tokens.unwrap_or(0);
+                let output_tokens = rec.output_tokens.unwrap_or(0);
+                let ts = rec
+                    .created_at
+                    .as_ref()
+                    .and_then(parse_any_ts)
+                    .unwrap_or(file_mtime_ts);
+
                 let is_compact_ev = is_context_summary_compact_line(line_slice);
                 if is_compact_ev {
                     let rt = self
@@ -922,6 +1067,9 @@ impl super::LocalTelemetry {
                         .entry(session_id.clone())
                         .or_default();
                     rt.compact_count = rt.compact_count.saturating_add(1);
+                    if ts >= rt.last_compact_ts {
+                        rt.last_compact_ts = ts;
+                    }
                 }
 
                 if let Some(m) = rec
@@ -933,15 +1081,6 @@ impl super::LocalTelemetry {
                     self.session_last_model
                         .insert(session_id.clone(), m.to_string());
                 }
-
-                let input_tokens = rec.input_tokens.unwrap_or(0);
-                let cache_read_tokens = rec.cache_read_tokens.unwrap_or(0);
-                let output_tokens = rec.output_tokens.unwrap_or(0);
-                let ts = rec
-                    .created_at
-                    .as_ref()
-                    .and_then(parse_any_ts)
-                    .unwrap_or(file_mtime_ts);
 
                 // 更新纯内存轻量运行时状态（绝不保留正文）
                 {
@@ -976,11 +1115,16 @@ impl super::LocalTelemetry {
                     rt.last_file_mtime = file_mtime_ts;
 
                     if ev_type == "PLANNER_RESPONSE" {
-                        rt.pending_tool_count = rec.tool_calls.0.len();
-                        rt.last_tool_names = rec.tool_calls.0;
-                        rt.last_tool_bypass_sandbox = rec.tool_calls.1;
-                        for role in extract_invoke_subagent_roles(line_slice) {
+                        let tc = rec.tool_calls;
+                        rt.pending_tool_count = tc.names.len();
+                        rt.last_tool_names = tc.names;
+                        rt.last_tool_bypass_sandbox = tc.has_bypass;
+                        rt.last_tool_hint = tc.hint;
+                        for role in tc.subagent_roles {
                             rt.pending_subagent_roles.push_back(role);
+                        }
+                        for tn in tc.subagent_types {
+                            rt.pending_subagent_types.push_back(tn);
                         }
                         if output_tokens > 0 {
                             rt.pending_planner_ts = Some(ts);
@@ -990,24 +1134,33 @@ impl super::LocalTelemetry {
                         rt.pending_tool_count = rt.pending_tool_count.saturating_sub(1);
                         if rt.pending_tool_count == 0 {
                             rt.last_tool_bypass_sandbox = false;
+                            rt.last_tool_hint = None;
                         }
                         if let Some(created_cid) = extract_created_subagent_cid(line_slice) {
                             if let Some(role) = rt.pending_subagent_roles.pop_front() {
-                                self.subagent_roles.insert(created_cid, role);
+                                self.subagent_roles.insert(created_cid.clone(), role);
+                            }
+                            if let Some(tn) = rt.pending_subagent_types.pop_front() {
+                                self.subagent_types.insert(created_cid, tn);
                             }
                         }
                     } else if ev_type == "USER_INPUT" {
                         rt.pending_tool_count = 0;
                         rt.last_tool_bypass_sandbox = false;
+                        rt.last_tool_hint = None;
                     }
 
-                    let is_generic_err = ev_type == "GENERIC"
-                        && (ev_status.eq_ignore_ascii_case("ERROR")
-                            || rec.exit_code.is_some_and(|c| c != 0));
-                    if is_generic_err {
+                    let is_status_err = ev_status.eq_ignore_ascii_case("ERROR");
+                    let is_generic_exit_err = ev_type == "GENERIC" && rec.exit_code.is_some_and(|c| c != 0);
+                    if is_status_err || is_generic_exit_err {
                         rt.error_streak = rt.error_streak.saturating_add(1);
-                    } else if ev_type == "USER_INPUT" || ev_status.eq_ignore_ascii_case("DONE") {
+                        rt.last_error_kind = Some(classify_error_kind(line_slice, ev_type, is_generic_exit_err));
+                        rt.last_error_ts = ts;
+                    } else if matches!(ev_type, "USER_INPUT" | "PLANNER_RESPONSE" | "GENERIC")
+                        || ev_status.eq_ignore_ascii_case("DONE")
+                    {
                         rt.error_streak = 0;
+                        rt.last_error_kind = None;
                     }
                     file_runtime_updated = true;
                 }

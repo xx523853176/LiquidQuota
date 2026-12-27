@@ -1139,18 +1139,28 @@ function getSourceWorkPresentation(srcLive) {
     ? srcLive.tooltip_lines.join("\n")
     : "";
 
-  if (st === "stalled") {
+  if (st === "stalled" || st === "rate_limited") {
     const secTxt = secs > 0 ? ` ${fmtWorkSecsCompact(secs)}` : "";
+    const fallback = st === "rate_limited" ? "触发限流" : "响应超时";
     return {
       cls: "work-warn",
-      detail: lines || `工作态: 响应卡顿${secTxt}`,
+      detail: lines || `工作态: ${action || fallback}${secTxt}`,
     };
   }
-  if (st === "possibly_stalled" || st === "waiting_input" || st === "waiting_approval") {
-    const secTxt = (st === "possibly_stalled" ? secs > 0 : secs >= 10) ? ` ${fmtWorkSecsCompact(secs)}` : "";
+  if (
+    st === "possibly_stalled"
+    || st === "waiting_input"
+    || st === "waiting_approval"
+    || st === "net_retry"
+    || st === "error_retrying"
+  ) {
+    const secTxt = (st === "possibly_stalled" ? secs > 0 : secs >= 5) ? ` ${fmtWorkSecsCompact(secs)}` : "";
+    const fallback = st === "possibly_stalled"
+      ? "可能断流"
+      : (st === "net_retry" ? "网络重连" : (st === "error_retrying" ? "异常重试" : "等待确认"));
     return {
       cls: "work-wait",
-      detail: lines || `工作态: ${action || (st === "possibly_stalled" ? "可能卡顿" : "等待确认")}${secTxt}`,
+      detail: lines || `工作态: ${action || fallback}${secTxt}`,
     };
   }
   if (st === "running") {
@@ -1223,7 +1233,6 @@ function renderDockAndNotch() {
     const el = document.createElement("div");
     el.className = `dock-item${isDual ? " is-dual" : ""}`;
     el.dataset.srcId = s.id;
-    el.style.cursor = "pointer";
 
     if (isDual) {
       const curExh = Boolean(s.cur_exhausted);
@@ -1325,7 +1334,6 @@ function renderDockAndNotch() {
     const p = document.createElement("div");
     p.className = `notch-pill${isDual ? " is-dual" : ""}`;
     p.dataset.srcId = s.id;
-    p.style.cursor = "pointer";
     if (isExhausted(v, exh)) p.classList.add("exhausted");
     else if (hasVal && v >= 90) p.classList.add("crit");
     else if (hasVal && v >= 80) p.classList.add("warn");
@@ -1439,10 +1447,11 @@ function renderWorkStatusUI() {
       pill.innerHTML = '<span class="wp-dot done"></span><span class="wp-txt">'+(s.id==="gem"?"活动结束":"已完成")+'</span>';
     } else if (pres.cls === "work-warn") {
       const secTxt = secs > 0 ? ` ${fmtWorkSecsCompact(secs)}` : "";
+      const warnLabel = action || (st === "rate_limited" ? "触发限流" : "响应超时");
       pill.className = "src-work-pill warn";
-      pill.innerHTML = `<span class="wp-dot warn"></span><span class="wp-txt">响应卡顿${secTxt}</span>`;
+      pill.innerHTML = `<span class="wp-dot warn"></span><span class="wp-txt">${escWorkHtml(warnLabel)}${secTxt}</span>`;
     } else if (pres.cls === "work-wait") {
-      const secTxt = (st === "possibly_stalled" ? secs > 0 : secs >= 10) ? ` ${fmtWorkSecsCompact(secs)}` : "";
+      const secTxt = (st === "possibly_stalled" ? secs > 0 : secs >= 5) ? ` ${fmtWorkSecsCompact(secs)}` : "";
       pill.className = "src-work-pill wait";
       pill.innerHTML = `<span class="wp-dot wait"></span><span class="wp-txt">${escWorkHtml(action)}${secTxt}</span>`;
     } else {

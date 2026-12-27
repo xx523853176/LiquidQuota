@@ -112,6 +112,10 @@ fn default_currency_mode() -> String {
     "auto".to_string()
 }
 
+fn default_qwen_region() -> String {
+    "beijing".to_string()
+}
+
 pub fn default_source_currencies() -> std::collections::HashMap<String, String> {
     let mut m = std::collections::HashMap::new();
     m.insert("ag_gem".to_string(), "USD".to_string());
@@ -152,11 +156,17 @@ pub struct AppConfig {
     pub show_studio: bool,
     pub show_codex: bool,
     pub prefer_agy_cli: bool,
+    #[serde(default)]
+    pub agy_cli_path: String,
+    #[serde(default)]
+    pub codex_cli_path: String,
     pub show_workbuddy: bool,
     #[serde(default)]
     pub gemini_sync_enabled: bool,
     #[serde(default)]
     pub gemini_model_aliases: HashMap<String, String>,
+    #[serde(default = "default_qwen_region")]
+    pub qwen_pricing_region: String,
     pub sparkline_window: String,
     pub bubble_enabled: bool,
     pub bubble_on_change: bool,
@@ -195,9 +205,12 @@ impl Default for AppConfig {
             show_studio: false,
             show_codex: false,
             prefer_agy_cli: false,
+            agy_cli_path: String::new(),
+            codex_cli_path: String::new(),
             show_workbuddy: false,
             gemini_sync_enabled: false,
             gemini_model_aliases: HashMap::new(),
+            qwen_pricing_region: default_qwen_region(),
             sparkline_window: "5h".to_string(),
             bubble_enabled: true,
             bubble_on_change: true,

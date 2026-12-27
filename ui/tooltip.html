@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="stylesheet" href="styles/tooltip.css" />
+</head>
+<body class="lq-tooltip-win-body">
+<div id="tip" class="lq-tooltip"></div>
+<script>
+(function () {
+  const tipEl = document.getElementById("tip");
+  const apply = (payload) => {
+    if (!payload) return;
+    tipEl.textContent = String(payload.text || "");
+    tipEl.classList.toggle("light", payload.theme === "light");
+  };
+  const tauri = window.__TAURI__;
+  const invoke = tauri?.core?.invoke;
+  if (typeof invoke === "function") {
+    invoke("get_native_tooltip_payload").then(apply).catch(() => {});
+  }
+  const listen = tauri?.event?.listen;
+  if (typeof listen === "function") {
+    listen("tooltip-payload", (e) => apply(e.payload));
+  }
+})();
+</script>
+</body>
+</html>

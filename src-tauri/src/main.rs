@@ -17,6 +17,7 @@ mod quota_log;
 mod scheduler;
 mod sync_progress;
 mod tasks;
+mod tooltip_win;
 mod turn_log;
 mod window_ops;
 
@@ -1322,6 +1323,10 @@ fn main() {
             commands::insights::get_insights_data,
             commands::insights::get_pricing_info,
             commands::insights::sync_pricing_now,
+            commands::insights::set_qwen_pricing_region,
+            tooltip_win::show_native_tooltip,
+            tooltip_win::hide_native_tooltip,
+            tooltip_win::get_native_tooltip_payload,
             commands::insights::export_telemetry_data,
             commands::insights::filtered::export_filtered_models,
             commands::sync::refresh_quota,

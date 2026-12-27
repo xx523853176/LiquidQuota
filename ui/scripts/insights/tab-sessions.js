@@ -352,7 +352,14 @@ function renderFlowTab(d) {
       const wState = s.work_state || (s.is_active ? "running" : "idle");
       const ledCls = stateLedClass(wState, s.is_active);
       const pillCls = statePillClass(wState);
-      const isAttn = wState === "waiting_input" || wState === "waiting_approval" || wState === "possibly_stalled" || wState === "stalled";
+      const isAttn =
+        wState === "waiting_input"
+        || wState === "waiting_approval"
+        || wState === "net_retry"
+        || wState === "error_retrying"
+        || wState === "possibly_stalled"
+        || wState === "stalled"
+        || wState === "rate_limited";
       const showAction = wState !== "idle" && Boolean(s.action_label);
       const statePillHtml = showAction
         ? renderStatePillHtml(pillCls, wState, s.action_label, s.state_secs, isAttn && Number(s.state_secs || 0) >= 5)
@@ -389,7 +396,15 @@ function renderFlowTab(d) {
       const srcBadgeHtml = sourceBadge(s);
       const ledOrDotHtml = `<span class="status-led ${ledCls}" title="${esc(s.action_label || (s.is_active ? "活跃中" : "已静默"))}"></span>`;
       const subParts = [`${Number(s.turns || 0)} ${s.pool === "codex" ? "次调用" : "轮"}`];
-      if (Number(s.subagent_count || 0) > 0) subParts.push(`${s.subagent_count} 子代理`);
+      const totalSubs = Number(s.subagent_count || 0);
+      const activeSubs = Number(s.active_subagent_count || 0);
+      if (totalSubs > 0) {
+        if (activeSubs > 0) {
+          subParts.push(activeSubs === totalSubs ? `${activeSubs} 活跃子代理` : `${activeSubs}/${totalSubs} 子代理`);
+        } else {
+          subParts.push(`${totalSubs} 子代理`);
+        }
+      }
       subParts.push(fmtTok(s.total_tokens || 0));
       const costVal = Number(s.equiv_usd || 0);
       const isGemSess = s.source === "gem" || s.pool === "gem";
@@ -500,24 +515,30 @@ function renderFlowTab(d) {
     const isInstDim = Boolean(selectedInstanceId && !isInstSel);
 
     const showInstAct = iState !== "idle" && Boolean(inst.action_label);
+    const instDetail = (!hideTitles && iState !== "idle") ? String(inst.action_detail || "").trim() : "";
     const instPillHtml = showInstAct
-      ? renderStatePillHtml(`inst-state-pill ${iPillCls}`, iState, inst.action_label, inst.state_secs, iState !== "just_done" && Number(inst.state_secs || 0) > 0)
+      ? renderStatePillHtml(`inst-state-pill ${iPillCls}`, iState, inst.action_label, inst.state_secs, iState !== "just_done" && iState !== "aborted" && Number(inst.state_secs || 0) > 0)
+      : "";
+    const instDetailHtml = instDetail
+      ? `<span class="inst-sid" title="${esc(instDetail)}" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(instDetail)}</span>`
       : "";
     const tps = Number(inst.last_output_tps || 0);
     const tpsFormatted = tps > 0 ? `输出 ${tps >= 10 ? Math.round(tps) : tps.toFixed(1)} tok/s` : "";
     const tpsStr = iRunning ? tpsFormatted : "";
-    const cardTip = (iState === "just_done" && tpsFormatted)
-      ? `${instLabel} · 最近${tpsFormatted}`
-      : instLabel;
+    const cardTip = [
+      (iState === "just_done" && tpsFormatted) ? `${instLabel} · 最近${tpsFormatted}` : instLabel,
+      instDetail,
+    ].filter(Boolean).join(" · ");
     const iErr = Number(inst.error_streak || 0);
     const iDrop = Boolean(inst.recent_cache_drop);
     const iThoughtLvl = instIsWb ? String(inst.thought_level || "").trim() : "";
     const iInterrupted = (instIsWb || instPool === "codex") && !isBusyWorkState(iState) && Boolean(inst.interrupted);
-    const showLiveRow = showInstAct || Boolean(tpsStr) || iErr >= 2 || iDrop || Boolean(iThoughtLvl) || iInterrupted;
+    const showLiveRow = showInstAct || Boolean(instDetailHtml) || Boolean(tpsStr) || iErr >= 2 || iDrop || Boolean(iThoughtLvl) || iInterrupted;
     const instLiveHtml = showLiveRow
       ? `
         <div class="inst-live-row">
           ${instPillHtml}
+          ${instDetailHtml}
           ${iInterrupted ? `<span class="tk-anom-pill err" title="该会话在上一轮生成时已中断">⏹ 已中断</span>` : ""}
           ${iThoughtLvl ? `<span class="tk-thought-pill" title="思考深度: ${esc(iThoughtLvl)}">思考 · ${esc(iThoughtLvl)}</span>` : ""}
           ${iErr >= 2 ? `<span class="tk-anom-pill err">⚠ 连错 ${iErr}</span>` : ""}
@@ -717,8 +738,8 @@ function wireModeForState(wState, fallbackActive) {
   const s = wState || (fallbackActive ? "running" : "idle");
   if (s === "running") return "run";
   if (s === "waiting_approval" || s === "waiting_input") return "wait";
-  if (s === "possibly_stalled") return "creep";
-  if (s === "stalled") return "stall";
+  if (s === "possibly_stalled" || s === "net_retry" || s === "error_retrying") return "creep";
+  if (s === "stalled" || s === "rate_limited") return "stall";
   return "none";
 }
 

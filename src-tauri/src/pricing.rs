@@ -11,7 +11,6 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-pub const GOOGLE_AI_STUDIO_PRICING_MD_URL: &str = "https://aistudio.google.com/docs/pricing.md.txt";
 pub const GOOGLE_AI_STUDIO_PRICING_URL: &str = "https://aistudio.google.com/docs/pricing";
 pub const LITELLM_PRICING_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -78,12 +77,28 @@ pub struct OfficialPricingSourceStatus {
     pub ok: bool,
     pub models_count: usize,
     pub fallback_note: String,
+    #[serde(default)]
+    pub status_kind: String,
+    #[serde(default)]
+    pub http_status: u16,
+    #[serde(default)]
+    pub effective_url: String,
+    #[serde(default)]
+    pub healed_via: String,
+    #[serde(default)]
+    pub needs_attention: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct PricingCache {
     pub tables: HashMap<String, official::Table>,
+    #[serde(default)]
+    pub resolved_urls: HashMap<String, String>,
+    #[serde(default)]
+    pub qwen_region: String,
+    #[serde(default)]
+    pub qwen_region_tables: HashMap<String, official::QwenRegionTable>,
     #[serde(skip)]
     pub snapshots: Vec<(f64, std::sync::Arc<PricingCache>)>,
     pub source: String,
@@ -178,6 +193,60 @@ impl PricingCache {
             })
         {
             self.credit_packs = default_credit_packs();
+        }
+    }
+
+    pub fn apply_qwen_region(&mut self, region: &str) {
+        let req = region.trim().to_ascii_lowercase();
+        let chosen_key = if self.qwen_region_tables.contains_key(&req) {
+            req
+        } else if self.qwen_region_tables.contains_key(official::DEFAULT_QWEN_REGION) {
+            official::DEFAULT_QWEN_REGION.to_string()
+        } else if let Some(first) = self.qwen_region_tables.keys().min() {
+            first.clone()
+        } else {
+            self.qwen_region = if req.is_empty() {
+                official::DEFAULT_QWEN_REGION.to_string()
+            } else {
+                req
+            };
+            return;
+        };
+        let Some(rt) = self.qwen_region_tables.get(&chosen_key).cloned() else {
+            return;
+        };
+        let cny = self
+            .fx_rates
+            .get("CNY")
+            .copied()
+            .filter(|v| *v > 0.0)
+            .unwrap_or(7.25);
+        let scale = if rt.currency == "CNY" { 1.0 / cny } else { 1.0 };
+
+        self.prices.retain(|p| !p.model_key.starts_with("qwen/"));
+        for (key, r) in &rt.rates {
+            self.prices.push(ModelPriceEntry {
+                model_key: key.clone(),
+                display_name: key.clone(),
+                pool: classify_model_pool(key).to_string(),
+                input_per_m: r[0] * scale,
+                cache_read_per_m: r[1] * scale,
+                output_per_m: r[2] * scale,
+                max_input_tokens: None,
+            });
+        }
+        self.prices.sort_by(|a, b| a.model_key.cmp(&b.model_key));
+        self.tables.insert(
+            "qwen".to_string(),
+            official::Table {
+                fetched: self.updated_at,
+                rates: rt.rates.clone(),
+            },
+        );
+        self.qwen_region = chosen_key;
+        if let Some(src) = self.official_sources.iter_mut().find(|s| s.provider == "qwen") {
+            src.name = format!("千问({})", rt.label);
+            src.models_count = rt.rates.len();
         }
     }
 
@@ -278,6 +347,9 @@ pub fn infer_context_limit(model_id: &str, pricing: &PricingCache) -> u64 {
 pub fn builtin_fallback_pricing() -> PricingCache {
     PricingCache {
         tables: Default::default(),
+        resolved_urls: HashMap::new(),
+        qwen_region: official::DEFAULT_QWEN_REGION.to_string(),
+        qwen_region_tables: HashMap::new(),
         snapshots: vec![],
         source: "内置公开参考单价 (LiteLLM 标准)".to_string(),
         source_url: LITELLM_PRICING_URL.to_string(),
@@ -294,24 +366,25 @@ pub fn builtin_fallback_pricing() -> PricingCache {
             ok: false,
             models_count: 0,
             fallback_note: "尚未同步 Google AI Studio 官方定价，当前使用内置参考价".to_string(),
+            ..Default::default()
         }],
         prices: vec![
             ModelPriceEntry {
                 model_key: "gemini-4-neon".to_string(),
                 display_name: "Gemini 4 Neon".to_string(),
                 pool: "ag_gem".to_string(),
-                input_per_m: 1.25,
-                cache_read_per_m: 0.125,
-                output_per_m: 10.0,
+                input_per_m: 2.00,
+                cache_read_per_m: 0.20,
+                output_per_m: 12.0,
                 max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
                 model_key: "gemini-neon".to_string(),
                 display_name: "Gemini Neon".to_string(),
                 pool: "ag_gem".to_string(),
-                input_per_m: 1.25,
-                cache_read_per_m: 0.125,
-                output_per_m: 10.0,
+                input_per_m: 2.00,
+                cache_read_per_m: 0.20,
+                output_per_m: 12.0,
                 max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
@@ -355,8 +428,8 @@ pub fn builtin_fallback_pricing() -> PricingCache {
                 display_name: "Gemini 4 Hydrogen".to_string(),
                 pool: "ag_gem".to_string(),
                 input_per_m: 1.50,
-                cache_read_per_m: 0.15,
-                output_per_m: 6.00,
+                cache_read_per_m: 0.075,
+                output_per_m: 7.50,
                 max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
@@ -364,8 +437,8 @@ pub fn builtin_fallback_pricing() -> PricingCache {
                 display_name: "Gemini Hydrogen".to_string(),
                 pool: "ag_gem".to_string(),
                 input_per_m: 1.50,
-                cache_read_per_m: 0.15,
-                output_per_m: 6.00,
+                cache_read_per_m: 0.075,
+                output_per_m: 7.50,
                 max_input_tokens: Some(512_000),
             },
             ModelPriceEntry {
@@ -441,12 +514,39 @@ pub fn builtin_fallback_pricing() -> PricingCache {
                 max_input_tokens: Some(200_000),
             },
             ModelPriceEntry {
+                model_key: "claude-sonnet-5-5".to_string(),
+                display_name: "Claude Sonnet 5.5".to_string(),
+                pool: "ag_cg".to_string(),
+                input_per_m: 3.00,
+                cache_read_per_m: 0.30,
+                output_per_m: 15.0,
+                max_input_tokens: Some(200_000),
+            },
+            ModelPriceEntry {
+                model_key: "claude-opus-5-5".to_string(),
+                display_name: "Claude Opus 5.5".to_string(),
+                pool: "ag_cg".to_string(),
+                input_per_m: 5.00,
+                cache_read_per_m: 0.50,
+                output_per_m: 25.0,
+                max_input_tokens: Some(200_000),
+            },
+            ModelPriceEntry {
+                model_key: "claude-opus-4-6".to_string(),
+                display_name: "Claude Opus 4.6".to_string(),
+                pool: "ag_cg".to_string(),
+                input_per_m: 5.00,
+                cache_read_per_m: 0.50,
+                output_per_m: 25.0,
+                max_input_tokens: Some(200_000),
+            },
+            ModelPriceEntry {
                 model_key: "claude-opus-4-5".to_string(),
                 display_name: "Claude Opus 4.5".to_string(),
                 pool: "ag_cg".to_string(),
-                input_per_m: 15.00,
-                cache_read_per_m: 1.50,
-                output_per_m: 75.0,
+                input_per_m: 5.00,
+                cache_read_per_m: 0.50,
+                output_per_m: 25.0,
                 max_input_tokens: Some(200_000),
             },
             ModelPriceEntry {
@@ -648,7 +748,14 @@ pub fn default_model_rates(model: &str) -> (f64, f64, f64) {
     if lower.contains("haiku") {
         (0.80, 0.08, 4.0)
     } else if lower.contains("opus") {
-        (15.0, 1.5, 75.0)
+        if ["opus-3", "opus-4-0", "opus-4-1", "opus-4.1"]
+            .iter()
+            .any(|old| lower.contains(old))
+        {
+            (15.0, 1.5, 75.0)
+        } else {
+            (5.0, 0.5, 25.0)
+        }
     } else if lower.contains("claude") || lower.contains("sonnet") {
         (3.0, 0.3, 15.0)
     } else if lower.contains("gpt-5") {
@@ -671,10 +778,12 @@ pub fn default_model_rates(model: &str) -> (f64, f64, f64) {
         (0.50, 0.10, 1.50)
     } else if lower.contains("carbon") {
         (3.00, 0.30, 15.0)
+    } else if lower.contains("neon") {
+        (2.00, 0.20, 12.00)
     } else if lower.contains("helium") {
-        (0.30, 0.03, 1.20)
+        (1.50, 0.075, 7.50)
     } else if lower.contains("hydrogen") {
-        (1.50, 0.15, 6.00)
+        (1.50, 0.075, 7.50)
     } else if lower.contains("flash") || lower.contains("lite") {
         (0.15, 0.015, 0.6)
     } else {
@@ -851,11 +960,10 @@ fn wanted_pricing_prefixes() -> &'static [&'static str] {
         "gemini-2.0-flash",
         "gemini-3",
         "gemini-4",
-        "claude-sonnet-4",
-        "claude-opus-4",
-        "claude-3-7-sonnet",
-        "claude-3-5-sonnet",
-        "claude-3-5-haiku",
+        "claude-sonnet-",
+        "claude-opus-",
+        "claude-haiku-",
+        "claude-3-",
         "gpt-4o",
         "gpt-4.1",
         "gpt-5",
@@ -1052,18 +1160,48 @@ pub async fn sync_pricing_with_prev(
             .ok()?;
         Some(parse_litellm_pricing_map(root.as_object()?))
     };
-    let (lite, google_models, or_models, fx, oa, claude, glm, zai) = tokio::join!(
+    let prev_resolved = |id: &str| prev.and_then(|p| p.resolved_urls.get(id)).map(String::as_str);
+    let desired_qwen_region = prev
+        .map(|p| p.qwen_region.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| official::DEFAULT_QWEN_REGION.to_string());
+    let (lite, google_res, or_models, fx, oa, claude, glm, zai, ds, mm, kimi, qwen, ark, xai) = tokio::join!(
         lite,
-        fetch_google_ai_studio_pricing(client),
+        official::fetch_and_parse_with_healing(
+            client,
+            &official::GOOGLE_FEED,
+            prev_resolved("google"),
+            |md| {
+                let list = parse_google_ai_studio_pricing_md(md);
+                (!list.is_empty()).then_some(list)
+            }
+        ),
         fetch_openrouter_models(client),
         fetch_fx_rates(client),
-        official::fetch(client, 0),
-        official::fetch(client, 1),
-        official::fetch(client, 2),
-        official::fetch(client, 3)
+        official::fetch_official_feed(client, 0, prev_resolved("openai")),
+        official::fetch_official_feed(client, 1, prev_resolved("anthropic")),
+        official::fetch_official_feed(client, 2, prev_resolved("bigmodel")),
+        official::fetch_official_feed(client, 3, prev_resolved("zai")),
+        official::fetch_official_feed(client, 4, prev_resolved("deepseek")),
+        official::fetch_official_feed(client, 5, prev_resolved("minimax")),
+        official::fetch_official_feed(client, 6, prev_resolved("kimi")),
+        official::fetch_qwen_feed(client, prev_resolved("qwen")),
+        official::fetch_official_feed(client, 8, prev_resolved("ark")),
+        official::fetch_official_feed(client, 9, prev_resolved("xai"))
     );
+    let (google_outcome, google_models_opt) = google_res;
+    let google_models = google_models_opt.unwrap_or_default();
+    let (qwen_outcome, qwen_regions_opt) = qwen;
     let now = (now_unix_secs() * 1000.).round() / 1000.;
     let mut tables = prev.map(|p| p.tables.clone()).unwrap_or_default();
+    let mut resolved_urls = prev.map(|p| p.resolved_urls.clone()).unwrap_or_default();
+    let mut qwen_region_tables = prev.map(|p| p.qwen_region_tables.clone()).unwrap_or_default();
+    if let Some(fresh_regions) = qwen_regions_opt {
+        if let Some(canon) = qwen_outcome.resolved_canonical_url.clone() {
+            resolved_urls.insert("qwen".to_string(), canon);
+        }
+        qwen_region_tables = fresh_regions;
+    }
     let mut by_key = lite.unwrap_or_default();
     let lite_added = !by_key.is_empty();
     let or_added = !or_models.is_empty();
@@ -1088,6 +1226,11 @@ pub async fn sync_pricing_with_prev(
     }
     let google_count = google_models.len();
     let google_added = google_count > 0;
+    if google_added {
+        if let Some(canon) = google_outcome.resolved_canonical_url.clone() {
+            resolved_urls.insert("google".to_string(), canon);
+        }
+    }
     let mut official_sources = vec![OfficialPricingSourceStatus {
         provider: "google".to_string(),
         name: "Google AI Studio 官方定价".to_string(),
@@ -1099,6 +1242,11 @@ pub async fn sync_pricing_with_prev(
         } else {
             "Google AI Studio 官方定价获取失败，当前使用后续聚合/内置参考价".to_string()
         },
+        status_kind: google_outcome.status_kind,
+        http_status: google_outcome.http_status,
+        effective_url: google_outcome.effective_url,
+        healed_via: google_outcome.healed_via,
+        needs_attention: !google_added && google_outcome.needs_attention,
     }];
     if google_added {
         let rates = google_models
@@ -1137,7 +1285,7 @@ pub async fn sync_pricing_with_prev(
             official_sources[0].fallback_note = "暂用上次有效官方表".into();
         }
     }
-    let mut valid = google_added || lite_added || or_added;
+    let mut valid = google_added || lite_added || or_added || !qwen_region_tables.is_empty();
     let cny = fx
         .as_ref()
         .and_then(|v| v.0.get("CNY"))
@@ -1145,26 +1293,59 @@ pub async fn sync_pricing_with_prev(
         .copied()
         .filter(|v| *v > 0.)
         .unwrap_or(7.25);
-    for (idx, doc) in [oa, claude, glm, zai].into_iter().enumerate() {
-        let (id, name, url) = official::FEEDS[idx];
-        let rates = official::parse(idx, doc.as_deref().unwrap_or_default());
-        let good =
-            !rates.is_empty() && (idx != 0 || rates.keys().any(|k| k.ends_with("|standard|short")));
+    let qwen_ok = qwen_outcome.http_status == 200 && !qwen_outcome.needs_attention && !qwen_region_tables.is_empty();
+    let qwen_rates_opt = if qwen_ok {
+        qwen_region_tables
+            .get(&desired_qwen_region)
+            .or_else(|| qwen_region_tables.get(official::DEFAULT_QWEN_REGION))
+            .or_else(|| qwen_region_tables.values().next())
+            .map(|t| t.rates.clone())
+    } else {
+        None
+    };
+    let all_results = [
+        (0usize, oa),
+        (1usize, claude),
+        (2usize, glm),
+        (3usize, zai),
+        (4usize, ds),
+        (5usize, mm),
+        (6usize, kimi),
+        (7usize, (qwen_outcome, qwen_rates_opt)),
+        (8usize, ark),
+        (9usize, xai),
+    ];
+    for (idx, (outcome, rates_opt)) in all_results {
+        let feed = &official::FEEDS[idx];
+        let good = rates_opt.is_some();
         valid |= good;
-        if good {
+        if let Some(rates) = rates_opt {
+            if let Some(canon) = outcome.resolved_canonical_url.clone() {
+                resolved_urls.insert(feed.id.to_string(), canon);
+            }
             tables.insert(
-                id.into(),
+                feed.id.into(),
                 official::Table {
                     fetched: now,
                     rates,
                 },
             );
         }
-        let table = tables.get(id);
+        let table = tables.get(feed.id);
+        let disp_name = if feed.id == "qwen" {
+            let lbl = qwen_region_tables
+                .get(&desired_qwen_region)
+                .or_else(|| qwen_region_tables.get(official::DEFAULT_QWEN_REGION))
+                .map(|r| r.label.as_str())
+                .unwrap_or("北京");
+            format!("千问({lbl})")
+        } else {
+            feed.label.into()
+        };
         official_sources.push(OfficialPricingSourceStatus {
-            provider: id.into(),
-            name: name.into(),
-            url: url.into(),
+            provider: feed.id.into(),
+            name: disp_name,
+            url: feed.primary_url.into(),
             ok: good,
             models_count: table.map_or(0, |t| t.rates.len()),
             fallback_note: if good {
@@ -1174,10 +1355,16 @@ pub async fn sync_pricing_with_prev(
             } else {
                 "暂用其他可用来源".into()
             },
+            status_kind: outcome.status_kind,
+            http_status: outcome.http_status,
+            effective_url: outcome.effective_url,
+            healed_via: outcome.healed_via,
+            needs_attention: !good && outcome.needs_attention,
         });
         if let Some(t) = table {
+            let scale = if feed.currency == "CNY" { 1. / cny } else { 1. };
             for (k, r) in &t.rates {
-                let key = if idx == 0 {
+                let key = if feed.id == "openai" {
                     let Some(m) = k.strip_suffix("|standard|short") else {
                         continue;
                     };
@@ -1185,8 +1372,7 @@ pub async fn sync_pricing_with_prev(
                 } else {
                     k.as_str()
                 };
-                let scale = if idx == 2 { 1. / cny } else { 1. };
-                let prev = by_key.get(key).and_then(|p| p.1.max_input_tokens);
+                let prev_max = by_key.get(key).and_then(|p| p.1.max_input_tokens);
                 let row = ModelPriceEntry {
                     model_key: key.into(),
                     display_name: key.into(),
@@ -1194,7 +1380,7 @@ pub async fn sync_pricing_with_prev(
                     input_per_m: r[0] * scale,
                     cache_read_per_m: r[1] * scale,
                     output_per_m: r[2] * scale,
-                    max_input_tokens: prev,
+                    max_input_tokens: prev_max,
                 };
                 by_key.insert(key.into(), (255, row));
             }
@@ -1228,9 +1414,9 @@ pub async fn sync_pricing_with_prev(
     if lite_added {
         src_parts.push("LiteLLM");
     }
-    for (id, name, _) in official::FEEDS {
-        if tables.contains_key(id) {
-            src_parts.push(name);
+    for feed in &official::FEEDS {
+        if tables.contains_key(feed.id) {
+            src_parts.push(feed.label);
         }
     }
     if or_added {
@@ -1249,6 +1435,9 @@ pub async fn sync_pricing_with_prev(
 
     let mut next = PricingCache {
         tables,
+        resolved_urls,
+        qwen_region: desired_qwen_region.clone(),
+        qwen_region_tables,
         snapshots: vec![],
         source,
         source_url,
@@ -1491,24 +1680,6 @@ pub fn parse_google_ai_studio_pricing_md(md: &str) -> Vec<ModelPriceEntry> {
     out
 }
 
-async fn fetch_google_ai_studio_pricing(client: &Client) -> Vec<ModelPriceEntry> {
-    let Ok(resp) = client
-        .get(GOOGLE_AI_STUDIO_PRICING_MD_URL)
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-    else {
-        return Vec::new();
-    };
-    if !resp.status().is_success() {
-        return Vec::new();
-    }
-    let Ok(md) = resp.text().await else {
-        return Vec::new();
-    };
-    parse_google_ai_studio_pricing_md(&md)
-}
-
 pub async fn fetch_fx_rates(client: &Client) -> Option<(HashMap<String, f64>, f64, String)> {
     let resp = client
         .get(FX_RATES_URL)
@@ -1551,8 +1722,23 @@ mod tests {
         assert!(fallback.is_fallback);
         assert_eq!(
             model_rates_with_pricing(&fallback, "gemini-4-hydrogen"),
-            (1.50, 0.15, 6.00)
+            (1.50, 0.075, 7.50)
         );
+        assert_eq!(
+            model_rates_with_pricing(&fallback, "gemini-4-neon"),
+            (2.00, 0.20, 12.00)
+        );
+        assert_eq!(
+            model_rates_with_pricing(&fallback, "claude-opus-5-5"),
+            (5.00, 0.50, 25.00)
+        );
+        assert_eq!(default_model_rates("gemini-helium"), (1.50, 0.075, 7.50));
+        assert_eq!(default_model_rates("gemini-neon"), (2.00, 0.20, 12.00));
+        assert_eq!(default_model_rates("claude-opus-4-1"), (15.0, 1.5, 75.0));
+        assert_eq!(default_model_rates("claude-opus-4-6"), (5.0, 0.5, 25.0));
+        assert!(wanted_pricing_prefixes().contains(&"claude-opus-"));
+        assert!(wanted_pricing_prefixes().contains(&"claude-sonnet-"));
+        assert!(wanted_pricing_prefixes().contains(&"claude-haiku-"));
         assert_eq!(lookup_model_rates(&fallback, "unknown-custom-model"), None);
         assert_eq!(
             lookup_model_rates(&fallback, "claude-sonnet-4-6"),
@@ -1742,5 +1928,45 @@ mod tests {
             .find(|e| e.model_key == "gemini-4-helium")
             .expect("gemini-4-helium alias synced");
         assert!((h4.input_per_m - 1.50).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_qwen_region_switching_converts_without_refetch() {
+        let mut cache = builtin_fallback_pricing();
+        cache.fx_rates.insert("CNY".to_string(), 7.0);
+        cache.official_sources.push(OfficialPricingSourceStatus {
+            provider: "qwen".to_string(),
+            name: "千问(北京)".to_string(),
+            url: "https://platform.qianwenai.com/docs/developer-guides/getting-started/model-prices".to_string(),
+            ok: true,
+            models_count: 1,
+            ..Default::default()
+        });
+        cache.qwen_region_tables.insert(
+            "beijing".to_string(),
+            official::QwenRegionTable {
+                label: "北京".to_string(),
+                currency: "CNY".to_string(),
+                rates: HashMap::from([("qwen/qwen4-max".to_string(), [10.0, 1.0, 30.0])]),
+            },
+        );
+        cache.qwen_region_tables.insert(
+            "singapore".to_string(),
+            official::QwenRegionTable {
+                label: "新加坡".to_string(),
+                currency: "CNY".to_string(),
+                rates: HashMap::from([("qwen/qwen4-max".to_string(), [14.0, 1.4, 42.0])]),
+            },
+        );
+        cache.apply_qwen_region("beijing");
+        let bj = cache.prices.iter().find(|p| p.model_key == "qwen/qwen4-max").unwrap();
+        assert!((bj.input_per_m - 10.0 / 7.0).abs() < 1e-6);
+
+        cache.apply_qwen_region("singapore");
+        assert_eq!(cache.qwen_region, "singapore");
+        let sg = cache.prices.iter().find(|p| p.model_key == "qwen/qwen4-max").unwrap();
+        assert!((sg.input_per_m - 2.0).abs() < 1e-6);
+        let qsrc = cache.official_sources.iter().find(|s| s.provider == "qwen").unwrap();
+        assert_eq!(qsrc.name, "千问(新加坡)");
     }
 }

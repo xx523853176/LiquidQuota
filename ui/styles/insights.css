@@ -479,6 +479,24 @@
   .tool-btn:active {
     transform: scale(0.96);
   }
+  #btnRates {
+    position: relative;
+  }
+  .rate-warn-dot {
+    display: none;
+    position: absolute;
+    top: 2px;
+    right: 3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--c-warn, #f59e0b);
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.45);
+    pointer-events: none;
+  }
+  #btnRates.has-warn .rate-warn-dot {
+    display: block;
+  }
   .close-btn {
     width: 24px;
     height: 24px;
@@ -1999,6 +2017,7 @@
   .rate-toolbar #rateVendorTabs {
     display: flex;
     flex-wrap: wrap;
+    height: auto;
     gap: 4px;
     border-radius: 10px;
     padding: 3px;
@@ -2044,7 +2063,7 @@
   .modal-card {
     width: 650px;
     max-width: calc(100vw - 28px);
-    max-height: 490px;
+    max-height: 520px;
     border-radius: 12px;
     background: var(--pop-bg);
     border: 1px solid var(--pop-bd);
@@ -2064,13 +2083,26 @@
   .modal-meta-row { display: flex; align-items: center; justify-content: space-between; font-size: 10.2px; color: var(--text-3); }
   .modal-foot {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     justify-content: space-between;
     gap: 8px;
     padding-top: 4px;
     border-top: 1px solid var(--div);
   }
-  .link-row { display: flex; align-items: center; gap: 6px; }
+  .link-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 5px;
+    min-width: 0;
+    flex: 1;
+  }
+  #rateFootLinks .tool-btn {
+    height: 20px;
+    padding: 0 6px;
+    font-size: 9.4px;
+    white-space: nowrap;
+  }
 
   .toast-msg {
     position: absolute;

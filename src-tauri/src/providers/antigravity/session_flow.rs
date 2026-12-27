@@ -33,6 +33,37 @@ pub(super) fn simplify_model_short_name(model_id: &str) -> String {
     }
 }
 
+pub(super) fn is_busy_work_state(state: &str) -> bool {
+    matches!(
+        state,
+        "running"
+            | "waiting_input"
+            | "waiting_approval"
+            | "possibly_stalled"
+            | "stalled"
+            | "rate_limited"
+            | "net_retry"
+            | "error_retrying"
+    )
+}
+
+pub(super) fn is_attention_work_state(state: &str) -> bool {
+    matches!(
+        state,
+        "waiting_input"
+            | "waiting_approval"
+            | "possibly_stalled"
+            | "stalled"
+            | "rate_limited"
+            | "net_retry"
+            | "error_retrying"
+    )
+}
+
+pub(super) fn short_child_label(label: &str) -> &str {
+    label.strip_prefix("子代理·").unwrap_or(label)
+}
+
 pub(super) fn map_tool_action_label(tools: &[String]) -> &'static str {
     if tools.iter().any(|t| t == "invoke_subagent") {
         "等子代理"
@@ -54,18 +85,41 @@ pub(super) fn map_tool_action_label(tools: &[String]) -> &'static str {
         )
     }) {
         "修改代码"
+    } else if tools.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "read_file" | "view_file" | "list_dir" | "find_by_name" | "grep_search"
+        )
+    }) {
+        "检索代码"
+    } else if tools.iter().any(|t| t == "search_web") {
+        "联网搜索"
     } else if tools
         .iter()
         .any(|t| t == "browser" || t.starts_with("browser_"))
     {
-        "网页检索"
-    } else if tools.iter().any(|t| {
-        matches!(
-            t.as_str(),
-            "read_file" | "view_file" | "find_by_name" | "grep_search"
-        )
-    }) {
-        "检索代码"
+        "操控网页"
+    } else if tools
+        .iter()
+        .any(|t| matches!(t.as_str(), "image-generator" | "generate_image"))
+    {
+        "生成图像"
+    } else if tools
+        .iter()
+        .any(|t| t == "call_mcp_tool" || t.starts_with("mcp_"))
+    {
+        "调用 MCP"
+    } else if tools.iter().any(|t| t == "run_workflow") {
+        "跑工作流"
+    } else if tools
+        .iter()
+        .any(|t| matches!(t.as_str(), "swarm" | "define_subagent" | "manage_subagents"))
+    {
+        "调度协同"
+    } else if tools.iter().any(|t| t == "send_message") {
+        "协同通信"
+    } else if tools.iter().any(|t| t == "schedule") {
+        "定时等待"
     } else {
         "执行工具"
     }
@@ -73,23 +127,25 @@ pub(super) fn map_tool_action_label(tools: &[String]) -> &'static str {
 
 pub(super) fn work_state_priority(state: &str) -> u8 {
     match state {
-        "stalled" => 7,
+        "stalled" => 8,
+        "rate_limited" => 7,
         "waiting_input" => 6,
         "waiting_approval" => 5,
-        "possibly_stalled" => 4,
+        "net_retry" | "error_retrying" | "possibly_stalled" => 4,
         "running" => 3,
         "just_done" => 2,
+        "aborted" => 1,
         _ => 0,
     }
 }
 
 pub(super) fn thinking_or_stall_state(idle_secs: f64, state_secs: u64) -> (String, String, u64) {
     if idle_secs >= 120.0 {
-        ("stalled".to_string(), "响应卡顿".to_string(), state_secs)
+        ("stalled".to_string(), "响应超时".to_string(), state_secs)
     } else if idle_secs >= 60.0 {
         (
             "possibly_stalled".to_string(),
-            "可能卡顿".to_string(),
+            "可能断流".to_string(),
             state_secs,
         )
     } else {
@@ -97,12 +153,24 @@ pub(super) fn thinking_or_stall_state(idle_secs: f64, state_secs: u64) -> (Strin
     }
 }
 
+#[cfg(test)]
 pub(super) fn derive_instance_work_state(
     rt: Option<&SessionRuntimeState>,
     not_fully_idle: bool,
     is_blocked_for_user: bool,
     ev_last_ts: f64,
     now: f64,
+) -> (String, String, u64) {
+    derive_instance_work_state_with_proc(rt, not_fully_idle, is_blocked_for_user, ev_last_ts, now, None)
+}
+
+pub(super) fn derive_instance_work_state_with_proc(
+    rt: Option<&SessionRuntimeState>,
+    not_fully_idle: bool,
+    is_blocked_for_user: bool,
+    ev_last_ts: f64,
+    now: f64,
+    active_cmd: Option<&proc_tree::ActiveCommandProc>,
 ) -> (String, String, u64) {
     let last_activity_ts = rt
         .map(|r| r.last_ts.max(r.last_file_mtime))
@@ -119,6 +187,30 @@ pub(super) fn derive_instance_work_state(
 
     if idle_secs > ZOMBIE_IDLE_SECS {
         return ("idle".to_string(), "已静默".to_string(), state_secs);
+    }
+
+    if let Some(r) = rt {
+        if let Some(ek) = r.last_error_kind {
+            let err_age = (now - r.last_error_ts).max(0.0);
+            match ek {
+                ErrorKind::Aborted if err_age <= 60.0 => {
+                    return ("aborted".to_string(), "已中断".to_string(), state_secs);
+                }
+                ErrorKind::RateLimited if err_age <= 45.0 => {
+                    return ("rate_limited".to_string(), "触发限流".to_string(), state_secs);
+                }
+                ErrorKind::StreamRetry if err_age <= 45.0 => {
+                    return ("net_retry".to_string(), "断流重试".to_string(), state_secs);
+                }
+                ErrorKind::NetworkRetry if err_age <= 45.0 => {
+                    return ("net_retry".to_string(), "网络重连".to_string(), state_secs);
+                }
+                ErrorKind::ServiceRetry if err_age <= 45.0 => {
+                    return ("net_retry".to_string(), "服务重试".to_string(), state_secs);
+                }
+                _ => {}
+            }
+        }
     }
 
     if is_blocked_for_user {
@@ -154,23 +246,60 @@ pub(super) fn derive_instance_work_state(
 
     if has_pending_tools {
         if r.last_tool_names.iter().any(|t| t == "ask_question") {
-            (
+            return (
                 "waiting_input".to_string(),
                 "等待答复".to_string(),
                 state_secs,
+            );
+        }
+        let is_cmd_tool = r.last_tool_names.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                "run_command" | "send_command_input" | "command_status"
             )
-        } else if r.last_tool_bypass_sandbox && idle_secs >= 2.0 {
-            (
+        });
+        if is_cmd_tool {
+            if let Some(ap) = active_cmd {
+                if idle_secs < 600.0 {
+                    let lbl = if ap.is_build_tool {
+                        format!("构建中({})", ap.exe_name)
+                    } else {
+                        format!("执行命令({})", ap.exe_name)
+                    };
+                    return ("running".to_string(), lbl, state_secs);
+                } else {
+                    return ("stalled".to_string(), "工具卡顿".to_string(), state_secs);
+                }
+            }
+            if r.last_tool_bypass_sandbox && idle_secs >= 2.0 {
+                return (
+                    "waiting_approval".to_string(),
+                    "等授权确认".to_string(),
+                    state_secs,
+                );
+            }
+            if idle_secs >= 5.0 {
+                return (
+                    "waiting_approval".to_string(),
+                    "等命令审批".to_string(),
+                    state_secs,
+                );
+            }
+            return ("running".to_string(), "执行命令".to_string(), state_secs);
+        }
+
+        if r.last_tool_bypass_sandbox && idle_secs >= 2.0 {
+            return (
                 "waiting_approval".to_string(),
-                "等待审批".to_string(),
+                "等授权确认".to_string(),
                 state_secs,
-            )
-        } else {
-            let approval_threshold = r
-                .last_tool_names
-                .iter()
-                .filter_map(|t| match t.as_str() {
-                    "read_file"
+            );
+        }
+
+        let is_file_tool = r.last_tool_names.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                "read_file"
                     | "list_dir"
                     | "find_by_name"
                     | "grep_search"
@@ -179,31 +308,89 @@ pub(super) fn derive_instance_work_state(
                     | "view_file"
                     | "write_to_file"
                     | "replace_file_content"
-                    | "multi_replace_file_content" => Some(4.0_f64),
-                    "run_command" | "browser" | "call_mcp_tool" | "send_command_input"
-                    | "command_status" => Some(15.0_f64),
-                    _ => None,
-                })
-                .fold(None, |acc: Option<f64>, th| {
-                    Some(acc.map_or(th, |cur| cur.min(th)))
-                });
-            if let Some(th) = approval_threshold {
-                if idle_secs >= th {
-                    return (
-                        "waiting_approval".to_string(),
-                        "等待审批".to_string(),
-                        state_secs,
-                    );
-                }
+                    | "multi_replace_file_content"
+            )
+        });
+        if is_file_tool {
+            if idle_secs >= 4.0 {
+                return (
+                    "waiting_approval".to_string(),
+                    "等文件审批".to_string(),
+                    state_secs,
+                );
             }
-            (
+            return (
                 "running".to_string(),
                 map_tool_action_label(&r.last_tool_names).to_string(),
                 state_secs,
-            )
+            );
         }
+
+        if r.last_tool_names
+            .iter()
+            .any(|t| t == "browser" || t.starts_with("browser_"))
+        {
+            if idle_secs >= 15.0 {
+                return (
+                    "waiting_approval".to_string(),
+                    "等网页授权".to_string(),
+                    state_secs,
+                );
+            }
+            return ("running".to_string(), "操控网页".to_string(), state_secs);
+        }
+
+        if r.last_tool_names
+            .iter()
+            .any(|t| t == "call_mcp_tool" || t.starts_with("mcp_"))
+        {
+            if idle_secs >= 15.0 {
+                return (
+                    "waiting_approval".to_string(),
+                    "等MCP审批".to_string(),
+                    state_secs,
+                );
+            }
+            return ("running".to_string(), "调用 MCP".to_string(), state_secs);
+        }
+
+        if r.last_tool_names.iter().any(|t| t == "schedule") {
+            return ("running".to_string(), "定时等待".to_string(), state_secs);
+        }
+
+        let base_label = map_tool_action_label(&r.last_tool_names);
+        if idle_secs >= 120.0 {
+            ("stalled".to_string(), "工具卡顿".to_string(), state_secs)
+        } else if idle_secs >= 60.0 {
+            (
+                "possibly_stalled".to_string(),
+                "耗时较长".to_string(),
+                state_secs,
+            )
+        } else {
+            ("running".to_string(), base_label.to_string(), state_secs)
+        }
+    } else if r.error_streak >= 2 && idle_secs < 60.0 && r.last_error_kind.is_some() {
+        (
+            "error_retrying".to_string(),
+            format!("异常重试 ×{}", r.error_streak),
+            state_secs,
+        )
+    } else if r.last_compact_ts > 0.0
+        && (now - r.last_compact_ts) <= 12.0
+        && r.last_compact_ts >= r.last_ts
+    {
+        ("running".to_string(), "整理上下文".to_string(), state_secs)
     } else {
         thinking_or_stall_state(idle_secs, state_secs)
+    }
+}
+
+fn format_compact_elapsed(secs: u64) -> String {
+    if secs >= 60 {
+        format!("{}m{}s", secs / 60, secs % 60)
+    } else {
+        format!("{}s", secs)
     }
 }
 
@@ -234,6 +421,15 @@ pub(super) fn format_compact_tpm(tpm: f64) -> String {
 impl super::LocalTelemetry {
     pub fn live_work_summary(&self) -> LiveWorkSummary {
         let now = now_unix_secs();
+        let active_cmd = self.active_cached_proc_probe(now);
+        self.live_work_summary_with_proc(active_cmd)
+    }
+
+    pub fn live_work_summary_with_proc(
+        &self,
+        active_cmd: Option<&proc_tree::ActiveCommandProc>,
+    ) -> LiveWorkSummary {
+        let now = now_unix_secs();
         let cutoff_5m = now - 300.0;
         let mut burn_5m_by_pool: HashMap<&str, u64> = HashMap::new();
         for ev in &self.events {
@@ -251,13 +447,15 @@ impl super::LocalTelemetry {
             title: String,
             work_state: String,
             action_label: String,
+            action_detail: String,
             state_secs: u64,
             burn_rate_tpm: f64,
             error_streak: u32,
             model_id: String,
+            active_children: Vec<(String, String, String, u64)>,
         }
 
-        let flows = self.build_session_flows("all", Some(now - FIVE_HOURS_SECS));
+        let flows = self.build_session_flows_with_proc("all", Some(now - FIVE_HOURS_SECS), active_cmd);
         let mut candidates: Vec<SummaryCandidate> = Vec::with_capacity(flows.len() + 4);
         let mut pool_cands: HashMap<String, Vec<SummaryCandidate>> = HashMap::from([
             ("ag_gem".to_string(), Vec::new()),
@@ -301,10 +499,12 @@ impl super::LocalTelemetry {
                             title: f.title.clone(),
                             work_state: inst.work_state.clone(),
                             action_label: inst.action_label.clone(),
+                            action_detail: inst.action_detail.clone(),
                             state_secs: inst.state_secs,
                             burn_rate_tpm: rate,
                             error_streak: inst.error_streak,
                             model_id: mid,
+                            active_children: Vec::new(),
                         });
                 } else if f.instances.is_empty() && f.pool == pool {
                     let rate = if f.work_state == "running" {
@@ -319,13 +519,35 @@ impl super::LocalTelemetry {
                             title: f.title.clone(),
                             work_state: f.work_state.clone(),
                             action_label: f.action_label.clone(),
+                            action_detail: String::new(),
                             state_secs: f.state_secs,
                             burn_rate_tpm: rate,
                             error_streak: f.error_streak,
                             model_id: f.primary_model.clone(),
+                            active_children: Vec::new(),
                         });
                 }
             }
+
+            let active_children: Vec<(String, String, String, u64)> = f
+                .instances
+                .iter()
+                .filter(|i| i.kind == "subagent" && is_busy_work_state(&i.work_state))
+                .map(|i| {
+                    (
+                        truncate_short_title(&i.label, 14),
+                        i.action_label.clone(),
+                        i.action_detail.clone(),
+                        i.state_secs,
+                    )
+                })
+                .collect();
+            let main_detail = f
+                .instances
+                .iter()
+                .find(|i| i.kind == "main")
+                .map(|i| i.action_detail.clone())
+                .unwrap_or_default();
 
             let flow_rate = if f.work_state == "running" {
                 f.burn_rate_tpm
@@ -336,10 +558,12 @@ impl super::LocalTelemetry {
                 title: f.title,
                 work_state: f.work_state,
                 action_label: f.action_label,
+                action_detail: main_detail,
                 state_secs: f.state_secs,
                 burn_rate_tpm: flow_rate,
                 error_streak: f.error_streak,
                 model_id: f.primary_model,
+                active_children,
             });
         }
 
@@ -353,10 +577,9 @@ impl super::LocalTelemetry {
             for c in &list {
                 match c.work_state.as_str() {
                     "running" => p_run = p_run.saturating_add(1),
-                    "waiting_input" | "waiting_approval" | "possibly_stalled" => {
-                        p_wait = p_wait.saturating_add(1)
-                    }
-                    "stalled" => p_stall = p_stall.saturating_add(1),
+                    "waiting_input" | "waiting_approval" | "possibly_stalled" | "net_retry"
+                    | "error_retrying" => p_wait = p_wait.saturating_add(1),
+                    "stalled" | "rate_limited" => p_stall = p_stall.saturating_add(1),
                     "just_done" => p_done = p_done.saturating_add(1),
                     _ => {}
                 }
@@ -393,15 +616,20 @@ impl super::LocalTelemetry {
                 .take(4)
                 .map(|c| {
                     let short_title = truncate_short_title(&c.title, 18);
+                    let action_part = if c.action_detail.is_empty() {
+                        c.action_label.clone()
+                    } else {
+                        format!("{}({})", c.action_label, c.action_detail)
+                    };
                     let rate = if c.work_state == "running" {
                         format_compact_tpm(c.burn_rate_tpm)
                     } else {
                         String::new()
                     };
                     if rate.is_empty() {
-                        format!("{short_title} · {}", c.action_label)
+                        format!("{short_title} · {action_part} · {}", format_compact_elapsed(c.state_secs))
                     } else {
-                        format!("{short_title} · {} · {rate}", c.action_label)
+                        format!("{short_title} · {action_part} · {rate}")
                     }
                 })
                 .collect();
@@ -432,7 +660,7 @@ impl super::LocalTelemetry {
         for c in &candidates {
             match c.work_state.as_str() {
                 "running" => running_count = running_count.saturating_add(1),
-                "waiting_input" | "waiting_approval" | "possibly_stalled" | "stalled" => {
+                s if is_attention_work_state(s) => {
                     attention_count = attention_count.saturating_add(1);
                 }
                 "just_done" => just_done_count = just_done_count.saturating_add(1),
@@ -467,24 +695,36 @@ impl super::LocalTelemetry {
                 ("idle".to_string(), "已静默".to_string(), 0, String::new())
             };
 
-        let tooltip_lines: Vec<String> = candidates
-            .iter()
-            .filter(|c| c.work_state != "idle")
-            .take(4)
-            .map(|c| {
-                let short_title = truncate_short_title(&c.title, 18);
-                let rate = if c.work_state == "running" {
-                    format_compact_tpm(c.burn_rate_tpm)
-                } else {
-                    String::new()
-                };
-                if rate.is_empty() {
-                    format!("{short_title} · {}", c.action_label)
-                } else {
-                    format!("{short_title} · {} · {rate}", c.action_label)
+        let mut tooltip_lines: Vec<String> = Vec::new();
+        for c in candidates.iter().filter(|c| c.work_state != "idle").take(4) {
+            let short_title = truncate_short_title(&c.title, 18);
+            let action_part = if c.action_detail.is_empty() {
+                c.action_label.clone()
+            } else {
+                format!("{}({})", c.action_label, c.action_detail)
+            };
+            tooltip_lines.push(format!(
+                "{short_title} · {action_part} · {}",
+                format_compact_elapsed(c.state_secs)
+            ));
+            for (role, act, detail, secs) in &c.active_children {
+                if tooltip_lines.len() >= 10 {
+                    break;
                 }
-            })
-            .collect();
+                let c_act = if detail.is_empty() {
+                    act.clone()
+                } else {
+                    format!("{act}({detail})")
+                };
+                tooltip_lines.push(format!(
+                    "  ↳ {role} · {c_act} · {}",
+                    format_compact_elapsed(*secs)
+                ));
+            }
+            if tooltip_lines.len() >= 10 {
+                break;
+            }
+        }
 
         LiveWorkSummary {
             running_count,
@@ -521,6 +761,16 @@ impl super::LocalTelemetry {
         &self,
         norm_pool: &str,
         cutoff_ts: Option<f64>,
+    ) -> Vec<SessionFlowRow> {
+        let active_cmd = self.active_cached_proc_probe(now_unix_secs());
+        self.build_session_flows_with_proc(norm_pool, cutoff_ts, active_cmd)
+    }
+
+    pub(super) fn build_session_flows_with_proc(
+        &self,
+        norm_pool: &str,
+        cutoff_ts: Option<f64>,
+        active_cmd: Option<&proc_tree::ActiveCommandProc>,
     ) -> Vec<SessionFlowRow> {
         let now = now_unix_secs();
         let cutoff_5m = now - 300.0;
@@ -802,8 +1052,38 @@ impl super::LocalTelemetry {
             let root_rt = self.session_runtime.get(&root_id);
             let root_not_idle = root_db.map(|r| r.not_fully_idle).unwrap_or(false);
             let root_blocked = root_db.map(|r| r.is_blocked_for_user).unwrap_or(false);
-            let (mut root_state, mut root_action, root_state_secs) =
-                derive_instance_work_state(root_rt, root_not_idle, root_blocked, root_last_ts, now);
+            let (mut root_state, mut root_action, mut root_state_secs) =
+                derive_instance_work_state_with_proc(
+                    root_rt,
+                    root_not_idle,
+                    root_blocked,
+                    root_last_ts,
+                    now,
+                    active_cmd,
+                );
+            let root_is_cmd_tool = root_rt
+                .map(|r| {
+                    r.last_tool_names.iter().any(|t| {
+                        matches!(
+                            t.as_str(),
+                            "run_command" | "send_command_input" | "command_status"
+                        )
+                    })
+                })
+                .unwrap_or(false);
+            let root_action_detail = if root_state == "running" && root_is_cmd_tool {
+                if let Some(ap) = active_cmd {
+                    ap.exe_name.clone()
+                } else {
+                    root_rt
+                        .and_then(|r| r.last_tool_hint.clone())
+                        .unwrap_or_default()
+                }
+            } else {
+                root_rt
+                    .and_then(|r| r.last_tool_hint.clone())
+                    .unwrap_or_default()
+            };
             let root_err_streak = root_rt.map(|r| r.error_streak).unwrap_or(0);
             let root_cache_drop = root_rt
                 .map(|r| {
@@ -872,16 +1152,37 @@ impl super::LocalTelemetry {
                 let c_rt = self.session_runtime.get(&cid);
                 let c_not_idle = c_db.map(|r| r.not_fully_idle).unwrap_or(false);
                 let c_blocked = c_db.map(|r| r.is_blocked_for_user).unwrap_or(false);
-                let (c_state, c_action, c_state_secs) =
-                    derive_instance_work_state(c_rt, c_not_idle, c_blocked, c_agg.last_ts, now);
-                let c_active = matches!(
-                    c_state.as_str(),
-                    "running"
-                        | "waiting_input"
-                        | "waiting_approval"
-                        | "possibly_stalled"
-                        | "stalled"
-                );
+                let (c_state, mut c_action, c_state_secs) =
+                    derive_instance_work_state_with_proc(
+                        c_rt,
+                        c_not_idle,
+                        c_blocked,
+                        c_agg.last_ts,
+                        now,
+                        active_cmd,
+                    );
+                let c_is_cmd_tool = c_rt
+                    .map(|r| {
+                        r.last_tool_names.iter().any(|t| {
+                            matches!(
+                                t.as_str(),
+                                "run_command" | "send_command_input" | "command_status"
+                            )
+                        })
+                    })
+                    .unwrap_or(false);
+                let c_action_detail = if c_state == "running" && c_is_cmd_tool {
+                    if let Some(ap) = active_cmd {
+                        ap.exe_name.clone()
+                    } else {
+                        c_rt.and_then(|r| r.last_tool_hint.clone())
+                            .unwrap_or_default()
+                    }
+                } else {
+                    c_rt.and_then(|r| r.last_tool_hint.clone())
+                        .unwrap_or_default()
+                };
+                let c_active = is_busy_work_state(&c_state);
                 if c_active {
                     any_child_busy = true;
                 }
@@ -898,12 +1199,26 @@ impl super::LocalTelemetry {
 
                 let c_short_raw: String = cid.chars().take(4).collect();
                 let c_short = format!("#{c_short_raw}");
-                let c_agent_type = c_db
-                    .and_then(|r| r.agent_name.as_deref())
-                    .map(str::trim)
+                let c_agent_type = self
+                    .subagent_types
+                    .get(&cid)
+                    .map(|s| s.trim())
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("")
-                    .to_string();
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        c_db.and_then(|r| r.agent_name.as_deref())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_default();
+                if c_state == "running" && c_action == "思考输出" {
+                    match c_agent_type.as_str() {
+                        "browser" => c_action = "操控网页".to_string(),
+                        "image-generator" => c_action = "生成图像".to_string(),
+                        _ => {}
+                    }
+                }
                 let c_label = self
                     .subagent_roles
                     .get(&cid)
@@ -1025,6 +1340,7 @@ impl super::LocalTelemetry {
                     },
                     work_state: c_state,
                     action_label: c_action,
+                    action_detail: c_action_detail,
                     state_secs: c_state_secs,
                     last_output_tps: c_tps,
                     error_streak: c_err,
@@ -1042,19 +1358,56 @@ impl super::LocalTelemetry {
                 });
             }
 
-            // 父子状态联动：若有子代理活跃且主对话末条工具包含 invoke_subagent，则主对话不报卡住
-            if any_child_busy
-                && root_rt
-                    .map(|r| r.last_tool_names.iter().any(|t| t == "invoke_subagent"))
-                    .unwrap_or(false)
+            let active_children_refs: Vec<&SessionInstanceNode> = child_nodes
+                .iter()
+                .filter(|c| is_busy_work_state(&c.work_state))
+                .collect();
+            let active_subagent_count = active_children_refs.len() as u32;
+
+            // 父子状态联动与多子代理冒泡：
+            // 当存在活跃子代理且主会话在等待协同或处于 running/idle/just_done 时，冒泡子代理状态
+            let root_waiting_sub = root_rt
+                .map(|r| {
+                    r.last_tool_names
+                        .iter()
+                        .any(|t| matches!(t.as_str(), "invoke_subagent" | "swarm" | "send_message"))
+                })
+                .unwrap_or(false);
+            if active_subagent_count > 0
+                && (root_waiting_sub
+                    || matches!(root_state.as_str(), "running" | "idle" | "just_done"))
             {
-                root_state = "running".to_string();
-                root_action = "等子代理".to_string();
+                if let Some(top_child) = active_children_refs.iter().max_by(|a, b| {
+                    work_state_priority(&a.work_state)
+                        .cmp(&work_state_priority(&b.work_state))
+                        .then_with(|| b.state_secs.cmp(&a.state_secs))
+                }) {
+                    if top_child.work_state != "running" {
+                        root_state = top_child.work_state.clone();
+                        root_action =
+                            format!("子代理·{}", short_child_label(&top_child.action_label));
+                        root_state_secs = top_child.state_secs;
+                    } else if active_subagent_count == 1 {
+                        root_state = "running".to_string();
+                        root_action =
+                            format!("子代理·{}", short_child_label(&top_child.action_label));
+                        root_state_secs = top_child.state_secs;
+                    } else {
+                        let first_lbl = short_child_label(&active_children_refs[0].action_label);
+                        let all_same = active_children_refs
+                            .iter()
+                            .all(|c| short_child_label(&c.action_label) == first_lbl);
+                        root_state = "running".to_string();
+                        if all_same {
+                            root_action = format!("子代理×{}·{}", active_subagent_count, first_lbl);
+                        } else {
+                            root_action = format!("子代理×{}", active_subagent_count);
+                        }
+                        root_state_secs = top_child.state_secs;
+                    }
+                }
             }
-            let root_is_active = matches!(
-                root_state.as_str(),
-                "running" | "waiting_input" | "waiting_approval" | "possibly_stalled" | "stalled"
-            );
+            let root_is_active = is_busy_work_state(&root_state);
 
             let r_pick = root_last_real_ev.or(root_last_ev);
             let root_last_turn_hit_pct = r_pick.as_ref().and_then(|(_, inp, cr, _)| {
@@ -1095,6 +1448,7 @@ impl super::LocalTelemetry {
                     },
                     work_state: root_state.clone(),
                     action_label: root_action.clone(),
+                    action_detail: root_action_detail,
                     state_secs: root_state_secs,
                     last_output_tps: root_tps,
                     error_streak: root_err_streak,
@@ -1131,6 +1485,12 @@ impl super::LocalTelemetry {
             if let Some(best) = instances.iter().max_by(|a, b| {
                 work_state_priority(&a.work_state)
                     .cmp(&work_state_priority(&b.work_state))
+                    .then_with(|| {
+                        // 同优先级下优先保留已冒泡子代理汇总文案的主对话节点
+                        let a_bubbled = a.kind == "main" && active_subagent_count > 0;
+                        let b_bubbled = b.kind == "main" && active_subagent_count > 0;
+                        a_bubbled.cmp(&b_bubbled)
+                    })
                     .then_with(|| b.state_secs.cmp(&a.state_secs))
             }) {
                 flow_state = best.work_state.clone();
@@ -1186,6 +1546,7 @@ impl super::LocalTelemetry {
                 thinking_level: extract_thinking_level(&primary_model),
                 primary_model,
                 subagent_count,
+                active_subagent_count,
                 turns: evs.len() as u32,
                 active_secs: active_secs_f.round() as u64,
                 input_tokens: total_in,
@@ -1224,8 +1585,14 @@ impl super::LocalTelemetry {
             }
             let not_fully_idle = db_row.map(|r| r.not_fully_idle).unwrap_or(false);
             let is_blocked_for_user = db_row.map(|r| r.is_blocked_for_user).unwrap_or(false);
-            let (st, act, secs) =
-                derive_instance_work_state(Some(rt), not_fully_idle, is_blocked_for_user, 0.0, now);
+            let (st, act, secs) = derive_instance_work_state_with_proc(
+                Some(rt),
+                not_fully_idle,
+                is_blocked_for_user,
+                0.0,
+                now,
+                active_cmd,
+            );
             if st == "idle" {
                 continue;
             }
@@ -1252,10 +1619,7 @@ impl super::LocalTelemetry {
                 .or_else(|| self.session_titles.get(sid).cloned())
                 .unwrap_or_else(|| format!("任务 {short_id}"));
             let workspace_name = db_row.and_then(|r| r.workspace_name.clone());
-            let is_active = matches!(
-                st.as_str(),
-                "running" | "waiting_input" | "waiting_approval" | "possibly_stalled" | "stalled"
-            );
+            let is_active = is_busy_work_state(&st);
             let recent_cache_drop = rt.last_cache_drop_ts > 0.0
                 && (now - rt.last_cache_drop_ts) <= RECENT_CACHE_DROP_SECS;
             let ctx_limit = if mid.is_empty() {
@@ -1285,6 +1649,7 @@ impl super::LocalTelemetry {
                 is_active,
                 work_state: st.clone(),
                 action_label: act.clone(),
+                action_detail: rt.last_tool_hint.clone().unwrap_or_default(),
                 state_secs: secs,
                 last_output_tps: rt.last_output_tps,
                 burn_rate_tpm: 0.0,
@@ -1322,6 +1687,7 @@ impl super::LocalTelemetry {
                 primary_display,
                 thinking_level,
                 subagent_count: 0,
+                active_subagent_count: 0,
                 turns: 0,
                 active_secs: 0,
                 input_tokens: 0,

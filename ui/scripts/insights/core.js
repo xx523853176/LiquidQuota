@@ -262,28 +262,43 @@ function isBusyWorkState(workState) {
   return workState === "running"
     || workState === "waiting_input"
     || workState === "waiting_approval"
+    || workState === "net_retry"
+    || workState === "error_retrying"
     || workState === "possibly_stalled"
-    || workState === "stalled";
+    || workState === "stalled"
+    || workState === "rate_limited";
 }
 
 function stateLedClass(workState, fallbackActive = false) {
-  if (workState === "waiting_input" || workState === "waiting_approval" || workState === "possibly_stalled") {
+  if (
+    workState === "waiting_input"
+    || workState === "waiting_approval"
+    || workState === "net_retry"
+    || workState === "error_retrying"
+    || workState === "possibly_stalled"
+  ) {
     return "wait";
   }
-  if (workState === "stalled") {
+  if (workState === "stalled" || workState === "rate_limited") {
     return "warn";
   }
   if (workState === "running") return "run";
   if (workState === "just_done") return "done";
-  if (workState === "idle") return "idle";
+  if (workState === "idle" || workState === "aborted") return "idle";
   return fallbackActive ? "run" : "idle";
 }
 
 function statePillClass(workState) {
-  if (workState === "waiting_input" || workState === "waiting_approval" || workState === "possibly_stalled") {
+  if (
+    workState === "waiting_input"
+    || workState === "waiting_approval"
+    || workState === "net_retry"
+    || workState === "error_retrying"
+    || workState === "possibly_stalled"
+  ) {
     return "wait";
   }
-  if (workState === "stalled") {
+  if (workState === "stalled" || workState === "rate_limited") {
     return "warn";
   }
   if (workState === "running") return "run";
@@ -517,20 +532,10 @@ function buildMonotoneCubicPath(pts) {
 }
 
 function positionTooltipAvoidCursor(ttEl, anchorX, anchorY, containerW, containerH) {
-  if (!ttEl) return { left: 4, top: 4 };
-  const gap = 16;
-  const pad = 8;
-  const w = Math.max(1, Number(containerW || 0));
-  const h = Math.max(1, Number(containerH || 0));
-  const ttW = ttEl.offsetWidth || parseFloat(ttEl.style.minWidth) || 190;
-  const ttH = ttEl.offsetHeight || 72;
-  let left = anchorX > w * 0.52 ? (anchorX - ttW - gap) : (anchorX + gap);
-  left = Math.max(pad, Math.min(Math.max(pad, w - ttW - pad), left));
-  let top = Number.isFinite(anchorY) ? Math.round(anchorY - ttH * 0.35) : pad;
-  top = Math.max(pad, Math.min(Math.max(pad, h - ttH - pad), top));
-  ttEl.style.left = `${Math.round(left)}px`;
-  ttEl.style.top = `${Math.round(top)}px`;
-  return { left: Math.round(left), top: Math.round(top) };
+  if (typeof window !== "undefined" && window.LQTooltip?.positionChartTooltip) {
+    return window.LQTooltip.positionChartTooltip(ttEl, anchorX, anchorY, containerW, containerH);
+  }
+  return { left: 4, top: 4 };
 }
 
 /* ==================== WorkBuddy 积分池视图 ==================== */
@@ -1558,6 +1563,60 @@ async function refreshInsights() {
   }
 }
 
+const RATE_ATTN_TOAST_KEY = "lq_rate_attn_toast_v1";
+const RATE_ATTN_THROTTLE_MS = 86_400_000;
+
+function formatOfficialSourceStatusText(src) {
+  if (!src || src.pending) return { txt: "待同步", cls: "" };
+  if (src.ok) {
+    if (src.healed_via) {
+      return { txt: "已自动迁址", cls: "var(--c-ok-txt)" };
+    }
+    return { txt: `✓ ${Number(src.models_count || 0)}`, cls: "var(--c-ok-txt)" };
+  }
+  const kind = String(src.status_kind || "");
+  if (kind === "not_found") {
+    const code = Number(src.http_status || 404);
+    return { txt: `地址失效(${code})`, cls: "var(--c-warn-txt)" };
+  }
+  if (kind === "empty_parse") {
+    return { txt: "疑似改版(0条)", cls: "var(--c-warn-txt)" };
+  }
+  if (kind === "network_error") {
+    return { txt: "临时断网", cls: "var(--text-3)" };
+  }
+  return { txt: src.models_count ? "缓存" : "备用", cls: "var(--c-warn-txt)" };
+}
+
+function updateRatesAttentionBadge(pricing, allowToast = true) {
+  const sources = Array.isArray(pricing?.official_sources) ? pricing.official_sources : [];
+  const attnSources = sources.filter((s) => s && s.needs_attention === true);
+  const btn = document.getElementById("btnRates");
+  if (btn) {
+    btn.classList.toggle("has-warn", attnSources.length > 0);
+    btn.title = attnSources.length > 0
+      ? `${attnSources.map((s) => s.name || s.provider).join("、")} 官方定价页可能已改版或迁移，暂用上次缓存`
+      : "查看参考费率与汇率";
+  }
+  if (!allowToast || attnSources.length === 0) return;
+  const sig = attnSources.map((s) => String(s.provider || s.name || "")).sort().join(",");
+  const nowMs = Date.now();
+  try {
+    const raw = localStorage.getItem(RATE_ATTN_TOAST_KEY);
+    if (raw) {
+      const prev = JSON.parse(raw);
+      if (prev && prev.sig === sig && (nowMs - Number(prev.ts || 0)) < RATE_ATTN_THROTTLE_MS) {
+        return;
+      }
+    }
+    localStorage.setItem(RATE_ATTN_TOAST_KEY, JSON.stringify({ sig, ts: nowMs }));
+  } catch (_) {}
+  const names = attnSources.map((s) => s.name || s.provider).filter(Boolean).join("、");
+  if (typeof showToast === "function" && names) {
+    showToast(`${names} 官方定价页可能已改版或迁移，暂用上次缓存`);
+  }
+}
+
 function renderPricingModal(pricing) {
   if (!pricing) return;
   latestPricing = pricing;
@@ -1617,32 +1676,64 @@ function renderPricingModal(pricing) {
       if (footHint) footHint.textContent = "实时汇率失败时保留上次成功值";
     } else {
       const sources = pricing.official_sources || [];
+      const qwenCurKey = String(pricing.qwen_region || "beijing");
+      const qwenRegionTables = pricing.qwen_region_tables || {};
+      const qwenRegionLbl = qwenRegionTables[qwenCurKey]?.label || "北京";
       const offList = [
         ["google","Google","https://aistudio.google.com/docs/pricing"],
         ["openai","OpenAI","https://developers.openai.com/api/docs/pricing"],
         ["anthropic","Anthropic","https://platform.claude.com/docs/en/about-claude/pricing"],
         ["bigmodel","智谱国内","https://docs.bigmodel.cn/cn/guide/start/pricing"],
-        ["zai","Z.AI 国际","https://docs.z.ai/guides/overview/pricing"]
+        ["zai","Z.AI 国际","https://docs.z.ai/guides/overview/pricing"],
+        ["deepseek","DeepSeek","https://api-docs.deepseek.com/zh-cn/quick_start/pricing"],
+        ["minimax","MiniMax","https://platform.minimax.cn/docs/pricing/overview"],
+        ["kimi","Kimi","https://platform.kimi.com/docs/pricing/chat"],
+        ["qwen",`千问(${qwenRegionLbl})`,"https://platform.qianwenai.com/docs/developer-guides/getting-started/model-prices"],
+        ["ark","火山方舟","https://ark.volcengine.com/region:cn-beijing/docs/model-pricing"],
+        ["xai","xAI","https://docs.grok.com/developers/models"],
       ].map(([provider,name,url]) => {
         const s = sources.find(x=>x.provider===provider || x.url===url);
-        return {...s,provider,name,url,pending:!s};
+        return {...s,provider,name: provider === "qwen" ? name : (s?.name || name),url,pending:!s};
       });
       const offButtons = offList.map((src) => {
-        const shortName = String(src.name || "官方定价").replace(/\s*定价$/, "");
-        const badge = src.pending ? " · 待同步" : src.ok
-          ? `<span style="color:var(--c-ok-txt);margin-left:3px;">✓ ${Number(src.models_count || 0)}</span>`
-          : `<span style="color:var(--c-warn-txt);margin-left:3px;" title="${esc(src.fallback_note || "官方定价获取失败，当前使用后续聚合/内置参考价")}">${src.models_count?"缓存":"备用"}</span>`;
-        return `<button type="button" class="tool-btn" style="padding:2px 7px;white-space:nowrap;" data-ext-url="${esc(src.url || "https://aistudio.google.com/docs/pricing")}">${esc(shortName)}${badge}</button>`;
+        const shortName = String(src.name || "官方定价").replace(/\s*官方定价$/, "").replace(/\s*定价$/, "");
+        const stInfo = formatOfficialSourceStatusText(src);
+        const healedTip = src.healed_via ? `已通过 ${src.healed_via} 自动迁址` : "";
+        const tip = src.ok
+          ? (healedTip || `正常（${Number(src.models_count || 0)} 条）`)
+          : (src.fallback_note || "官方定价获取失败，当前使用后续聚合/内置参考价");
+        const badge = src.pending
+          ? ` · 待同步`
+          : `<span style="color:${stInfo.cls};margin-left:3px;" title="${esc(tip)}">${esc(stInfo.txt)}</span>`;
+        return `<button type="button" class="tool-btn" data-ext-url="${esc(src.url || "https://aistudio.google.com/docs/pricing")}">${esc(shortName)}${badge}</button>`;
       });
       footLinks.innerHTML = [
         ...offButtons,
-        `<button type="button" class="tool-btn" style="padding:2px 7px;white-space:nowrap;" data-ext-url="https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json">LiteLLM</button>`,
-        `<button type="button" class="tool-btn" style="padding:2px 7px;white-space:nowrap;" data-ext-url="https://openrouter.ai/models">OpenRouter</button>`,
+        `<button type="button" class="tool-btn" style="opacity:0.78;" data-ext-url="https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json">LiteLLM</button>`,
+        `<button type="button" class="tool-btn" style="opacity:0.78;" data-ext-url="https://openrouter.ai/models">OpenRouter</button>`,
       ].join("");
       if (footHint) {
         footHint.textContent = "每百万 Token · 官方优先";
         footHint.style.whiteSpace = "nowrap";
         footHint.style.flexShrink = "0";
+      }
+      const qwenWrap = document.getElementById("qwenRegionWrap");
+      const qwenTabs = document.getElementById("qwenRegionTabs");
+      if (qwenWrap && qwenTabs) {
+        const entries = Object.entries(qwenRegionTables);
+        if (entries.length > 0) {
+          const order = { beijing: 0, singapore: 1, virginia: 2, frankfurt: 3, global: 4 };
+          entries.sort((a, b) => (order[a[0]] ?? 9) - (order[b[0]] ?? 9));
+          qwenWrap.style.display = "inline-flex";
+          qwenTabs.innerHTML = entries.map(([k, v]) => {
+            const lbl = String(v?.label || k);
+            const active = k === qwenCurKey ? " active" : "";
+            return `<button type="button" class="seg-btn${active}" data-qwenreg="${esc(k)}" style="height:18px;padding:0 6px;font-size:9.5px;">${esc(lbl)}</button>`;
+          }).join("");
+        } else {
+          qwenWrap.style.display = "none";
+          qwenTabs.innerHTML = "";
+        }
       }
     }
   }
@@ -2007,6 +2098,25 @@ document.getElementById("rateSearchInp")?.addEventListener("input", (e) => {
   rateFilterText = e.target.value || "";
   if (latestPricing) renderPricingModal(latestPricing);
 });
+document.getElementById("qwenRegionTabs")?.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-qwenreg]");
+  if (!btn) return;
+  const region = btn.dataset.qwenreg || "beijing";
+  if (window.__TAURI__) {
+    try {
+      const updated = await invoke("set_qwen_pricing_region", { region });
+      if (updated) {
+        latestPricing = updated;
+        renderPricingModal(updated);
+      }
+    } catch (err) {
+      showToast(typeof err === "string" ? err : "切换地域失败");
+    }
+  } else if (latestPricing) {
+    latestPricing = { ...latestPricing, qwen_region: region };
+    renderPricingModal(latestPricing);
+  }
+});
 
 document.getElementById("btnSyncPricing").addEventListener("click", async () => {
   const btn = document.getElementById("btnSyncPricing");
@@ -2014,16 +2124,20 @@ document.getElementById("btnSyncPricing").addEventListener("click", async () => 
   btn.textContent = "同步中...";
   try {
     const pricing = await invoke("sync_pricing_now");
+    latestPricing = pricing;
+    updateRatesAttentionBadge(pricing, false);
     renderPricingModal(pricing);
-    const failedOfficial = (Array.isArray(pricing?.official_sources) ? pricing.official_sources : [])
-      .filter((s) => s && !s.ok)
-      .map((s) => s.name || s.provider)
-      .filter(Boolean);
-    showToast(
-      failedOfficial.length > 0
-        ? `已同步（${failedOfficial.join("、")} 获取失败，已降级）`
-        : "已同步最新费率",
-    );
+    const list = Array.isArray(pricing?.official_sources) ? pricing.official_sources : [];
+    const healed = list.filter((s) => s && s.ok && s.healed_via).map((s) => s.name || s.provider);
+    const badAddr = list.filter((s) => s && !s.ok && s.status_kind === "not_found").map((s) => s.name || s.provider);
+    const badParse = list.filter((s) => s && !s.ok && s.status_kind === "empty_parse").map((s) => s.name || s.provider);
+    const netErr = list.filter((s) => s && !s.ok && s.status_kind === "network_error").map((s) => s.name || s.provider);
+    const parts = [];
+    if (healed.length > 0) parts.push(`${healed.join("、")} 已自动迁址`);
+    if (badAddr.length > 0) parts.push(`${badAddr.join("、")} 地址失效`);
+    if (badParse.length > 0) parts.push(`${badParse.join("、")} 页面疑似改版`);
+    if (netErr.length > 0) parts.push(`${netErr.join("、")} 临时断网`);
+    showToast(parts.length > 0 ? `已同步（${parts.join("；")}）` : "已同步最新费率");
     refreshInsights();
   } catch (err) {
     showToast(typeof err === "string" ? err : "同步失败");
@@ -2181,11 +2295,13 @@ if (window.__TAURI__) {
   listen("work-status-updated", (e) => {
     const changed = codexWorkChanged(latestWorkSummary?.by_source?.codex, e.payload?.by_source?.codex);
     latestWorkSummary = e.payload || null;
-    if (changed && !isWindowHidden && ["codex", "all"].includes(activePool)) {
+    const hidden = isWindowHidden || (typeof document !== "undefined" && document.hidden);
+    if (hidden) return;
+    if (changed && ["codex", "all"].includes(activePool)) {
       refreshInsights();
       return;
     }
-    if (!isWindowHidden) scheduleRefreshInsights(400);
+    scheduleRefreshInsights(350);
   });
   listen("telemetry-updated", () => {
     if (!isWindowHidden) scheduleRefreshInsights(250);
@@ -2193,6 +2309,7 @@ if (window.__TAURI__) {
   listen("pricing-updated", (e) => {
     if (e.payload) {
       latestPricing = e.payload;
+      updateRatesAttentionBadge(e.payload, true);
       if (e.payload.fx_rates) setCurrencyState(undefined, e.payload.fx_rates);
       if (rateModal?.classList.contains("open")) renderPricingModal(e.payload);
       if (latestUnified) applyUnifiedRender();

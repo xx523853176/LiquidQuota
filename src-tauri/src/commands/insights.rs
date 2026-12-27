@@ -300,6 +300,39 @@ pub(crate) async fn sync_pricing_now(
     Ok(pricing)
 }
 
+#[tauri::command]
+pub(crate) async fn set_qwen_pricing_region(
+    app: AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    region: String,
+) -> Result<pricing::PricingCache, String> {
+    let clean_region = region.trim().to_ascii_lowercase();
+    if clean_region.is_empty() {
+        return Err("无效的地域标识".to_string());
+    }
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.qwen_pricing_region = clean_region.clone();
+        let _ = config::save_config(&state.data_dir, &cfg);
+    }
+    let mut updated = state
+        .telemetry
+        .lock()
+        .map(|mut tel| {
+            let mut p = tel.get_pricing_info();
+            p.apply_qwen_region(&clean_region);
+            tel.set_pricing(p.clone());
+            p
+        })
+        .map_err(|_| "定价锁已损坏".to_string())?;
+    updated.ensure_fx_and_packs();
+    if let Ok(wb) = state.workbuddy.lock() {
+        let extra = wb.known_models_for_pricing();
+        updated.merge_external_models(&extra);
+    }
+    let _ = app.emit("pricing-updated", &updated);
+    Ok(updated)
+}
+
 pub(crate) async fn try_sync_pricing(app: &AppHandle, state: &Arc<AppState>) -> bool {
     let need = state
         .telemetry

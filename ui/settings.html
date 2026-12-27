@@ -6,6 +6,7 @@
 <title>LiquidQuota · 偏好设置</title>
 <link rel="stylesheet" href="styles/tokens.css" />
 <link rel="stylesheet" href="styles/settings.css" />
+<link rel="stylesheet" href="styles/tooltip.css" />
 </head>
 <body>
 <div class="shell" id="shell">
@@ -107,6 +108,8 @@
             </div>
             <div class="source-stack" data-for="codex">
               <button class="btn" id="btnCodexRefresh">重新检测并刷新</button>
+              <label class="source-line field-label">CLI 路径（可选）</label>
+              <input type="text" class="select" id="inpCodexCliPath" placeholder="留空自动检测（支持官方 CLI 与商店版）" autocomplete="off" spellcheck="false" />
               <div class="status-msg" id="codexBusy" role="status" hidden></div>
               <div class="status-msg" id="codexHint"></div>
               <div class="field-hint">订阅额度需要本机 Codex 的 ChatGPT 登录。仅在浏览器登录 ChatGPT 无法直连，洞察仍可读取本地会话用量。</div>
@@ -145,6 +148,10 @@
             <label class="source-line">优先使用官方 CLI
               <span class="switch"><input type="checkbox" id="swAgyCli"><span class="slider"></span></span>
             </label>
+            <div id="agyCliPathWrap" hidden>
+              <label class="source-line field-label">CLI 路径（可选）</label>
+              <input type="text" class="select" id="inpAgyCliPath" placeholder="留空自动检测（默认 %LOCALAPPDATA%\agy\bin\agy.exe）" autocomplete="off" spellcheck="false" />
+            </div>
             <div class="field-hint">请确认 agy 与网页登录的是同一账号。CLI 不可用时会自动回退到网页。</div>
             <div class="status-msg" id="agyCliHint"></div>
           </section>
@@ -542,5 +549,7 @@
 <script src="scripts/glass.js"></script>
 <script src="scripts/settings/platforms.js"></script>
 <script src="scripts/settings/core.js"></script>
+<script src="scripts/tooltip.js"></script>
+<script>window.LQTooltip?.initDom();</script>
 </body>
 </html>

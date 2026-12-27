@@ -127,9 +127,11 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
             String,
             u64,
             Vec<(String, String, u32, u32, u32, u32, String, String, u64)>,
+            Vec<String>,
         )> = None;
+        let mut sleep_ms: u64 = 1500;
         loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
             if state_tel.config.lock().is_ok_and(|cfg| cfg.show_codex) {
                 let local = Arc::clone(&state_tel);
                 let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -138,18 +140,53 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                     }
                 }).await;
             }
-            let scan_res = state_tel.telemetry.lock().ok().map(|mut tel| {
+            let pre_scan = state_tel.telemetry.lock().ok().map(|mut tel| {
                 let delta = tel.scan_incremental();
                 let badges = if delta.new_turns > 0 {
                     Some(tel.build_pool_badges())
                 } else {
                     None
                 };
-                let summary = tel.live_work_summary();
-                (delta, badges, summary)
+                let probe_ts = tel.needs_proc_tree_probe();
+                (delta, badges, probe_ts)
             });
+            let scan_res = if let Some((delta, badges_opt, probe_ts)) = pre_scan {
+                let probed_proc = if let Some(cmd_ts) = probe_ts {
+                    let res = tauri::async_runtime::spawn_blocking(move || {
+                        providers::antigravity::proc_tree::probe_active_command(cmd_ts)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    Some((api_client::now_unix_secs(), res))
+                } else {
+                    None
+                };
+                let summary_opt = state_tel.telemetry.lock().ok().map(|mut tel| {
+                    if let Some((probed_at, ref p)) = probed_proc {
+                        tel.set_cached_proc_probe(probed_at, p.clone());
+                    }
+                    let active_ref = probed_proc.as_ref().and_then(|(_, p)| p.as_ref());
+                    if probed_proc.is_some() {
+                        tel.live_work_summary_with_proc(active_ref)
+                    } else {
+                        tel.live_work_summary()
+                    }
+                });
+                summary_opt.map(|summary| (delta, badges_opt, summary))
+            } else {
+                None
+            };
             if let Some((delta, badges_opt, mut summary)) = scan_res {
                 merge_local_work(&state_tel, &mut summary);
+                sleep_ms = if summary.running_count > 0
+                    || summary.attention_count > 0
+                    || summary.just_done_count > 0
+                {
+                    500
+                } else {
+                    1500
+                };
                 if delta.new_turns > 0 {
                     if let Some(badges) = badges_opt {
                         let _ = app_tel.emit("telemetry-updated", &badges);
@@ -184,6 +221,24 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                     })
                     .collect();
                 per_pool_key.sort();
+                let tooltip_fingerprint: Vec<String> = summary
+                    .tooltip_lines
+                    .iter()
+                    .map(|line| {
+                        // 去掉末尾纯耗时秒数段（如 " · 12s" / " · 1m5s"），防止纯秒数变化高频刷 DOM
+                        if let Some((head, tail)) = line.rsplit_once(" · ") {
+                            let is_elapsed = !tail.is_empty()
+                                && tail.ends_with('s')
+                                && tail
+                                    .chars()
+                                    .all(|c| c.is_ascii_digit() || c == 'm' || c == 's');
+                            if is_elapsed {
+                                return head.to_string();
+                            }
+                        }
+                        line.clone()
+                    })
+                    .collect();
                 let work_key = (
                     summary.running_count,
                     summary.attention_count,
@@ -194,6 +249,7 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                     summary.top_title.clone(),
                     summary.total_burn_rate_tpm.round() as u64,
                     per_pool_key,
+                    tooltip_fingerprint,
                 );
                 let has_work_override = state_tel
                     .debug_work_override

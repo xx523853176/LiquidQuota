@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>LiquidQuota · 用量洞察</title>
 <link rel="stylesheet" href="styles/tokens.css" />
+<link rel="stylesheet" href="styles/tooltip.css" />
 <link rel="stylesheet" href="styles/insights.css" />
 <link rel="stylesheet" href="styles/forecast.css" />
 <link rel="stylesheet" href="styles/rules.css" />
@@ -44,7 +45,7 @@
           <button type="button" class="seg-btn" data-win="year" title="今年至今">今年</button>
           <button type="button" class="seg-btn" data-win="all" title="全量历史">全部</button>
         </div>
-        <button type="button" class="tool-btn" id="btnRates">费率</button>
+        <button type="button" class="tool-btn" id="btnRates">费率<span class="rate-warn-dot" id="rateWarnDot" aria-hidden="true"></span></button>
         <div class="export-wrap">
           <button type="button" class="tool-btn" id="btnExportMenu">导出</button>
           <div class="export-pop" id="exportPop">
@@ -135,11 +136,15 @@
       <div id="rateApiPane">
         <div class="rate-toolbar">
           <div class="seg-group" id="rateVendorTabs"></div>
-          <div class="rate-search-row">
-            <input type="text" class="search-input" id="rateSearchInp" placeholder="搜索模型..." style="width:176px;" />
+          <div class="rate-search-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span id="qwenRegionWrap" style="display:none;align-items:center;gap:5px;font-size:10px;color:var(--text-3);white-space:nowrap;">
+              <span>千问地域</span>
+              <span class="seg-group" id="qwenRegionTabs"></span>
+            </span>
+            <input type="text" class="search-input" id="rateSearchInp" placeholder="搜索模型..." style="width:176px;margin-left:auto;" />
           </div>
         </div>
-        <div class="table-box scroll-y" style="max-height:240px;margin-top:6px;">
+        <div class="table-box scroll-y" style="max-height:196px;margin-top:6px;">
           <table class="data-table">
             <colgroup>
               <col style="width:40%;">
@@ -237,6 +242,8 @@
 <div id="analysisPicker" role="group" aria-label="选择额度池" hidden></div>
 <dialog id="forecastDialog" aria-label="全池估算依据"></dialog>
 <script src="scripts/common.js"></script>
+<script src="scripts/tooltip.js"></script>
+<script>window.LQTooltip?.initDom();</script>
 <script src="scripts/glass.js"></script>
 <script src="scripts/rules-data.js"></script>
 <script src="scripts/rules.js"></script>
