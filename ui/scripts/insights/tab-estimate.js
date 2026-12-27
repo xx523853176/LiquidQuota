@@ -194,11 +194,11 @@ function renderEstimateTab(d) {
             <div class="cap-mini-dual" style="grid-template-columns:repeat(3,minmax(0,1fr));">
               <div class="cap-slot">
                 <div class="cap-slot-top"><span class="cap-slot-lbl">5h 已用</span><span class="cap-slot-val">${esc(curStr)}</span></div>
-                <div class="cap-slot-sub">重置 ${esc(qm.curReset)}</div>
+                <div class="cap-slot-sub" data-live-reset-pool="gem" data-live-reset-text="cur">重置 ${esc(qm.curReset)}</div>
               </div>
               <div class="cap-slot">
                 <div class="cap-slot-top"><span class="cap-slot-lbl">7d 已用</span><span class="cap-slot-val">${esc(wkStr)}</span></div>
-                <div class="cap-slot-sub">重置 ${esc(qm.wkReset)}</div>
+                <div class="cap-slot-sub" data-live-reset-pool="gem" data-live-reset-text="wk">重置 ${esc(qm.wkReset)}</div>
               </div>
               <div class="cap-slot">
                 <div class="cap-slot-top"><span class="cap-slot-lbl">近 30 天同步</span><span class="cap-slot-val">${gConvs} 会话</span></div>

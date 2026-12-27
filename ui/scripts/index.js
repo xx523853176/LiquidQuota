@@ -702,14 +702,14 @@ function createSourceItemEl(s) {
       <div class="v-rows">
         <div class="v-row" ${s.id === "codex" && s.cur == null && s.wk != null ? 'style="display:none"' : ""}>
           <span class="v-lbl">${escWorkHtml(s.cur_label || (s.has_weekly ? "5h" : "Today"))}</span>
-          <span class="v-rst" id="rst_${s.id}_c">${s.cur_reset || "—"}</span>
+          <span class="v-rst" id="rst_${s.id}_c">${window.LQCommon.formatResetCountdown(s.cur_reset_ts, s.cur_reset)}</span>
           <div class="bar-track"><div class="bar-fill" id="bar_${s.id}_c"></div></div>
           <span class="v-num" id="num_${s.id}_c"></span>
         </div>
         ${s.has_weekly ? `
         <div class="v-row">
           <span class="v-lbl">${escWorkHtml(s.wk_label || "Weekly")}</span>
-          <span class="v-rst" id="rst_${s.id}_w">${s.wk_reset || "—"}</span>
+          <span class="v-rst" id="rst_${s.id}_w">${window.LQCommon.formatResetCountdown(s.wk_reset_ts, s.wk_reset)}</span>
           <div class="bar-track"><div class="bar-fill" id="bar_${s.id}_w"></div></div>
           <span class="v-num" id="num_${s.id}_w"></span>
         </div>` : ""}
@@ -1245,7 +1245,9 @@ function renderDockAndNotch() {
       const off1 = C * (1 - Math.min(100, s.cur) / 100);
       const off2 = C2 * (1 - Math.min(100, s.wk) / 100);
 
-      const baseTitle = `${s.name}\n${s.cur_label || "5h"}: ${s.cur.toFixed(1)}% (重置 ${s.cur_reset || "—"})\n${s.wk_label || "Weekly"}: ${s.wk.toFixed(1)}% (重置 ${s.wk_reset || "—"})`;
+      const curRstTxt = window.LQCommon.formatResetCountdown(s.cur_reset_ts, s.cur_reset);
+      const wkRstTxt = window.LQCommon.formatResetCountdown(s.wk_reset_ts, s.wk_reset);
+      const baseTitle = `${s.name}\n${s.cur_label || "5h"}: ${s.cur.toFixed(1)}% (重置 ${curRstTxt})\n${s.wk_label || "Weekly"}: ${s.wk.toFixed(1)}% (重置 ${wkRstTxt})`;
       el.dataset.baseTitle = baseTitle;
       el.title = baseTitle;
       el.innerHTML = `
@@ -1273,7 +1275,10 @@ function renderDockAndNotch() {
       const col = barColor(hasVal ? v : 0, acc, exh);
       const pctCol = hasVal ? pctTextColor(v, exh) : "var(--text-3)";
       const off = hasVal ? C * (1 - Math.min(100, pct) / 100) : C;
-      const reset = hasWk ? s.wk_reset : s.cur_reset;
+      const resetRaw = hasWk
+        ? window.LQCommon.formatResetCountdown(s.wk_reset_ts, s.wk_reset)
+        : window.LQCommon.formatResetCountdown(s.cur_reset_ts, s.cur_reset);
+      const reset = resetRaw && resetRaw !== "—" ? resetRaw : "";
       const baseTitle = `${s.name}: ${hasVal ? `${v.toFixed(1)}%` : "—"}${reset ? ` (重置 ${reset})` : ""}`;
       el.dataset.baseTitle = baseTitle;
       el.title = baseTitle;
@@ -1344,7 +1349,9 @@ function renderDockAndNotch() {
       const pctColCur = pctTextColor(s.cur, curExh);
       const wkCol = barColor(s.wk, acc, wkExh);
       const wkWidth = Math.max(s.wk > 0 ? 3 : 0, Math.min(100, s.wk));
-      const baseTitle = `${s.name}\n${s.cur_label || "5h"}: ${s.cur.toFixed(1)}% (重置 ${s.cur_reset || "—"})\n${s.wk_label || "Weekly"}: ${s.wk.toFixed(1)}% (重置 ${s.wk_reset || "—"})`;
+      const curRstTxt = window.LQCommon.formatResetCountdown(s.cur_reset_ts, s.cur_reset);
+      const wkRstTxt = window.LQCommon.formatResetCountdown(s.wk_reset_ts, s.wk_reset);
+      const baseTitle = `${s.name}\n${s.cur_label || "5h"}: ${s.cur.toFixed(1)}% (重置 ${curRstTxt})\n${s.wk_label || "Weekly"}: ${s.wk.toFixed(1)}% (重置 ${wkRstTxt})`;
       p.dataset.baseTitle = baseTitle;
       p.title = baseTitle;
       p.innerHTML = `
@@ -1362,7 +1369,10 @@ function renderDockAndNotch() {
       const pctCol = hasVal ? pctTextColor(v, exh) : "var(--text-3)";
       const barCol = hasVal ? barColor(v, acc, exh) : acc;
       const barWidth = hasVal ? Math.max(v > 0 ? 3 : 0, Math.min(100, v)) : 0;
-      const reset = hasWk ? s.wk_reset : s.cur_reset;
+      const resetRaw = hasWk
+        ? window.LQCommon.formatResetCountdown(s.wk_reset_ts, s.wk_reset)
+        : window.LQCommon.formatResetCountdown(s.cur_reset_ts, s.cur_reset);
+      const reset = resetRaw && resetRaw !== "—" ? resetRaw : "";
       const baseTitle = `${s.name}: ${hasVal ? `${v.toFixed(1)}%` : "—"}${reset ? ` (重置 ${reset})` : ""}`;
       p.dataset.baseTitle = baseTitle;
       p.title = baseTitle;
@@ -1544,7 +1554,9 @@ function updateUI(flashIds = [], syncingPulse = false) {
 
   const nowTs = (serverNowTs && serverNowTs > 0) ? serverNowTs : (Date.now() / 1000);
   const resetStr = primarySrc
-    ? ((weeklyOnly || (wk === "weekly" && primarySrc.has_weekly)) ? (primarySrc.wk_reset || "") : (primarySrc.cur_reset || ""))
+    ? ((weeklyOnly || (wk === "weekly" && primarySrc.has_weekly))
+      ? window.LQCommon.formatResetCountdown(primarySrc.wk_reset_ts, primarySrc.wk_reset)
+      : window.LQCommon.formatResetCountdown(primarySrc.cur_reset_ts, primarySrc.cur_reset))
     : "";
   const burn = computeBurnMetrics(primarySrc, weeklyOnly ? "weekly" : wk, heroVal, heroExh, nowTs);
   let nextSubCls = "peak-sub";
@@ -1655,7 +1667,7 @@ function updateUI(flashIds = [], syncingPulse = false) {
     }
 
     const rstC = document.getElementById(`rst_${s.id}_c`);
-    if (rstC) rstC.textContent = s.cur_reset || "—";
+    if (rstC) rstC.textContent = window.LQCommon.formatResetCountdown(s.cur_reset_ts, s.cur_reset);
 
     const nc = document.getElementById(`num_${s.id}_c`);
     const bc = document.getElementById(`bar_${s.id}_c`);
@@ -1673,7 +1685,7 @@ function updateUI(flashIds = [], syncingPulse = false) {
 
     if (s.has_weekly) {
       const rstW = document.getElementById(`rst_${s.id}_w`);
-      if (rstW) rstW.textContent = s.wk_reset || "—";
+      if (rstW) rstW.textContent = window.LQCommon.formatResetCountdown(s.wk_reset_ts, s.wk_reset);
 
       const nw = document.getElementById(`num_${s.id}_w`);
       const bw = document.getElementById(`bar_${s.id}_w`);
@@ -2216,3 +2228,27 @@ function bindWorkPill(workBtn,id) {
 }
 bindWorkPill(document.getElementById("work_wb"), "wb");
 bindDetail(document.getElementById("wbMini"), "wb");
+
+function refreshMainLiveCountdowns(nowMs = Date.now()) {
+  if (!Array.isArray(SOURCES) || SOURCES.length === 0) return;
+  for (const s of SOURCES) {
+    if (!s || !s.id) continue;
+    const curTxt = window.LQCommon.formatResetCountdown(s.cur_reset_ts, s.cur_reset, nowMs);
+    const rstC = document.getElementById(`rst_${s.id}_c`);
+    if (rstC && rstC.textContent !== curTxt) {
+      rstC.textContent = curTxt;
+    }
+    if (s.has_weekly) {
+      const wkTxt = window.LQCommon.formatResetCountdown(s.wk_reset_ts, s.wk_reset, nowMs);
+      const rstW = document.getElementById(`rst_${s.id}_w`);
+      if (rstW && rstW.textContent !== wkTxt) {
+        rstW.textContent = wkTxt;
+      }
+    }
+  }
+}
+
+setInterval(() => {
+  if (typeof document !== "undefined" && document.hidden) return;
+  refreshMainLiveCountdowns();
+}, 15000);

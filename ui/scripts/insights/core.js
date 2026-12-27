@@ -313,19 +313,54 @@ function getTaskPools(s) {
   return s?.pool ? [s.pool] : [];
 }
 
-function getPoolQuotaMetrics(poolId) {
+function getPoolQuotaMetrics(poolId, nowMs = Date.now()) {
   const src = latestSnap?.sources?.find((s) => s.id === poolId);
   const hasCur = Boolean(src && src.has_data && src.cur !== null && src.cur !== undefined);
   const hasWk = Boolean(src && src.has_weekly && src.has_data && src.wk !== null && src.wk !== undefined);
+  const rawCurTs = Number(src?.cur_reset_ts);
+  const rawWkTs = Number(src?.wk_reset_ts);
+  const curResetTs = Number.isFinite(rawCurTs) && rawCurTs > 0 ? rawCurTs : null;
+  const wkResetTs = Number.isFinite(rawWkTs) && rawWkTs > 0 ? rawWkTs : null;
   return {
     cur: hasCur ? Number(src.cur) : null,
     curExh: Boolean(src?.cur_exhausted),
-    curReset: src?.cur_reset || "—",
+    curResetTs,
+    curReset: window.LQCommon.formatResetCountdown(curResetTs, src?.cur_reset, nowMs),
     wk: hasWk ? Number(src.wk) : null,
     wkExh: Boolean(src?.wk_exhausted),
-    wkReset: src?.wk_reset || "—",
+    wkResetTs,
+    wkReset: window.LQCommon.formatResetCountdown(wkResetTs, src?.wk_reset, nowMs),
   };
 }
+
+function refreshInsightsLiveCountdowns(nowMs = Date.now()) {
+  if (!latestSnap) return;
+  document.querySelectorAll("[data-live-reset-pool]").forEach((el) => {
+    const poolId = el.getAttribute("data-live-reset-pool");
+    if (!poolId) return;
+    const qm = getPoolQuotaMetrics(poolId, nowMs);
+    const titleKind = el.getAttribute("data-live-reset-title");
+    if (titleKind === "cur") {
+      el.title = `5h 重置 ${qm.curReset}`;
+    } else if (titleKind === "wk") {
+      el.title = `7d 重置 ${qm.wkReset}`;
+    }
+    const textKind = el.getAttribute("data-live-reset-text");
+    if (textKind === "cur") {
+      el.textContent = `重置 ${qm.curReset}`;
+    } else if (textKind === "wk") {
+      el.textContent = `重置 ${qm.wkReset}`;
+    }
+    if (el.hasAttribute("data-live-reset-soonest")) {
+      el.textContent = window.LQCommon.pickSoonestResetWindow(qm, poolId, nowMs).text;
+    }
+  });
+}
+
+setInterval(() => {
+  if (typeof document !== "undefined" && document.hidden) return;
+  refreshInsightsLiveCountdowns();
+}, 15000);
 
 function poolQuotaTone(val, exh, fallbackCol) {
   if (val === null || val === undefined) return { bar: fallbackCol, txt: "var(--text-muted)" };

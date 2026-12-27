@@ -91,12 +91,12 @@ function renderFlowTab(d) {
             <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);flex-shrink:0;">${fmtTok(d?.total_tokens || 0)}</span>
           </div>
           <div class="pc-quota-rows">
-            <div class="pc-q-row" title="5h 重置 ${esc(qm.curReset)}">
+            <div class="pc-q-row" data-live-reset-pool="gem" data-live-reset-title="cur" title="5h 重置 ${esc(qm.curReset)}">
               <span class="pc-q-lbl">5h</span>
               <div class="pc-bar"><div class="pc-bar-fill" style="width:${curW}%;background:${curTone.bar}"></div></div>
               <span class="pc-q-pct" style="color:${curTone.txt}">${curStr}</span>
             </div>
-            <div class="pc-q-row" title="7d 重置 ${esc(qm.wkReset)}">
+            <div class="pc-q-row" data-live-reset-pool="gem" data-live-reset-title="wk" title="7d 重置 ${esc(qm.wkReset)}">
               <span class="pc-q-lbl">7d</span>
               <div class="pc-bar"><div class="pc-bar-fill" style="width:${wkW}%;background:${wkTone.bar}"></div></div>
               <span class="pc-q-pct" style="color:${wkTone.txt}">${wkStr}</span>
@@ -268,6 +268,8 @@ function renderFlowTab(d) {
       ? `<span class="pool-stale-badge" title="${esc(staleTip)}">旧缓存 · 需重登</span>`
       : "";
 
+    const soonestReset = window.LQCommon.pickSoonestResetWindow(qm, p.id);
+
     return `
       <div class="pool-card ${isAct ? "active" : ""} ${isSpot ? "spotlight" : ""} ${isDim ? "dimmed" : ""}" id="poolCard_${p.id}" data-pool-card="${p.id}">
         <div class="pc-top">
@@ -275,12 +277,12 @@ function renderFlowTab(d) {
           <span style="font-family:var(--mono-font);font-size:9.4px;color:var(--text-3);flex-shrink:0;">${fmtTok(pTok)}</span>
         </div>
         <div class="pc-quota-rows">
-          <div class="pc-q-row" style="${p.id === "codex" && qm.cur == null ? "display:none" : ""}" title="5h 重置 ${esc(qm.curReset)}">
+          <div class="pc-q-row" data-live-reset-pool="${p.id}" data-live-reset-title="cur" style="${p.id === "codex" && qm.cur == null ? "display:none" : ""}" title="5h 重置 ${esc(qm.curReset)}">
             <span class="pc-q-lbl">5h</span>
             <div class="pc-bar"><div class="pc-bar-fill" style="width:${curW}%;background:${curTone.bar}"></div></div>
             <span class="pc-q-pct" style="color:${curTone.txt}">${curStr}</span>
           </div>
-          <div class="pc-q-row" style="${p.id === "codex" && qm.wk == null ? "display:none" : ""}" title="7d 重置 ${esc(qm.wkReset)}">
+          <div class="pc-q-row" data-live-reset-pool="${p.id}" data-live-reset-title="wk" style="${p.id === "codex" && qm.wk == null ? "display:none" : ""}" title="7d 重置 ${esc(qm.wkReset)}">
             <span class="pc-q-lbl">7d</span>
             <div class="pc-bar"><div class="pc-bar-fill" style="width:${wkW}%;background:${wkTone.bar}"></div></div>
             <span class="pc-q-pct" style="color:${wkTone.txt}">${wkStr}</span>
@@ -288,7 +290,7 @@ function renderFlowTab(d) {
         </div>
         <div class="pc-bot">
           <span>${pTasks.length} 主任务</span>
-          <span>${p.id === "codex" && qm.cur == null ? (qm.wk == null ? "本机记录" : `7d ${esc(qm.wkReset)}`) : `5h ${esc(qm.curReset)}`}</span>
+          <span data-live-reset-pool="${p.id}" data-live-reset-soonest="1">${esc(soonestReset.text)}</span>
         </div>
         ${liveRowHtml}
       </div>

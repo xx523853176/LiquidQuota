@@ -462,8 +462,69 @@
       });
   }
 
+  // 与后端 format_reset_countdown 一致：按绝对时间戳向下取整，<60s 显示 <1m
+  function formatResetCountdown(tsSec, fallbackStr, nowMs = Date.now()) {
+    const ts = Number(tsSec);
+    if (Number.isFinite(ts) && ts > 0) {
+      const nowSec = nowMs / 1000;
+      const diffSecs = Math.floor(Math.max(0, ts - nowSec));
+      if (diffSecs < 60) return "<1m";
+      const totalMins = Math.floor(diffSecs / 60);
+      if (totalMins < 60) return `${totalMins}m`;
+      if (totalMins < 24 * 60) {
+        const h = Math.floor(totalMins / 60);
+        const m = totalMins % 60;
+        return `${h}h ${String(m).padStart(2, "0")}m`;
+      }
+      const d = Math.floor(totalMins / (24 * 60));
+      const h = Math.floor((totalMins % (24 * 60)) / 60);
+      return `${d}d ${h}h`;
+    }
+    const fb = String(fallbackStr ?? "").trim();
+    return fb || "—";
+  }
+
+  // 工作池卡片单倒计时位：5h / 7d 均未到期时谁先重置优先显示谁，仅其一有效时显示有效项
+  function pickSoonestResetWindow(qm, poolId, nowMs = Date.now()) {
+    const nowSec = nowMs / 1000;
+    const curReset = formatResetCountdown(qm?.curResetTs, qm?.curReset, nowMs);
+    const wkReset = formatResetCountdown(qm?.wkResetTs, qm?.wkReset, nowMs);
+    const curAllowed = !(poolId === "codex" && qm?.cur == null);
+    const wkAllowed = !(poolId === "codex" && qm?.wk == null);
+    const curTs = Number(qm?.curResetTs);
+    const wkTs = Number(qm?.wkResetTs);
+    const curValid = curAllowed && Number.isFinite(curTs) && curTs > nowSec;
+    const wkValid = wkAllowed && Number.isFinite(wkTs) && wkTs > nowSec;
+
+    if (curValid && wkValid) {
+      return wkTs < curTs
+        ? { kind: "wk", label: "7d", countdown: wkReset, text: `7d ${wkReset}` }
+        : { kind: "cur", label: "5h", countdown: curReset, text: `5h ${curReset}` };
+    }
+    if (wkValid) {
+      return { kind: "wk", label: "7d", countdown: wkReset, text: `7d ${wkReset}` };
+    }
+    if (curValid) {
+      return { kind: "cur", label: "5h", countdown: curReset, text: `5h ${curReset}` };
+    }
+    if (poolId === "codex" && qm?.cur == null) {
+      return qm?.wk == null
+        ? { kind: "none", label: "", countdown: "", text: "本机记录" }
+        : { kind: "wk", label: "7d", countdown: wkReset, text: `7d ${wkReset}` };
+    }
+    if (curAllowed && curReset && curReset !== "—") {
+      return { kind: "cur", label: "5h", countdown: curReset, text: `5h ${curReset}` };
+    }
+    if (wkAllowed && wkReset && wkReset !== "—") {
+      return { kind: "wk", label: "7d", countdown: wkReset, text: `7d ${wkReset}` };
+    }
+    return { kind: "cur", label: "5h", countdown: curReset, text: `5h ${curReset}` };
+  }
+
   root.applyWindowMaterial = applyWindowMaterial;
   root.sortWbPackagesByExpire = sortWbPackagesByExpire;
+  root.formatResetCountdown = formatResetCountdown;
+  root.pickSoonestResetWindow = pickSoonestResetWindow;
 
   root.LQCommon = Object.freeze({
     MONO_LOGOS, logoSvg, setLogo,
@@ -483,6 +544,8 @@
     bindThemeSync,
     applyWindowMaterial,
     sortWbPackagesByExpire,
+    formatResetCountdown,
+    pickSoonestResetWindow,
     SUPPORTED_CURRENCIES,
     resolveCurrencyForPool,
     setCurrencyState,
