@@ -9,7 +9,9 @@ mod config;
 mod detail;
 #[cfg(target_os = "windows")]
 mod dxgi_capture;
+mod focus_agent;
 mod foreground;
+mod fs_watch;
 mod http_client;
 mod models;
 mod pricing;
@@ -1184,6 +1186,26 @@ fn main() {
                 }
                 return;
             }
+            if label == "main" {
+                if matches!(event, WindowEvent::Focused(true)) {
+                    let w_mica = window.clone();
+                    let st_mica = Arc::clone(&state_for_events);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(100));
+                        let (mat, scheme) = st_mica
+                            .config
+                            .lock()
+                            .map(|c| (c.window_material.clone(), c.color_scheme.clone()))
+                            .unwrap_or_else(|_| ("liquid_glass".into(), "system".into()));
+                        if mat == "mica" {
+                            let is_light = window_ops::resolve_is_light_theme(&scheme);
+                            if let Some(w_now) = w_mica.app_handle().get_webview_window("main") {
+                                capture::sample_active_mica_rgb(&w_now, &st_mica, is_light);
+                            }
+                        }
+                    });
+                }
+            }
             if label != "main" && label != "settings" && label != "detail" && label != "insights" {
                 return;
             }
@@ -1307,6 +1329,7 @@ fn main() {
             commands::window::hide_compact_menu,
             commands::window::compact_menu_action,
             commands::window::close_app,
+            commands::window::focus_agent_window,
             commands::insights::get_quota_snapshot,
             commands::insights::get_codex_local_summary,
             commands::insights::get_codex_history,

@@ -715,6 +715,7 @@ function createSourceItemEl(s) {
         </div>` : ""}
       </div>
     `;
+  bindFocusAgentGesture(item, s.id);
   bindWorkPill(item.querySelector(`#work_${s.id}`), s.id);
   // 220ms 单双击消抖：单击打开/关闭详情窗，双击聚焦顶部趋势线
   let clickTimer = 0;
@@ -1211,7 +1212,7 @@ function applyWorkStateToDockAndNotch() {
     for (const cls of ["work-run", "work-wait", "work-warn", "work-done"]) {
       el.classList.toggle(cls, pres.cls === cls);
     }
-    el.title = [stale ? staleSourceTooltip(src) : "", el.dataset.baseTitle, pres.detail].filter(Boolean).join("\n");
+    el.title = [stale ? staleSourceTooltip(src) : "", el.dataset.baseTitle, pres.detail, "中键 / Alt+左键：切回窗口"].filter(Boolean).join("\n");
   }
 }
 
@@ -1297,6 +1298,7 @@ function renderDockAndNotch() {
       `;
     }
 
+    bindFocusAgentGesture(el, s.id);
     bindDetail(el, s.id);
     dockList.appendChild(el);
   }
@@ -1321,6 +1323,7 @@ function renderDockAndNotch() {
       </div>
       <span class="dock-pct" style="color:${wbM.txtCol}">${wbM.shortValTxt}</span>
     `;
+    bindFocusAgentGesture(wbEl, "wb");
     bindDetail(wbEl, "wb");
     dockList.appendChild(wbEl);
   }
@@ -1389,6 +1392,7 @@ function renderDockAndNotch() {
       `;
     }
 
+    bindFocusAgentGesture(p, s.id);
     bindDetail(p, s.id);
     pills.appendChild(p);
   }
@@ -1415,6 +1419,7 @@ function renderDockAndNotch() {
         <i class="notch-wk-tick" style="left:75%"></i>
       </span>
     `;
+    bindFocusAgentGesture(wbP, "wb");
     bindDetail(wbP, "wb");
     pills.appendChild(wbP);
   }
@@ -1471,7 +1476,7 @@ function renderWorkStatusUI() {
       pill.className = "src-work-pill run";
       pill.innerHTML = `<span class="wp-dot run"></span><span class="wp-txt">${escWorkHtml(action + modelPart + ratePart)}</span>`;
     }
-    pill.title = [pres.cls === "work-done" ? pres.detail : tooltip,srcLive.active_model].filter(Boolean).join("\n");
+    pill.title = [pres.cls === "work-done" ? pres.detail : tooltip,srcLive.active_model,"中键 / Alt+左键：切回窗口"].filter(Boolean).join("\n");
     pill.style.display = "inline-flex";
   }
   applyWorkStateToDockAndNotch();
@@ -2217,15 +2222,65 @@ function openInsightsFromWorkBadge(pool) {
   }
 }
 
+function focusAgentWindow(source) {
+  if (window.__TAURI__) {
+    invoke("focus_agent_window", { source }).catch(() => {});
+  }
+}
+
+function bindFocusAgentGesture(el, id) {
+  if (!el || !id) return;
+  let midDown = false;
+  let altDown = false;
+  el.addEventListener("mousedown", e => {
+    if (e.button === 1) {
+      midDown = true;
+      e.preventDefault();
+      e.stopPropagation();
+    } else if (e.button === 0 && e.altKey) {
+      altDown = true;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+  el.addEventListener("mouseup", e => {
+    if (e.button === 1 && midDown) {
+      midDown = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      focusAgentWindow(id);
+    } else if (e.button === 0 && altDown) {
+      altDown = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      focusAgentWindow(id);
+    }
+  }, true);
+  el.addEventListener("mouseleave", () => {
+    midDown = false;
+    altDown = false;
+  });
+}
+
 function bindWorkPill(workBtn,id) {
   if (!workBtn) return;
-  bindClickOrDrag(workBtn, () => openInsightsFromWorkBadge(id), {stopProp:true});
+  bindClickOrDrag(workBtn, e => {
+    if (e && e.altKey) {
+      focusAgentWindow(id);
+    } else {
+      openInsightsFromWorkBadge(id);
+    }
+  }, {stopProp:true});
   workBtn.addEventListener("click", e=>{
     e.stopPropagation();
-    if (e.detail===0) openInsightsFromWorkBadge(id);
+    if (e.detail===0) {
+      if (e.altKey) focusAgentWindow(id);
+      else openInsightsFromWorkBadge(id);
+    }
   });
   workBtn.addEventListener("dblclick", e=>e.stopPropagation());
 }
+bindFocusAgentGesture(document.getElementById("wbMini"), "wb");
 bindWorkPill(document.getElementById("work_wb"), "wb");
 bindDetail(document.getElementById("wbMini"), "wb");
 

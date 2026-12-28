@@ -14,7 +14,20 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
-pub(super) fn resolve_antigravity_root() -> Option<PathBuf> {
+
+pub struct PendingPersistence {
+    pending_db_turns: Vec<UnifiedTurn>,
+    fallback_sync_events: bool,
+    history_dirty: bool,
+}
+
+impl PendingPersistence {
+    pub fn needs_flush(&self) -> bool {
+        !self.pending_db_turns.is_empty() || self.fallback_sync_events || self.history_dirty
+    }
+}
+
+pub(crate) fn resolve_antigravity_root() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(PathBuf::from(home).join(".gemini").join("antigravity"))
 }
@@ -704,7 +717,11 @@ impl super::LocalTelemetry {
     }
 
 
-    pub(super) fn sync_summary_db_into_state(&mut self, history_dirty: &mut bool) -> bool {
+    pub(super) fn sync_summary_db_into_state(
+        &mut self,
+        history_dirty: &mut bool,
+    ) -> (bool, Vec<String>) {
+        let mut hot_ids = Vec::new();
         if self.summary_cache.refresh_if_needed() {
             for (cid, pid) in &self.summary_cache.parents {
                 let changed = self.child_to_parent.get(cid) != Some(pid);
@@ -714,9 +731,15 @@ impl super::LocalTelemetry {
                     *history_dirty = true;
                 }
             }
-            return true;
+            // 定向收集活跃（非空闲 / 阻塞等审批）会话 ID，供主循环即时纳入热目录缓存
+            for (cid, row) in &self.summary_cache.rows {
+                if row.not_fully_idle || row.is_blocked_for_user {
+                    hot_ids.push(cid.clone());
+                }
+            }
+            return (true, hot_ids);
         }
-        false
+        (false, hot_ids)
     }
 
     pub fn pricing_needs_sync(&self) -> bool {
@@ -853,6 +876,12 @@ impl super::LocalTelemetry {
     }
 
     pub fn scan_incremental(&mut self) -> ScanDelta {
+        let (delta, pending) = self.scan_incremental_in_memory();
+        self.flush_persistence(pending);
+        delta
+    }
+
+    pub fn scan_incremental_in_memory(&mut self) -> (ScanDelta, PendingPersistence) {
         let mut delta = ScanDelta::default();
         let now = now_unix_secs();
         let cutoff_14d = now - FOURTEEN_DAYS_SECS;
@@ -860,29 +889,38 @@ impl super::LocalTelemetry {
 
         let mut touched_set: HashSet<String> = HashSet::new();
         let mut history_dirty = false;
-        if self.sync_summary_db_into_state(&mut history_dirty) {
+        let (summary_updated, hot_summary_ids) = self.sync_summary_db_into_state(&mut history_dirty);
+        if summary_updated {
             delta.runtime_changed = true;
         }
 
         let Some(ref brain_dir) = self.brain_dir else {
-            if history_dirty {
-                let _ = atomic_write_json(&self.data_dir.join("telemetry_history.json"), &self.history);
-            }
-            return delta;
+            return (
+                delta,
+                PendingPersistence {
+                    pending_db_turns: Vec::new(),
+                    fallback_sync_events: false,
+                    history_dirty,
+                },
+            );
         };
         let brain_dir_mtime = file_mtime_nanos(brain_dir);
         let brain_dir_changed = brain_dir_mtime != self.last_brain_dir_mtime;
         let need_full_read_dir =
             brain_dir_changed || self.dir_last_file_mtime.is_empty() || (now - self.last_full_dir_scan) >= 5.0;
 
-        let candidate_dirs: Vec<(PathBuf, String)> = if need_full_read_dir {
+        let mut candidate_dirs: Vec<(PathBuf, String)> = if need_full_read_dir {
             self.last_brain_dir_mtime = brain_dir_mtime;
             self.last_full_dir_scan = now;
             let Ok(entries) = fs::read_dir(brain_dir) else {
-                if history_dirty {
-                    let _ = atomic_write_json(&self.data_dir.join("telemetry_history.json"), &self.history);
-                }
-                return delta;
+                return (
+                    delta,
+                    PendingPersistence {
+                        pending_db_turns: Vec::new(),
+                        fallback_sync_events: false,
+                        history_dirty,
+                    },
+                );
             };
             entries
                 .flatten()
@@ -906,6 +944,18 @@ impl super::LocalTelemetry {
                 })
                 .collect()
         };
+
+        // 定向发现新会话：若 conversation_summaries.db 报出活跃/阻塞会话尚未在热目录缓存中，
+        // 立即定向加入本次扫描与热缓存，无需苦等 5s 全量 read_dir。
+        if !hot_summary_ids.is_empty() && !need_full_read_dir {
+            for cid in hot_summary_ids {
+                let p = brain_dir.join(&cid);
+                if !self.dir_last_file_mtime.contains_key(&p) && p.is_dir() {
+                    self.dir_last_file_mtime.insert(p.clone(), now);
+                    candidate_dirs.push((p, cid));
+                }
+            }
+        }
 
         let mut pending_db_turns: Vec<UnifiedTurn> = Vec::new();
 
@@ -1313,20 +1363,34 @@ impl super::LocalTelemetry {
             }
         }
 
-        if !pending_db_turns.is_empty() {
-            turn_log::upsert_unified_turns(&self.data_dir, &pending_db_turns);
-        } else if !self.events.is_empty() && !turn_log::turns_db_path(&self.data_dir).is_file() {
-            self.sync_events_to_turns_db();
-        }
-
-        if history_dirty {
-            let _ = atomic_write_json(&self.data_dir.join("telemetry_history.json"), &self.history);
-        }
+        let fallback_sync_events = pending_db_turns.is_empty()
+            && !self.events.is_empty()
+            && !turn_log::turns_db_path(&self.data_dir).is_file();
 
         let mut touched: Vec<String> = touched_set.into_iter().collect();
         touched.sort();
         delta.touched_pools = touched;
-        delta
+        (
+            delta,
+            PendingPersistence {
+                pending_db_turns,
+                fallback_sync_events,
+                history_dirty,
+            },
+        )
+    }
+
+    /// 严格按原有安全顺序落盘：先写 `turns.db`，再原子写 `telemetry_history.json`。
+    pub fn flush_persistence(&mut self, pending: PendingPersistence) {
+        if !pending.pending_db_turns.is_empty() {
+            turn_log::upsert_unified_turns(&self.data_dir, &pending.pending_db_turns);
+        } else if pending.fallback_sync_events {
+            self.sync_events_to_turns_db();
+        }
+
+        if pending.history_dirty {
+            let _ = atomic_write_json(&self.data_dir.join("telemetry_history.json"), &self.history);
+        }
     }
 
     pub fn sync_events_to_turns_db(&self) {

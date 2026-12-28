@@ -1,6 +1,4 @@
 #[cfg(target_os = "windows")]
-use crate::capture;
-#[cfg(target_os = "windows")]
 use crate::dxgi_capture;
 #[cfg(target_os = "windows")]
 use crate::window_ops;
@@ -150,9 +148,28 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
             Vec<(String, String, u32, u32, u32, u32, String, String, u64)>,
             Vec<String>,
         )> = None;
-        let mut sleep_ms: u64 = 1500;
+        let mut sleep_ms: u64 = 3000;
+        let mut agy_watcher = crate::fs_watch::FsWakeWatcher::new();
+        if let Some(ag_root) = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|h| std::path::PathBuf::from(h).join(".gemini").join("antigravity"))
+        {
+            agy_watcher.watch_path(&ag_root, false);
+            agy_watcher.watch_path(&ag_root.join("brain"), true);
+        }
+        let mut last_agy_scan_at = Instant::now() - Duration::from_secs(1);
         loop {
-            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(sleep_ms)) => {}
+                _ = agy_watcher.notified() => {
+                    let _ = agy_watcher.take_dirty();
+                    let elapsed = last_agy_scan_at.elapsed();
+                    if elapsed < Duration::from_millis(250) {
+                        tokio::time::sleep(Duration::from_millis(250) - elapsed).await;
+                    }
+                }
+            }
+            last_agy_scan_at = Instant::now();
             if state_tel.config.lock().is_ok_and(|cfg| cfg.show_codex) {
                 let local = Arc::clone(&state_tel);
                 let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -161,29 +178,29 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                     }
                 }).await;
             }
-            let pre_scan = state_tel.telemetry.lock().ok().map(|mut tel| {
-                let delta = tel.scan_incremental();
-                let badges = if delta.new_turns > 0 {
-                    Some(tel.build_pool_badges())
-                } else {
-                    None
+            let local_scan = Arc::clone(&state_tel);
+            let scan_res = tauri::async_runtime::spawn_blocking(move || {
+                let (delta, badges_opt, probe_ts, pending) = {
+                    let Ok(mut tel) = local_scan.telemetry.lock() else {
+                        return None;
+                    };
+                    let (delta, pending) = tel.scan_incremental_in_memory();
+                    let badges = if delta.new_turns > 0 {
+                        Some(tel.build_pool_badges())
+                    } else {
+                        None
+                    };
+                    let probe_ts = tel.needs_proc_tree_probe();
+                    (delta, badges, probe_ts, pending)
                 };
-                let probe_ts = tel.needs_proc_tree_probe();
-                (delta, badges, probe_ts)
-            });
-            let scan_res = if let Some((delta, badges_opt, probe_ts)) = pre_scan {
-                let probed_proc = if let Some(cmd_ts) = probe_ts {
-                    let res = tauri::async_runtime::spawn_blocking(move || {
-                        providers::antigravity::proc_tree::probe_active_command(cmd_ts)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    Some((api_client::now_unix_secs(), res))
-                } else {
-                    None
-                };
-                let summary_opt = state_tel.telemetry.lock().ok().map(|mut tel| {
+                let probed_proc = probe_ts.map(|cmd_ts| {
+                    let res = providers::antigravity::proc_tree::probe_active_command(cmd_ts);
+                    (api_client::now_unix_secs(), res)
+                });
+                let summary = {
+                    let Ok(mut tel) = local_scan.telemetry.lock() else {
+                        return None;
+                    };
                     if let Some((probed_at, ref p)) = probed_proc {
                         tel.set_cached_proc_probe(probed_at, p.clone());
                     }
@@ -193,12 +210,13 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                     } else {
                         tel.live_work_summary()
                     }
-                });
-                summary_opt.map(|summary| (delta, badges_opt, summary))
-            } else {
-                None
-            };
-            if let Some((delta, badges_opt, mut summary)) = scan_res {
+                };
+                Some((delta, badges_opt, summary, pending))
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some((delta, badges_opt, mut summary, pending)) = scan_res {
                 merge_local_work(&state_tel, &mut summary);
                 sleep_ms = if summary.running_count > 0
                     || summary.attention_count > 0
@@ -206,7 +224,7 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                 {
                     500
                 } else {
-                    1500
+                    3000
                 };
                 if delta.new_turns > 0 {
                     if let Some(badges) = badges_opt {
@@ -285,6 +303,15 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                     last_work_key = Some(work_key);
                     let _ = app_tel.emit("work-status-updated", &summary);
                 }
+                if pending.needs_flush() {
+                    let local_flush = Arc::clone(&state_tel);
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        if let Ok(mut tel) = local_flush.telemetry.lock() {
+                            tel.flush_persistence(pending);
+                        }
+                    })
+                    .await;
+                }
             }
 
             let Some(due_at) = pending_agy_refresh_at else {
@@ -334,13 +361,31 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
         }
     });
 
-    // 3b2. WorkBuddy 本机只读遥测（3s 轻量增量）
+    // 3b2. WorkBuddy 本机只读遥测（事件唤醒 + 250ms 硬节流 + 5s 兜底）
     let app_wb = app.clone();
     let state_wb = Arc::clone(state);
     tauri::async_runtime::spawn(async move {
         let mut last_sig = String::new();
+        let mut wb_watcher = crate::fs_watch::FsWakeWatcher::new();
+        if let Ok(wb) = state_wb.workbuddy.lock() {
+            if let Some(root) = wb.root_dir() {
+                wb_watcher.watch_path(root, false);
+                wb_watcher.watch_path(&root.join("projects"), true);
+            }
+        }
+        let mut last_wb_scan_at = Instant::now() - Duration::from_secs(1);
         loop {
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                _ = wb_watcher.notified() => {
+                    let _ = wb_watcher.take_dirty();
+                    let elapsed = last_wb_scan_at.elapsed();
+                    if elapsed < Duration::from_millis(250) {
+                        tokio::time::sleep(Duration::from_millis(250) - elapsed).await;
+                    }
+                }
+            }
+            last_wb_scan_at = Instant::now();
             let enabled = state_wb
                 .config
                 .lock()
@@ -349,17 +394,25 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
             if !enabled {
                 continue;
             }
-            let (sig, maybe_summary) = match state_wb.workbuddy.lock() {
-                Ok(mut wb) => {
-                    wb.scan();
-                    let sig = wb.signature();
-                    if sig != last_sig {
-                        (sig, Some(wb.summary()))
-                    } else {
-                        (sig, None)
-                    }
+            let local_wb = Arc::clone(&state_wb);
+            let prev_sig = last_sig.clone();
+            let scan_wb = tauri::async_runtime::spawn_blocking(move || {
+                let Ok(mut wb) = local_wb.workbuddy.lock() else {
+                    return None;
+                };
+                wb.scan();
+                let sig = wb.signature();
+                if sig != prev_sig {
+                    Some((sig, Some(wb.summary())))
+                } else {
+                    Some((sig, None))
                 }
-                Err(_) => continue,
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some((sig, maybe_summary)) = scan_wb else {
+                continue;
             };
             if let Some(mut summary) = maybe_summary {
                 let pricing = state_wb
@@ -584,63 +637,44 @@ pub(crate) fn spawn_windows_watchers(
         }
     });
 
-    // 25ms 前台窗口探测（Mica 采样 + 背景脏区通知）
+    // 前台窗口事件 Hook（进程外 EVENT_SYSTEM_FOREGROUND，替换 25ms 轮询）+ 立即唤醒 Gemini
+    let gem_fg_notify = Arc::new(tokio::sync::Notify::new());
     if let Ok(hwnd) = main_win.hwnd() {
         let self_hwnd = hwnd.0 as isize;
         let app_handle = app.clone();
-        let state_fg = Arc::clone(state);
+        let fg_event_notify = Arc::new(tokio::sync::Notify::new());
+        let fg_hwnd_ref = foreground::spawn_foreground_event_listener(Arc::clone(&fg_event_notify));
         let fg_gen = Arc::new(AtomicU64::new(0));
-        std::thread::spawn(move || {
-            use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let gem_wake = Arc::clone(&gem_fg_notify);
+        tauri::async_runtime::spawn(async move {
             let mut last_fg: isize = 0;
-            let mut self_fg_ticks: u8 = 0;
             loop {
-                std::thread::sleep(Duration::from_millis(25));
+                fg_event_notify.notified().await;
                 let Some(w_now) = app_handle.get_webview_window("main") else {
                     break;
                 };
-                let fg = unsafe { GetForegroundWindow() } as isize;
-                if fg == self_hwnd {
-                    if last_fg != self_hwnd {
-                        last_fg = self_hwnd;
-                        self_fg_ticks = 1;
-                    } else if self_fg_ticks > 0 && self_fg_ticks < 4 {
-                        self_fg_ticks += 1;
-                        if self_fg_ticks == 4 {
-                            self_fg_ticks = 0;
-                            let (mat, scheme) = state_fg
-                                .config
-                                .lock()
-                                .map(|c| (c.window_material.clone(), c.color_scheme.clone()))
-                                .unwrap_or_else(|_| ("liquid_glass".into(), "system".into()));
-                            if mat == "mica" {
-                                let is_light = window_ops::resolve_is_light_theme(&scheme);
-                                capture::sample_active_mica_rgb(&w_now, &state_fg, is_light);
-                            }
-                        }
-                    }
+                let fg = fg_hwnd_ref.load(Ordering::Acquire);
+                if fg == 0 || fg == self_hwnd || fg == last_fg {
                     continue;
                 }
-                self_fg_ticks = 0;
-                if fg != 0 && fg != last_fg {
-                    last_fg = fg;
-                    let gen = fg_gen.fetch_add(1, Ordering::SeqCst) + 1;
-                    let _ = w_now.emit_to("main", "backdrop-dirty", ());
-                    let h_pulse = app_handle.clone();
-                    let gen_ref = Arc::clone(&fg_gen);
-                    std::thread::spawn(move || {
-                        for wait_ms in [80u64, 90u64, 110u64] {
-                            std::thread::sleep(Duration::from_millis(wait_ms));
-                            if gen_ref.load(Ordering::SeqCst) != gen {
-                                return;
-                            }
-                            let Some(w) = h_pulse.get_webview_window("main") else {
-                                return;
-                            };
-                            let _ = w.emit_to("main", "backdrop-dirty", ());
+                last_fg = fg;
+                gem_wake.notify_one();
+                let gen = fg_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                let _ = w_now.emit_to("main", "backdrop-dirty", ());
+                let h_pulse = app_handle.clone();
+                let gen_ref = Arc::clone(&fg_gen);
+                tauri::async_runtime::spawn(async move {
+                    for wait_ms in [80u64, 90u64, 110u64] {
+                        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                        if gen_ref.load(Ordering::SeqCst) != gen {
+                            return;
                         }
-                    });
-                }
+                        let Some(w) = h_pulse.get_webview_window("main") else {
+                            return;
+                        };
+                        let _ = w.emit_to("main", "backdrop-dirty", ());
+                    }
+                });
             }
         });
     }
@@ -648,10 +682,21 @@ pub(crate) fn spawn_windows_watchers(
     // 3c. Gemini 桌面端（Gemini.exe / GeminiConnector.exe）实时活动灯与用量唤醒
     let app_gem = app.clone();
     let state_gem = Arc::clone(state);
+    let gem_wake_rx = Arc::clone(&gem_fg_notify);
     tauri::async_runtime::spawn(async move {
         let mut next_poll_secs: u64 = 6;
+        let mut last_probe_at = std::time::Instant::now() - Duration::from_secs(1);
         loop {
-            tokio::time::sleep(Duration::from_secs(next_poll_secs)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(next_poll_secs)) => {}
+                _ = gem_wake_rx.notified() => {
+                    let elapsed = last_probe_at.elapsed();
+                    if elapsed < Duration::from_millis(200) {
+                        tokio::time::sleep(Duration::from_millis(200) - elapsed).await;
+                    }
+                }
+            }
+            last_probe_at = std::time::Instant::now();
             let sample = tauri::async_runtime::spawn_blocking(providers::gemini::sample_os_process)
                 .await
                 .unwrap_or_default();

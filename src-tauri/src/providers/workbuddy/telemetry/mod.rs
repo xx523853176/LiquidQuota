@@ -357,6 +357,10 @@ impl WorkbuddyTelemetry {
     }
 
     /// 增量扫描本机文件与数据库。只读、不写回。
+    pub fn root_dir(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
     pub fn scan(&mut self) {
         let Some(root) = self.root.clone() else {
             return;

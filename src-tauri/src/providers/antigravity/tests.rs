@@ -2631,3 +2631,59 @@ fn test_v251b_subagent_bubbling_single_multi_and_alert() {
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn test_scan_incremental_in_memory_and_flush_order() {
+    let base = std::env::temp_dir().join(format!(
+        "lq_scan_split_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let data_a = base.join("data_a");
+    let data_b = base.join("data_b");
+    let brain = base.join("brain");
+    let log_dir = brain.join("sess-1").join(".system_generated").join("logs");
+    fs::create_dir_all(&data_a).unwrap();
+    fs::create_dir_all(&data_b).unwrap();
+    fs::create_dir_all(&log_dir).unwrap();
+
+    let ts_str = "2026-12-28T10:00:00Z";
+    let line = format!(
+        r#"{{"type":"PLANNER_RESPONSE","model":"gemini-4-neon","created_at":"{ts_str}","input_tokens":1000,"cache_read_tokens":200,"output_tokens":300}}"#
+    );
+    fs::write(log_dir.join("transcript.jsonl"), format!("{line}\n")).unwrap();
+
+    // 1) Two-phase path: in-memory scan produces full delta/state without disk writes yet.
+    let mut tel_a = LocalTelemetry::with_brain_dir(&data_a, Some(brain.clone()));
+    let (delta_a, pending_a) = tel_a.scan_incremental_in_memory();
+    assert_eq!(delta_a.new_turns, 1);
+    assert!(pending_a.needs_flush());
+    assert!(!data_a.join("turns.db").exists());
+    assert!(!data_a.join("telemetry_history.json").exists());
+
+    // Flushing persists both turns.db and telemetry_history.json in order.
+    tel_a.flush_persistence(pending_a);
+    assert!(data_a.join("turns.db").exists());
+    assert!(data_a.join("telemetry_history.json").exists());
+
+    // 2) Wrapper path: scan_incremental() yields identical state and artifacts.
+    let mut tel_b = LocalTelemetry::with_brain_dir(&data_b, Some(brain));
+    let delta_b = tel_b.scan_incremental();
+    assert_eq!(delta_a.new_turns, delta_b.new_turns);
+    assert_eq!(delta_a.touched_pools, delta_b.touched_pools);
+    assert_eq!(tel_a.events.len(), tel_b.events.len());
+    assert_eq!(
+        tel_a.history.daily_records.len(),
+        tel_b.history.daily_records.len()
+    );
+    assert_eq!(
+        tel_a.history.processed_file_offsets.len(),
+        tel_b.history.processed_file_offsets.len()
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}

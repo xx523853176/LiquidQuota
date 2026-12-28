@@ -1346,3 +1346,10 @@ pub(crate) fn close_app(app: AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+pub(crate) async fn focus_agent_window(source: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || crate::focus_agent::focus_agent_window(&source))
+        .await
+        .unwrap_or(false)
+}
+

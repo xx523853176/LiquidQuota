@@ -9,8 +9,12 @@ mod sync;
 mod tests;
 
 pub use cache::{load_pricing, save_pricing};
-pub use fallback::{builtin_fallback_pricing, classify_vendor, default_model_rates};
+pub use fallback::{builtin_fallback_pricing, default_model_rates};
+#[cfg(test)]
+pub use fallback::classify_vendor;
+#[cfg(test)]
 pub use parse::parse_google_ai_studio_pricing_md;
+#[cfg(test)]
 pub(crate) use parse::{is_dated_snapshot_suffix, parse_litellm_pricing_map};
 use parse::{extract_html_blocks, extract_table_cells};
 pub use sync::sync_pricing_with_prev;

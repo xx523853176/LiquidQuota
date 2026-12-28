@@ -289,6 +289,91 @@ pub fn current_match_mask() -> u8 {
         .unwrap_or(0)
 }
 
+#[cfg(target_os = "windows")]
+static FG_EVENT_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[cfg(target_os = "windows")]
+static FG_EVENT_NOTIFY: std::sync::OnceLock<std::sync::Arc<tokio::sync::Notify>> =
+    std::sync::OnceLock::new();
+
+/// 启动进程外 Win32 `EVENT_SYSTEM_FOREGROUND` 事件监听线程（零 DLL 注入）。
+/// 回调函数内仅更新原子 HWND 并唤醒 Notify，零 I/O、零阻塞、零 Mutex 锁。
+/// 若 `SetWinEventHook` 失败，自动回退到轻量 250ms 轮询，绝不 panic。
+#[cfg(target_os = "windows")]
+pub fn spawn_foreground_event_listener(
+    notify: std::sync::Arc<tokio::sync::Notify>,
+) -> &'static std::sync::atomic::AtomicIsize {
+    use std::sync::atomic::Ordering;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetForegroundWindow, GetMessageW, TranslateMessage,
+        EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    };
+
+    const OBJID_WINDOW: i32 = 0;
+
+    let _ = FG_EVENT_NOTIFY.set(notify);
+
+    unsafe extern "system" fn on_win_event(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        hwnd: HWND,
+        id_object: i32,
+        _id_child: i32,
+        _id_event_thread: u32,
+        _dwms_event_time: u32,
+    ) {
+        if id_object == OBJID_WINDOW && !hwnd.is_null() {
+            FG_EVENT_HWND.store(hwnd as isize, Ordering::Release);
+            if let Some(n) = FG_EVENT_NOTIFY.get() {
+                n.notify_one();
+            }
+        }
+    }
+
+    std::thread::spawn(move || unsafe {
+        let initial = GetForegroundWindow() as isize;
+        if initial != 0 {
+            FG_EVENT_HWND.store(initial, Ordering::Release);
+        }
+
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            std::ptr::null_mut(),
+            Some(on_win_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+
+        if hook.is_null() {
+            // 极端环境下 Hook 注册失败：优雅回退到轻量 250ms 轮询
+            let mut last = initial;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                let cur = GetForegroundWindow() as isize;
+                if cur != 0 && cur != last {
+                    last = cur;
+                    FG_EVENT_HWND.store(cur, Ordering::Release);
+                    if let Some(n) = FG_EVENT_NOTIFY.get() {
+                        n.notify_one();
+                    }
+                }
+            }
+        }
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = UnhookWinEvent(hook);
+    });
+
+    &FG_EVENT_HWND
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
