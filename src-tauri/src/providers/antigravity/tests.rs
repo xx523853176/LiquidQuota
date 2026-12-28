@@ -2163,7 +2163,7 @@ fn test_crossed_prev_reset_and_time_weighted_trim() {
         });
     }
     let refs: Vec<&PoolCapSample> = owned.iter().collect();
-    let (est_tok, est_usd) = calibration::estimate_trimmed_pool_cap(&refs, false);
+    let (est_tok, est_usd) = estimate_trimmed_pool_cap(&refs, false);
     assert!(est_tok.unwrap_or(0.0) > 25_000_000.0, "est_tok={:?}", est_tok);
     assert!(est_usd.unwrap_or(0.0) > 280.0, "est_usd={:?}", est_usd);
 

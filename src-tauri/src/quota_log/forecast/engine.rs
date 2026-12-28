@@ -5,7 +5,9 @@ use crate::analytics::{self as math, RawCalibObs};
 use crate::pricing::PricingCache;
 use crate::providers::codex::valuation;
 mod capacity;
-use crate::providers::antigravity::{estimate_trimmed_pool_cap, joint, PoolCapSample};
+use crate::quota_log::forecast::solver::{
+    self as joint, estimate_trimmed_pool_cap, PoolCapSample,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap as Map, BTreeSet};
 const DAY: f64 = 86400.;
@@ -1303,5 +1305,7 @@ pub(super) fn analyze(
     json!({"capacities":capacities,"pool":pool,"epoch":epoch,"personal":(personal.mass>0.).then_some(&personal),"windows":windows,"limiting":limiting,"modes":modes})
 }
 
+#[cfg(test)]
+mod replay_tests;
 #[cfg(test)]
 mod tests;

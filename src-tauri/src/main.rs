@@ -10,6 +10,7 @@ mod detail;
 #[cfg(target_os = "windows")]
 mod dxgi_capture;
 mod foreground;
+mod http_client;
 mod models;
 mod pricing;
 mod providers;
@@ -19,6 +20,7 @@ mod sync_progress;
 mod tasks;
 mod tooltip_win;
 mod turn_log;
+mod util;
 mod window_ops;
 
 use providers::antigravity as local_telemetry;

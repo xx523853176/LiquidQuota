@@ -35,7 +35,7 @@ fn staged_currency_checks_use_observed_resolution_and_holdout() {
         })
         .collect();
     let check = |s: &[PoolCapSample]| {
-        crate::providers::antigravity::assess_fees(&s.iter().collect::<Vec<_>>())
+        crate::quota_log::forecast::solver::assess_fees(&s.iter().collect::<Vec<_>>())
     };
     assert_eq!(check(&rows[..2])["level"], "初估");
     assert_eq!(check(&rows[..3])["level"], "可参考");

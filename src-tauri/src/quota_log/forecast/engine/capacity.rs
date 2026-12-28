@@ -80,7 +80,7 @@ fn snapshot(m: &Measured, method: Method<'_>, end: f64, baseline: &mut Option<St
             ..Default::default()
         })
         .collect();
-    let check = crate::providers::antigravity::assess_fees(&amounts.iter().collect::<Vec<_>>());
+    let check = crate::quota_log::forecast::solver::assess_fees(&amounts.iter().collect::<Vec<_>>());
     let fee_error = check["error"].as_f64();
     let fee = check["usd"].as_f64();
     out["feeCheck"] = check;

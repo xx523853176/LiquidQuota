@@ -1,5 +1,7 @@
 mod calibration;
-pub(crate) use calibration::{estimate_trimmed_pool_cap,assess_fees};
+pub(crate) use crate::quota_log::forecast::solver::{
+    assess_fees, estimate_trimmed_pool_cap, PoolCapSample,
+};
 mod insights;
 pub(crate) mod joint;
 pub(crate) mod proc_tree;
@@ -79,18 +81,6 @@ pub struct PoolObsAnchor {
     pub ts: f64,
     pub reset_ts: Option<f64>,
     pub cold_anchor: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct PoolCapSample {
-    pub ts: f64,
-    pub date_ymd: String,
-    pub delta_pct: f64,
-    pub delta_usd: f64,
-    pub delta_weighted: f64,
-    /// 该样本采集时所处套餐（如 PRO / ULTRA）；旧数据为空
-    pub plan: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

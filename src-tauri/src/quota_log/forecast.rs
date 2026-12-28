@@ -73,6 +73,7 @@ pub(crate) fn record_billing(dir: &Path, b: &WbBilling) {
 }
 
 pub(crate) mod engine;
+pub(crate) mod solver;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Samples {

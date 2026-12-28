@@ -660,23 +660,31 @@ describe("7. 后端优化静态守卫", () => {
     assert.match(toml, /\[target\.'cfg\(windows\)'\.dependencies\][\s\S]*?\bwindows\s*=/);
   });
 
-  it("pricing.rs 生产代码无删除 price_history/ 文件逻辑", () => {
-    const prod = extractProductionPricingRs(readText("src-tauri/src/pricing.rs"));
-    const lines = prod.split(/\r?\n/);
+  it("pricing/ 生产代码无删除 price_history/ 文件逻辑", () => {
+    const pricingDir = path.join(ROOT, "src-tauri/src/pricing");
+    const prodFiles = fs
+      .readdirSync(pricingDir)
+      .filter((name) => name.endsWith(".rs") && name !== "tests.rs")
+      .sort();
+    assert.ok(prodFiles.length > 0, "src-tauri/src/pricing/ 应包含生产源码文件");
     const dangerous = [];
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (/(remove_file|remove_dir|remove_dir_all)/.test(line)) {
-        const ctx = lines.slice(Math.max(0, i - 3), Math.min(lines.length, i + 4)).join("\n");
-        if (/price_history/.test(ctx)) {
-          dangerous.push(`pricing.rs:${i + 1}: ${line.trim()}`);
+    for (const file of prodFiles) {
+      const prod = extractProductionPricingRs(readText(`src-tauri/src/pricing/${file}`));
+      const lines = prod.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/(remove_file|remove_dir|remove_dir_all)/.test(line)) {
+          const ctx = lines.slice(Math.max(0, i - 3), Math.min(lines.length, i + 4)).join("\n");
+          if (/price_history/.test(ctx)) {
+            dangerous.push(`pricing/${file}:${i + 1}: ${line.trim()}`);
+          }
         }
       }
     }
     assert.deepEqual(
       dangerous,
       [],
-      `pricing.rs 生产代码不应删除 price_history/:\n  ${dangerous.join("\n  ")}`,
+      `pricing/ 生产代码不应删除 price_history/:\n  ${dangerous.join("\n  ")}`,
     );
   });
 });
