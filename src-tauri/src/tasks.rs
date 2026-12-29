@@ -194,19 +194,18 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                     (delta, badges, probe_ts, pending)
                 };
                 let probed_proc = probe_ts.map(|cmd_ts| {
-                    let res = providers::antigravity::proc_tree::probe_active_command(cmd_ts);
+                    let res = providers::antigravity::proc_tree::probe_active_commands(cmd_ts);
                     (api_client::now_unix_secs(), res)
                 });
                 let summary = {
                     let Ok(mut tel) = local_scan.telemetry.lock() else {
                         return None;
                     };
-                    if let Some((probed_at, ref p)) = probed_proc {
-                        tel.set_cached_proc_probe(probed_at, p.clone());
+                    if let Some((probed_at, ref procs)) = probed_proc {
+                        tel.set_cached_proc_probe(probed_at, procs.clone());
                     }
-                    let active_ref = probed_proc.as_ref().and_then(|(_, p)| p.as_ref());
-                    if probed_proc.is_some() {
-                        tel.live_work_summary_with_proc(active_ref)
+                    if let Some((_, ref procs)) = probed_proc {
+                        tel.live_work_summary_with_proc(procs.as_slice())
                     } else {
                         tel.live_work_summary()
                     }

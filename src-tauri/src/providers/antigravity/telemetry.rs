@@ -778,16 +778,14 @@ impl super::LocalTelemetry {
                 || (rt.last_event_type == "GENERIC"
                     && rt.pending_tool_count > 0
                     && !rt.last_tool_names.is_empty());
-            if !has_pending {
-                continue;
-            }
-            let is_cmd = rt.last_tool_names.iter().any(|t| {
-                matches!(
-                    t.as_str(),
-                    "run_command" | "send_command_input" | "command_status"
-                )
-            });
-            if is_cmd {
+            let is_cmd = has_pending
+                && rt.last_tool_names.iter().any(|t| {
+                    matches!(
+                        t.as_str(),
+                        "run_command" | "send_command_input" | "command_status"
+                    )
+                });
+            if is_cmd || rt.bg_task_active {
                 let ts = if rt.last_ts > 0.0 { rt.last_ts } else { last_act };
                 earliest = Some(earliest.map_or(ts, |cur| cur.min(ts)));
             }
@@ -798,17 +796,19 @@ impl super::LocalTelemetry {
     pub fn set_cached_proc_probe(
         &mut self,
         probed_at: f64,
-        proc_info: Option<proc_tree::ActiveCommandProc>,
+        procs: Vec<proc_tree::ActiveCommandProc>,
     ) {
-        self.cached_proc_probe = Some((probed_at, proc_info));
+        self.cached_proc_probe = Some((probed_at, procs));
     }
 
-    pub(super) fn active_cached_proc_probe(&self, now: f64) -> Option<&proc_tree::ActiveCommandProc> {
-        let (ts, ref opt) = self.cached_proc_probe.as_ref()?;
-        if (now - *ts).abs() <= 2.5 {
-            opt.as_ref()
+    pub(super) fn active_cached_proc_probes(&self, now: f64) -> &[proc_tree::ActiveCommandProc] {
+        let Some((ts, ref procs)) = self.cached_proc_probe else {
+            return &[];
+        };
+        if (now - ts).abs() <= 2.5 {
+            procs.as_slice()
         } else {
-            None
+            &[]
         }
     }
 
@@ -1163,6 +1163,21 @@ impl super::LocalTelemetry {
                     rt.last_status = ev_status.to_string();
                     rt.last_ts = ts;
                     rt.last_file_mtime = file_mtime_ts;
+
+                    if ev_type == "GENERIC" {
+                        if line_slice
+                            .windows(36)
+                            .any(|w| w == b"Tool is running as a background task")
+                        {
+                            rt.bg_task_active = true;
+                        }
+                    }
+                    if line_slice
+                        .windows(21)
+                        .any(|w| w == b"finished with result:")
+                    {
+                        rt.bg_task_active = false;
+                    }
 
                     if ev_type == "PLANNER_RESPONSE" {
                         let tc = rec.tool_calls;

@@ -2687,3 +2687,310 @@ fn test_scan_incremental_in_memory_and_flush_order() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_dual_subagent_bare_shell_does_not_mask_bypass_wait() {
+    use super::proc_tree::ActiveCommandProc;
+    use super::session_flow::{derive_instance_work_state_with_proc, select_active_cmd_for_record};
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "lq_dual_subagent_bypass_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp_root);
+    fs::create_dir_all(&tmp_root).unwrap();
+
+    let now = now_unix_secs();
+    let mut tel = LocalTelemetry::with_brain_dir(&tmp_root, None);
+    tel.child_to_parent
+        .insert("long-runner".to_string(), "root-1".to_string());
+    tel.child_to_parent
+        .insert("auth-waiter".to_string(), "root-1".to_string());
+
+    for (sid, ts) in [
+        ("root-1", now - 20.0),
+        ("long-runner", now - 13.0),
+        ("auth-waiter", now - 3.0),
+    ] {
+        tel.events.push(TokenEvent {
+            ts,
+            model: "gemini-4-neon".to_string(),
+            pool: "ag_gem".to_string(),
+            input_tokens: 100,
+            cache_read_tokens: 0,
+            output_tokens: 20,
+            session_id: sid.to_string(),
+            is_cache_drop: false,
+        });
+    }
+
+    tel.session_runtime.insert(
+        "root-1".to_string(),
+        SessionRuntimeState {
+            last_event_type: "PLANNER_RESPONSE".to_string(),
+            last_tool_names: vec!["invoke_subagent".to_string()],
+            last_ts: now - 20.0,
+            last_file_mtime: now - 20.0,
+            ..Default::default()
+        },
+    );
+    tel.session_runtime.insert(
+        "long-runner".to_string(),
+        SessionRuntimeState {
+            last_event_type: "PLANNER_RESPONSE".to_string(),
+            last_tool_names: vec!["run_command".to_string()],
+            last_ts: now - 13.0,
+            last_file_mtime: now - 13.0,
+            ..Default::default()
+        },
+    );
+    let auth_rt = SessionRuntimeState {
+        last_event_type: "PLANNER_RESPONSE".to_string(),
+        last_tool_names: vec!["run_command".to_string()],
+        last_tool_bypass_sandbox: true,
+        last_ts: now - 3.0,
+        last_file_mtime: now - 3.0,
+        ..Default::default()
+    };
+    tel.session_runtime
+        .insert("auth-waiter".to_string(), auth_rt.clone());
+
+    // 场景 1：Long Runner 在 t=now-13.0 拉起并残留 powershell (created=now-12.8)；
+    // Auth Waiter 在 t=now-3.0 发起 BypassSandbox: true 等授权（idle=3s）。
+    let stale_ps = ActiveCommandProc {
+        exe_name: "powershell".to_string(),
+        is_build_tool: false,
+        created_unix_secs: Some(now - 12.8),
+    };
+    let flows = tel.build_session_flows_with_proc("all", None, &[stale_ps]);
+    let root = flows.iter().find(|f| f.session_id == "root-1").unwrap();
+    let auth_node = root
+        .instances
+        .iter()
+        .find(|n| n.session_id == "auth-waiter")
+        .unwrap();
+    assert_eq!(auth_node.work_state, "waiting_approval");
+    assert_eq!(auth_node.action_label, "等授权确认");
+    assert_eq!(root.work_state, "waiting_approval");
+
+    // 场景 2：即使同一时刻存在新鲜纯裸壳 powershell (!is_build_tool)，
+    // BypassSandbox: true (idle >= 2.0s) 依然保持 waiting_approval / 等授权确认；
+    // 一旦真实构建/子命令进程 (cargo) 出现，立刻识别为 running / 构建中(cargo)。
+    let fresh_ps = ActiveCommandProc {
+        exe_name: "powershell".to_string(),
+        is_build_tool: false,
+        created_unix_secs: Some(now - 2.8),
+    };
+    let bare_procs = [fresh_ps.clone()];
+    let selected_bare = select_active_cmd_for_record(Some(&auth_rt), now, &bare_procs);
+    assert_eq!(selected_bare, None);
+    let (st_bare, act_bare, _) =
+        derive_instance_work_state_with_proc(Some(&auth_rt), true, false, 0.0, now, Some(&fresh_ps));
+    assert_eq!(st_bare, "waiting_approval");
+    assert_eq!(act_bare, "等授权确认");
+
+    let cargo_proc = ActiveCommandProc {
+        exe_name: "cargo".to_string(),
+        is_build_tool: true,
+        created_unix_secs: Some(now - 2.5),
+    };
+    let mixed_procs = [fresh_ps, cargo_proc.clone()];
+    let selected_cargo =
+        select_active_cmd_for_record(Some(&auth_rt), now, &mixed_procs);
+    assert_eq!(selected_cargo, Some(&cargo_proc));
+    let (st_cargo, act_cargo, _) = derive_instance_work_state_with_proc(
+        Some(&auth_rt),
+        true,
+        false,
+        0.0,
+        now,
+        selected_cargo,
+    );
+    assert_eq!(st_cargo, "running");
+    assert_eq!(act_cargo, "构建中(cargo)");
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn test_background_task_wait_state_after_final_reply() {
+    use super::proc_tree::ActiveCommandProc;
+    use super::session_flow::derive_instance_work_state_with_proc;
+
+    let now = 1_800_000_200.0;
+    let mk_rt = |idle: f64, bg_task_active: bool| SessionRuntimeState {
+        last_ts: now - idle,
+        last_file_mtime: now - idle,
+        last_event_type: "PLANNER_RESPONSE".to_string(),
+        last_tool_names: vec![],
+        bg_task_active,
+        ..Default::default()
+    };
+
+    // 1) 普通对话结束（bg_task_active=false），即使 DB 的 not_fully_idle 滞留为 true 也直接显示已完成，不闪烁
+    let rt_plain = mk_rt(12.0, false);
+    let (st1, act1, _) =
+        derive_instance_work_state_with_proc(Some(&rt_plain), true, false, 0.0, now, None);
+    assert_eq!(st1, "just_done");
+    assert_eq!(act1, "已完成");
+
+    // 2) 明确存在后台任务（bg_task_active=true）且 DB not_fully_idle=true -> 识别为等待后台任务
+    let rt_bg = mk_rt(12.0, true);
+    let (st2, act2, _) =
+        derive_instance_work_state_with_proc(Some(&rt_bg), true, false, 0.0, now, None);
+    assert_eq!(st2, "running");
+    assert_eq!(act2, "等待后台任务");
+
+    // 3) 若同时命中活跃构建进程，细化显示后台构建(cargo)
+    let cargo_proc = ActiveCommandProc {
+        exe_name: "cargo".to_string(),
+        is_build_tool: true,
+        created_unix_secs: Some(now - 10.0),
+    };
+    let (st3, act3, _) = derive_instance_work_state_with_proc(
+        Some(&rt_bg),
+        true,
+        false,
+        0.0,
+        now,
+        Some(&cargo_proc),
+    );
+    assert_eq!(st3, "running");
+    assert_eq!(act3, "后台构建(cargo)");
+
+    // 4) 后台任务结束后 DB 的 not_fully_idle 归 false -> 恢复已完成
+    let (st4, act4, _) =
+        derive_instance_work_state_with_proc(Some(&rt_bg), false, false, 0.0, now, None);
+    assert_eq!(st4, "just_done");
+    assert_eq!(act4, "已完成");
+}
+
+#[test]
+fn test_dual_subagent_same_second_node_does_not_mask_bypass_wait() {
+    use super::proc_tree::{detect_active_commands_from_procs, ProcInfo};
+
+    let tmp_root = std::env::temp_dir().join(format!(
+        "lq_dual_subagent_exclusive_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp_root);
+    fs::create_dir_all(&tmp_root).unwrap();
+
+    let now = now_unix_secs();
+
+    // 1) 终端子树去重：antigravity -> powershell(now-6.9) -> node(now-6.8) 严格只产出 1 个槽位 (node)
+    let procs = vec![
+        ProcInfo {
+            pid: 10,
+            ppid: 1,
+            exe_lower: "antigravity.exe".to_string(),
+            created_unix_secs: Some(now - 3600.0),
+        },
+        ProcInfo {
+            pid: 20,
+            ppid: 10,
+            exe_lower: "powershell.exe".to_string(),
+            created_unix_secs: Some(now - 6.9),
+        },
+        ProcInfo {
+            pid: 30,
+            ppid: 20,
+            exe_lower: "node.exe".to_string(),
+            created_unix_secs: Some(now - 6.8),
+        },
+    ];
+    let detected = detect_active_commands_from_procs(&procs, 999, now - 7.0);
+    assert_eq!(detected.len(), 1, "expected 1 slot, got {detected:?}");
+    assert_eq!(detected[0].exe_name, "node");
+    assert!(detected[0].is_build_tool);
+
+    // 2) 非 BypassSandbox 优先 1 对 1 独占分配：
+    // Long Runner (bypass=false, last_ts=now-7.0) 与 Auth Waiter (bypass=true, last_ts=now-5.0)
+    let mut tel = LocalTelemetry::with_brain_dir(&tmp_root, None);
+    tel.child_to_parent
+        .insert("long-runner".to_string(), "root-1".to_string());
+    tel.child_to_parent
+        .insert("auth-waiter".to_string(), "root-1".to_string());
+
+    for (sid, ts) in [
+        ("root-1", now - 10.0),
+        ("long-runner", now - 7.0),
+        ("auth-waiter", now - 5.0),
+    ] {
+        tel.events.push(TokenEvent {
+            ts,
+            model: "gemini-4-neon".to_string(),
+            pool: "ag_gem".to_string(),
+            input_tokens: 100,
+            cache_read_tokens: 0,
+            output_tokens: 20,
+            session_id: sid.to_string(),
+            is_cache_drop: false,
+        });
+    }
+
+    tel.session_runtime.insert(
+        "root-1".to_string(),
+        SessionRuntimeState {
+            last_event_type: "PLANNER_RESPONSE".to_string(),
+            last_tool_names: vec!["invoke_subagent".to_string()],
+            last_ts: now - 10.0,
+            last_file_mtime: now - 10.0,
+            ..Default::default()
+        },
+    );
+    tel.session_runtime.insert(
+        "long-runner".to_string(),
+        SessionRuntimeState {
+            last_event_type: "PLANNER_RESPONSE".to_string(),
+            last_tool_names: vec!["run_command".to_string()],
+            last_tool_bypass_sandbox: false,
+            last_ts: now - 7.0,
+            last_file_mtime: now - 7.0,
+            ..Default::default()
+        },
+    );
+    tel.session_runtime.insert(
+        "auth-waiter".to_string(),
+        SessionRuntimeState {
+            last_event_type: "PLANNER_RESPONSE".to_string(),
+            last_tool_names: vec!["run_command".to_string()],
+            last_tool_bypass_sandbox: true,
+            last_ts: now - 5.0,
+            last_file_mtime: now - 5.0,
+            ..Default::default()
+        },
+    );
+
+    let flows = tel.build_session_flows_with_proc("all", None, &detected);
+    let root = flows.iter().find(|f| f.session_id == "root-1").unwrap();
+    let runner_node = root
+        .instances
+        .iter()
+        .find(|n| n.session_id == "long-runner")
+        .unwrap();
+    let auth_node = root
+        .instances
+        .iter()
+        .find(|n| n.session_id == "auth-waiter")
+        .unwrap();
+
+    assert_eq!(runner_node.work_state, "running");
+    assert_eq!(runner_node.action_label, "构建中(node)");
+    assert_eq!(auth_node.work_state, "waiting_approval");
+    assert_eq!(auth_node.action_label, "等授权确认");
+    assert_eq!(root.work_state, "waiting_approval");
+
+    let summary = tel.live_work_summary_with_proc(&detected);
+    assert_eq!(summary.top_state, "waiting_approval");
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}

@@ -164,6 +164,129 @@ pub(super) fn derive_instance_work_state(
     derive_instance_work_state_with_proc(rt, not_fully_idle, is_blocked_for_user, ev_last_ts, now, None)
 }
 
+pub(super) fn assign_active_cmds_exclusively<'a>(
+    sessions: &[(&str, &SessionRuntimeState)],
+    now: f64,
+    procs: &'a [proc_tree::ActiveCommandProc],
+) -> HashMap<String, &'a proc_tree::ActiveCommandProc> {
+    let mut assigned: HashMap<String, &'a proc_tree::ActiveCommandProc> = HashMap::new();
+    if procs.is_empty() || sessions.is_empty() {
+        return assigned;
+    }
+
+    let mut claimers: Vec<(&str, &SessionRuntimeState)> = sessions
+        .iter()
+        .copied()
+        .filter(|(_, r)| {
+            let has_pending = r.last_event_type == "PLANNER_RESPONSE"
+                || (r.last_event_type == "GENERIC"
+                    && r.pending_tool_count > 0
+                    && !r.last_tool_names.is_empty());
+            let is_cmd_tool = has_pending
+                && r.last_tool_names.iter().any(|t| {
+                    matches!(
+                        t.as_str(),
+                        "run_command" | "send_command_input" | "command_status"
+                    )
+                });
+            is_cmd_tool || r.bg_task_active
+        })
+        .collect();
+
+    // 非 BypassSandbox 会话优先认领；同级按 last_ts 升序（更早发起优先），再按 sid 确定性排序
+    claimers.sort_by(|a, b| {
+        a.1.last_tool_bypass_sandbox
+            .cmp(&b.1.last_tool_bypass_sandbox)
+            .then_with(|| a.1.last_ts.total_cmp(&b.1.last_ts))
+            .then_with(|| a.0.cmp(b.0))
+    });
+
+    let mut used = vec![false; procs.len()];
+    for (sid, r) in claimers {
+        let last_activity_ts = r.last_ts.max(r.last_file_mtime);
+        let idle_secs = if last_activity_ts > 0.0 {
+            (now - last_activity_ts).max(0.0)
+        } else {
+            0.0
+        };
+        let best_idx = procs
+            .iter()
+            .enumerate()
+            .filter(|(idx, ap)| {
+                if used[*idx] {
+                    return false;
+                }
+                if let Some(created) = ap.created_unix_secs {
+                    if r.last_ts > 0.0 && created < r.last_ts - 2.0 {
+                        return false;
+                    }
+                }
+                if r.last_tool_bypass_sandbox
+                    && idle_secs >= 2.0
+                    && !ap.is_build_tool
+                    && proc_tree::is_bare_shell_name(&ap.exe_name)
+                {
+                    return false;
+                }
+                true
+            })
+            .max_by(|(_, a), (_, b)| {
+                let dt_a = a
+                    .created_unix_secs
+                    .map(|c| (c - r.last_ts).abs())
+                    .unwrap_or(f64::INFINITY);
+                let dt_b = b
+                    .created_unix_secs
+                    .map(|c| (c - r.last_ts).abs())
+                    .unwrap_or(f64::INFINITY);
+                a.is_build_tool
+                    .cmp(&b.is_build_tool)
+                    .then_with(|| dt_b.total_cmp(&dt_a))
+            })
+            .map(|(idx, _)| idx);
+
+        if let Some(idx) = best_idx {
+            used[idx] = true;
+            assigned.insert(sid.to_string(), &procs[idx]);
+        }
+    }
+
+    assigned
+}
+
+#[cfg(test)]
+pub(super) fn select_active_cmd_for_record<'a>(
+    rt: Option<&SessionRuntimeState>,
+    now: f64,
+    procs: &'a [proc_tree::ActiveCommandProc],
+) -> Option<&'a proc_tree::ActiveCommandProc> {
+    let r = rt?;
+    if procs.is_empty() {
+        return None;
+    }
+    let last_activity_ts = r.last_ts.max(r.last_file_mtime);
+    let idle_secs = if last_activity_ts > 0.0 {
+        (now - last_activity_ts).max(0.0)
+    } else {
+        0.0
+    };
+    procs.iter().find(|ap| {
+        if let Some(created) = ap.created_unix_secs {
+            if r.last_ts > 0.0 && created < r.last_ts - 2.0 {
+                return false;
+            }
+        }
+        if r.last_tool_bypass_sandbox
+            && idle_secs >= 2.0
+            && !ap.is_build_tool
+            && proc_tree::is_bare_shell_name(&ap.exe_name)
+        {
+            return false;
+        }
+        true
+    })
+}
+
 pub(super) fn derive_instance_work_state_with_proc(
     rt: Option<&SessionRuntimeState>,
     not_fully_idle: bool,
@@ -229,6 +352,15 @@ pub(super) fn derive_instance_work_state_with_proc(
     };
 
     if r.last_event_type == "PLANNER_RESPONSE" && r.last_tool_names.is_empty() {
+        // 本轮已回复完毕，但存在已确认的异步后台任务（或活跃后台构建进程）且 DB 仍未完全空闲：
+        // 识别为“等待后台任务”/“后台构建”，避免普通对话因 DB not_fully_idle 滞留而误报。
+        if not_fully_idle && (r.bg_task_active || active_cmd.is_some_and(|ap| ap.is_build_tool)) {
+            let lbl = match active_cmd {
+                Some(ap) if ap.is_build_tool => format!("后台构建({})", ap.exe_name),
+                _ => "等待后台任务".to_string(),
+            };
+            return ("running".to_string(), lbl, state_secs);
+        }
         if idle_secs <= super::WORK_DONE_SECS {
             return ("just_done".to_string(), "已完成".to_string(), state_secs);
         }
@@ -259,7 +391,24 @@ pub(super) fn derive_instance_work_state_with_proc(
             )
         });
         if is_cmd_tool {
-            if let Some(ap) = active_cmd {
+            let usable_active_cmd = active_cmd.filter(|ap| {
+                // 1) 按本会话自己的 r.last_ts 校验时间窗，剔除其他旧会话残留进程
+                if let Some(created) = ap.created_unix_secs {
+                    if r.last_ts > 0.0 && created < r.last_ts - 2.0 {
+                        return false;
+                    }
+                }
+                // 2) 纯裸壳不得覆盖 BypassSandbox 授权等待
+                if r.last_tool_bypass_sandbox
+                    && idle_secs >= 2.0
+                    && !ap.is_build_tool
+                    && proc_tree::is_bare_shell_name(&ap.exe_name)
+                {
+                    return false;
+                }
+                true
+            });
+            if let Some(ap) = usable_active_cmd {
                 if idle_secs < 600.0 {
                     let lbl = if ap.is_build_tool {
                         format!("构建中({})", ap.exe_name)
@@ -421,13 +570,13 @@ pub(super) fn format_compact_tpm(tpm: f64) -> String {
 impl super::LocalTelemetry {
     pub fn live_work_summary(&self) -> LiveWorkSummary {
         let now = now_unix_secs();
-        let active_cmd = self.active_cached_proc_probe(now);
-        self.live_work_summary_with_proc(active_cmd)
+        let active_procs = self.active_cached_proc_probes(now);
+        self.live_work_summary_with_proc(active_procs)
     }
 
     pub fn live_work_summary_with_proc(
         &self,
-        active_cmd: Option<&proc_tree::ActiveCommandProc>,
+        active_procs: &[proc_tree::ActiveCommandProc],
     ) -> LiveWorkSummary {
         let now = now_unix_secs();
         let cutoff_5m = now - 300.0;
@@ -455,7 +604,7 @@ impl super::LocalTelemetry {
             active_children: Vec<(String, String, String, u64)>,
         }
 
-        let flows = self.build_session_flows_with_proc("all", Some(now - FIVE_HOURS_SECS), active_cmd);
+        let flows = self.build_session_flows_with_proc("all", Some(now - FIVE_HOURS_SECS), active_procs);
         let mut candidates: Vec<SummaryCandidate> = Vec::with_capacity(flows.len() + 4);
         let mut pool_cands: HashMap<String, Vec<SummaryCandidate>> = HashMap::from([
             ("ag_gem".to_string(), Vec::new()),
@@ -762,18 +911,24 @@ impl super::LocalTelemetry {
         norm_pool: &str,
         cutoff_ts: Option<f64>,
     ) -> Vec<SessionFlowRow> {
-        let active_cmd = self.active_cached_proc_probe(now_unix_secs());
-        self.build_session_flows_with_proc(norm_pool, cutoff_ts, active_cmd)
+        let active_procs = self.active_cached_proc_probes(now_unix_secs());
+        self.build_session_flows_with_proc(norm_pool, cutoff_ts, active_procs)
     }
 
     pub(super) fn build_session_flows_with_proc(
         &self,
         norm_pool: &str,
         cutoff_ts: Option<f64>,
-        active_cmd: Option<&proc_tree::ActiveCommandProc>,
+        active_procs: &[proc_tree::ActiveCommandProc],
     ) -> Vec<SessionFlowRow> {
         let now = now_unix_secs();
         let cutoff_5m = now - 300.0;
+        let claim_candidates: Vec<(&str, &SessionRuntimeState)> = self
+            .session_runtime
+            .iter()
+            .map(|(k, v)| (k.as_str(), v))
+            .collect();
+        let assigned_cmds = assign_active_cmds_exclusively(&claim_candidates, now, active_procs);
         let mut by_root: HashMap<String, Vec<&TokenEvent>> = HashMap::new();
         for ev in &self.events {
             if let Some(c) = cutoff_ts {
@@ -1052,6 +1207,7 @@ impl super::LocalTelemetry {
             let root_rt = self.session_runtime.get(&root_id);
             let root_not_idle = root_db.map(|r| r.not_fully_idle).unwrap_or(false);
             let root_blocked = root_db.map(|r| r.is_blocked_for_user).unwrap_or(false);
+            let root_active_cmd = assigned_cmds.get(&root_id).copied();
             let (mut root_state, mut root_action, mut root_state_secs) =
                 derive_instance_work_state_with_proc(
                     root_rt,
@@ -1059,7 +1215,7 @@ impl super::LocalTelemetry {
                     root_blocked,
                     root_last_ts,
                     now,
-                    active_cmd,
+                    root_active_cmd,
                 );
             let root_is_cmd_tool = root_rt
                 .map(|r| {
@@ -1072,7 +1228,7 @@ impl super::LocalTelemetry {
                 })
                 .unwrap_or(false);
             let root_action_detail = if root_state == "running" && root_is_cmd_tool {
-                if let Some(ap) = active_cmd {
+                if let Some(ap) = root_active_cmd {
                     ap.exe_name.clone()
                 } else {
                     root_rt
@@ -1152,6 +1308,7 @@ impl super::LocalTelemetry {
                 let c_rt = self.session_runtime.get(&cid);
                 let c_not_idle = c_db.map(|r| r.not_fully_idle).unwrap_or(false);
                 let c_blocked = c_db.map(|r| r.is_blocked_for_user).unwrap_or(false);
+                let c_active_cmd = assigned_cmds.get(&cid).copied();
                 let (c_state, mut c_action, c_state_secs) =
                     derive_instance_work_state_with_proc(
                         c_rt,
@@ -1159,7 +1316,7 @@ impl super::LocalTelemetry {
                         c_blocked,
                         c_agg.last_ts,
                         now,
-                        active_cmd,
+                        c_active_cmd,
                     );
                 let c_is_cmd_tool = c_rt
                     .map(|r| {
@@ -1172,7 +1329,7 @@ impl super::LocalTelemetry {
                     })
                     .unwrap_or(false);
                 let c_action_detail = if c_state == "running" && c_is_cmd_tool {
-                    if let Some(ap) = active_cmd {
+                    if let Some(ap) = c_active_cmd {
                         ap.exe_name.clone()
                     } else {
                         c_rt.and_then(|r| r.last_tool_hint.clone())
@@ -1585,13 +1742,14 @@ impl super::LocalTelemetry {
             }
             let not_fully_idle = db_row.map(|r| r.not_fully_idle).unwrap_or(false);
             let is_blocked_for_user = db_row.map(|r| r.is_blocked_for_user).unwrap_or(false);
+            let rt_active_cmd = assigned_cmds.get(sid).copied();
             let (st, act, secs) = derive_instance_work_state_with_proc(
                 Some(rt),
                 not_fully_idle,
                 is_blocked_for_user,
                 0.0,
                 now,
-                active_cmd,
+                rt_active_cmd,
             );
             if st == "idle" {
                 continue;

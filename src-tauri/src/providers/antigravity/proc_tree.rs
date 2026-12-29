@@ -56,6 +56,10 @@ fn is_shell_proc(exe_lower: &str) -> bool {
     )
 }
 
+pub(crate) fn is_bare_shell_name(name: &str) -> bool {
+    is_shell_proc(&name.to_ascii_lowercase())
+}
+
 /// 阻断穿透黑名单：遇到这些语言服务器/后台工具进程立即跳过且绝不遍历其子树
 fn is_blocked_subtree_proc(exe_lower: &str) -> bool {
     matches!(
@@ -95,13 +99,15 @@ fn build_tool_rank(exe_lower: &str) -> u8 {
     }
 }
 
-/// 纯函数：从进程快照中识别由 Antigravity / language_server 拉起的活跃命令子进程。
-/// 常驻空闲 shell 不会被误判为活跃命令；`self_pid` 及其后代会被严格排除。
-pub(crate) fn detect_active_cmd_in_procs(
+/// 纯函数：从进程快照中识别所有由 Antigravity / language_server 拉起的活跃命令子进程。
+/// 按顶层终端 shell 子树去重（1 壳 = 1 槽），每棵子树仅产出优先级最高的 1 个代表：
+/// `build > custom > fresh_shell`；最终全局按 `build > custom > shell` 排序，
+/// 构建类内部按 `rank desc, depth asc, created desc`，其余类内部按 `created_unix_secs desc`。
+pub(crate) fn detect_active_commands_from_procs(
     procs: &[ProcInfo],
     self_pid: u32,
     cmd_started_ts: f64,
-) -> Option<ActiveCommandProc> {
+) -> Vec<ActiveCommandProc> {
     let mut by_pid: HashMap<u32, &ProcInfo> = HashMap::with_capacity(procs.len());
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut host_roots: Vec<u32> = Vec::new();
@@ -115,7 +121,7 @@ pub(crate) fn detect_active_cmd_in_procs(
     }
 
     if host_roots.is_empty() {
-        return None;
+        return Vec::new();
     }
 
     // 收集 LiquidQuota 自身及其后代 PID，避免误计
@@ -140,23 +146,24 @@ pub(crate) fn detect_active_cmd_in_procs(
 
     let fresh_cutoff = cmd_started_ts - 2.0;
     let mut visited: HashSet<u32> = HashSet::new();
-    // (pid, depth, under_shell, shell_is_fresh)
-    let mut queue: VecDeque<(u32, usize, bool, bool)> = VecDeque::new();
+    // (pid, depth, root_shell_pid, shell_is_fresh)
+    let mut queue: VecDeque<(u32, usize, Option<u32>, bool)> = VecDeque::new();
 
     for root_pid in host_roots {
         if excluded.contains(&root_pid) || !visited.insert(root_pid) {
             continue;
         }
-        queue.push_back((root_pid, 0, false, false));
+        queue.push_back((root_pid, 0, None, false));
     }
 
-    let mut best_build: Option<(u8, usize, ActiveCommandProc)> = None;
-    let mut best_custom: Option<(bool, usize, ActiveCommandProc)> = None;
-    let mut best_shell: Option<(bool, usize, ActiveCommandProc)> = None;
+    // 按顶层 shell PID 聚合：每棵独立终端子树最多产出 1 个代表 ActiveCommandProc
+    let mut per_shell_build: HashMap<u32, (u8, usize, ActiveCommandProc)> = HashMap::new();
+    let mut per_shell_custom: HashMap<u32, (bool, usize, ActiveCommandProc)> = HashMap::new();
+    let mut per_shell_shell: HashMap<u32, (bool, usize, ActiveCommandProc)> = HashMap::new();
     let mut shells_with_fresh_child: HashSet<u32> = HashSet::new();
-    let mut visited_shells: Vec<(u32, usize, &ProcInfo)> = Vec::new();
+    let mut visited_shells: Vec<(u32, usize, u32, &ProcInfo)> = Vec::new();
 
-    while let Some((pid, depth, under_shell, shell_is_fresh)) = queue.pop_front() {
+    while let Some((pid, depth, root_shell_pid, shell_is_fresh)) = queue.pop_front() {
         if depth >= 16 {
             continue;
         }
@@ -181,7 +188,7 @@ pub(crate) fn detect_active_cmd_in_procs(
             if is_ignored_proc(exe) {
                 // 穿透 ignored 的中间包装器（不穿透另一个 host_root），保持 shell 继承态
                 if !is_host_root(exe) {
-                    queue.push_back((kid_pid, next_depth, under_shell, shell_is_fresh));
+                    queue.push_back((kid_pid, next_depth, root_shell_pid, shell_is_fresh));
                 }
                 continue;
             }
@@ -191,111 +198,178 @@ pub(crate) fn detect_active_cmd_in_procs(
                     .created_unix_secs
                     .map(|t| t >= fresh_cutoff)
                     .unwrap_or(false);
-                visited_shells.push((kid_pid, next_depth, kid));
-                queue.push_back((kid_pid, next_depth, true, sh_fresh));
+                let shell_root = root_shell_pid.unwrap_or(kid_pid);
+                visited_shells.push((kid_pid, next_depth, shell_root, kid));
+                queue.push_back((kid_pid, next_depth, Some(shell_root), sh_fresh));
                 continue;
             }
 
             // 非壳、非忽略：双重铁锁
-            // ① 必须经过终端 shell（under_shell == true），100% 剔除 rust-analyzer -> cargo 等语言服务派生
+            // ① 必须经过终端 shell（root_shell_pid.is_some()），100% 剔除 rust-analyzer -> cargo 等语言服务派生
             // ② 必须是本次命令期间新拉起（kid_is_fresh || shell_is_fresh），剔除旧残留 cargo
             let kid_is_fresh = kid
                 .created_unix_secs
                 .map(|t| t >= fresh_cutoff)
                 .unwrap_or(false);
-            let is_active_cmd = under_shell && (kid_is_fresh || shell_is_fresh);
-
-            if is_active_cmd {
-                if by_pid
-                    .get(&pid)
-                    .map(|p| is_shell_proc(&p.exe_lower))
-                    .unwrap_or(false)
-                {
-                    shells_with_fresh_child.insert(pid);
-                }
-                let short_name = strip_exe(exe).to_string();
-                let rank = build_tool_rank(exe);
-                if rank > 0 {
-                    let candidate = ActiveCommandProc {
-                        exe_name: short_name,
-                        is_build_tool: true,
-                        created_unix_secs: kid.created_unix_secs,
-                    };
-                    let replace = match &best_build {
-                        None => true,
-                        Some((best_rank, best_depth, best_proc)) => {
-                            rank > *best_rank
-                                || (rank == *best_rank && next_depth < *best_depth)
-                                || (rank == *best_rank
-                                    && next_depth == *best_depth
-                                    && kid.created_unix_secs.unwrap_or(0.0)
-                                        > best_proc.created_unix_secs.unwrap_or(0.0))
-                        }
-                    };
-                    if replace {
-                        best_build = Some((rank, next_depth, candidate));
+            if let Some(shell_root) = root_shell_pid {
+                if kid_is_fresh || shell_is_fresh {
+                    if by_pid
+                        .get(&pid)
+                        .map(|p| is_shell_proc(&p.exe_lower))
+                        .unwrap_or(false)
+                    {
+                        shells_with_fresh_child.insert(pid);
                     }
-                } else {
-                    let candidate = ActiveCommandProc {
-                        exe_name: short_name,
-                        is_build_tool: false,
-                        created_unix_secs: kid.created_unix_secs,
-                    };
-                    let replace = match &best_custom {
-                        None => true,
-                        Some((best_fresh, best_depth, _)) => {
-                            (kid_is_fresh && !*best_fresh)
-                                || (kid_is_fresh == *best_fresh && next_depth > *best_depth)
+                    let short_name = strip_exe(exe).to_string();
+                    let rank = build_tool_rank(exe);
+                    if rank > 0 {
+                        let cand = ActiveCommandProc {
+                            exe_name: short_name,
+                            is_build_tool: true,
+                            created_unix_secs: kid.created_unix_secs,
+                        };
+                        let replace = match per_shell_build.get(&shell_root) {
+                            None => true,
+                            Some((best_rank, best_depth, best_proc)) => {
+                                rank > *best_rank
+                                    || (rank == *best_rank && next_depth < *best_depth)
+                                    || (rank == *best_rank
+                                        && next_depth == *best_depth
+                                        && kid.created_unix_secs.unwrap_or(0.0)
+                                            > best_proc.created_unix_secs.unwrap_or(0.0))
+                            }
+                        };
+                        if replace {
+                            per_shell_build.insert(shell_root, (rank, next_depth, cand));
                         }
-                    };
-                    if replace {
-                        best_custom = Some((kid_is_fresh, next_depth, candidate));
+                    } else {
+                        let cand = ActiveCommandProc {
+                            exe_name: short_name,
+                            is_build_tool: false,
+                            created_unix_secs: kid.created_unix_secs,
+                        };
+                        let replace = match per_shell_custom.get(&shell_root) {
+                            None => true,
+                            Some((best_fresh, best_depth, best_proc)) => {
+                                (kid_is_fresh && !*best_fresh)
+                                    || (kid_is_fresh == *best_fresh
+                                        && kid.created_unix_secs.unwrap_or(0.0)
+                                            > best_proc.created_unix_secs.unwrap_or(0.0))
+                                    || (kid_is_fresh == *best_fresh
+                                        && kid.created_unix_secs == best_proc.created_unix_secs
+                                        && next_depth > *best_depth)
+                            }
+                        };
+                        if replace {
+                            per_shell_custom.insert(shell_root, (kid_is_fresh, next_depth, cand));
+                        }
                     }
                 }
             }
 
-            queue.push_back((kid_pid, next_depth, under_shell, shell_is_fresh));
+            queue.push_back((kid_pid, next_depth, root_shell_pid, shell_is_fresh));
         }
     }
 
-    if let Some((_, _, proc_info)) = best_build {
-        return Some(proc_info);
-    }
-    if let Some((_, _, proc_info)) = best_custom {
-        return Some(proc_info);
-    }
-
-    for (sh_pid, sh_depth, sh_info) in visited_shells {
+    for (sh_pid, sh_depth, shell_root, sh_info) in visited_shells {
         let is_fresh = sh_info
             .created_unix_secs
             .map(|t| t >= fresh_cutoff)
             .unwrap_or(false);
         let has_cmd_child = shells_with_fresh_child.contains(&sh_pid);
         if is_fresh || has_cmd_child {
-            let candidate = ActiveCommandProc {
+            let cand = ActiveCommandProc {
                 exe_name: strip_exe(&sh_info.exe_lower).to_string(),
                 is_build_tool: false,
                 created_unix_secs: sh_info.created_unix_secs,
             };
-            let replace = match &best_shell {
+            let replace = match per_shell_shell.get(&shell_root) {
                 None => true,
-                Some((best_fresh, best_depth, _)) => {
+                Some((best_fresh, best_depth, best_proc)) => {
                     (is_fresh && !*best_fresh)
-                        || (is_fresh == *best_fresh && sh_depth > *best_depth)
+                        || (is_fresh == *best_fresh
+                            && sh_info.created_unix_secs.unwrap_or(0.0)
+                                > best_proc.created_unix_secs.unwrap_or(0.0))
+                        || (is_fresh == *best_fresh
+                            && sh_info.created_unix_secs == best_proc.created_unix_secs
+                            && sh_depth > *best_depth)
                 }
             };
             if replace {
-                best_shell = Some((is_fresh, sh_depth, candidate));
+                per_shell_shell.insert(shell_root, (is_fresh, sh_depth, cand));
             }
         }
     }
 
-    best_shell.map(|(_, _, p)| p)
+    let mut shell_roots: HashSet<u32> = HashSet::new();
+    shell_roots.extend(per_shell_build.keys().copied());
+    shell_roots.extend(per_shell_custom.keys().copied());
+    shell_roots.extend(per_shell_shell.keys().copied());
+
+    let mut builds: Vec<(u8, usize, ActiveCommandProc)> = Vec::new();
+    let mut customs: Vec<(bool, usize, ActiveCommandProc)> = Vec::new();
+    let mut shells: Vec<(bool, usize, ActiveCommandProc)> = Vec::new();
+
+    for sr in shell_roots {
+        if let Some(v) = per_shell_build.remove(&sr) {
+            builds.push(v);
+        } else if let Some(v) = per_shell_custom.remove(&sr) {
+            customs.push(v);
+        } else if let Some(v) = per_shell_shell.remove(&sr) {
+            shells.push(v);
+        }
+    }
+
+    builds.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| {
+                b.2.created_unix_secs
+                    .unwrap_or(0.0)
+                    .total_cmp(&a.2.created_unix_secs.unwrap_or(0.0))
+            })
+    });
+    customs.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| {
+                b.2.created_unix_secs
+                    .unwrap_or(0.0)
+                    .total_cmp(&a.2.created_unix_secs.unwrap_or(0.0))
+            })
+            .then_with(|| b.1.cmp(&a.1))
+    });
+    shells.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| {
+                b.2.created_unix_secs
+                    .unwrap_or(0.0)
+                    .total_cmp(&a.2.created_unix_secs.unwrap_or(0.0))
+            })
+            .then_with(|| b.1.cmp(&a.1))
+    });
+
+    let mut out = Vec::with_capacity(builds.len() + customs.len() + shells.len());
+    out.extend(builds.into_iter().map(|(_, _, p)| p));
+    out.extend(customs.into_iter().map(|(_, _, p)| p));
+    out.extend(shells.into_iter().map(|(_, _, p)| p));
+    out
+}
+
+/// 纯函数：返回优先级最高的活跃命令子进程（兼容旧调用）。
+#[cfg(test)]
+pub(crate) fn detect_active_cmd_in_procs(
+    procs: &[ProcInfo],
+    self_pid: u32,
+    cmd_started_ts: f64,
+) -> Option<ActiveCommandProc> {
+    detect_active_commands_from_procs(procs, self_pid, cmd_started_ts)
+        .into_iter()
+        .next()
 }
 
 #[cfg(windows)]
 mod win {
-    use super::{detect_active_cmd_in_procs, ActiveCommandProc, ProcInfo};
+    use super::{detect_active_commands_from_procs, ActiveCommandProc, ProcInfo};
 
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
@@ -394,9 +468,11 @@ mod win {
         }
     }
 
-    pub(super) fn probe_active_command_impl(cmd_started_ts: f64) -> Option<ActiveCommandProc> {
+    pub(super) fn probe_active_commands_impl(cmd_started_ts: f64) -> Vec<ActiveCommandProc> {
         let snap_raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-        let snap = HandleGuard::new(snap_raw)?;
+        let Some(snap) = HandleGuard::new(snap_raw) else {
+            return Vec::new();
+        };
 
         let mut entry = ProcessEntry32W {
             dw_size: core::mem::size_of::<ProcessEntry32W>() as u32,
@@ -443,18 +519,23 @@ mod win {
         }
 
         drop(snap);
-        detect_active_cmd_in_procs(&procs, std::process::id(), cmd_started_ts)
+        detect_active_commands_from_procs(&procs, std::process::id(), cmd_started_ts)
     }
 }
 
 #[cfg(windows)]
-pub(crate) fn probe_active_command(cmd_started_ts: f64) -> Option<ActiveCommandProc> {
-    win::probe_active_command_impl(cmd_started_ts)
+pub(crate) fn probe_active_commands(cmd_started_ts: f64) -> Vec<ActiveCommandProc> {
+    win::probe_active_commands_impl(cmd_started_ts)
 }
 
 #[cfg(not(windows))]
-pub(crate) fn probe_active_command(_cmd_started_ts: f64) -> Option<ActiveCommandProc> {
-    None
+pub(crate) fn probe_active_commands(_cmd_started_ts: f64) -> Vec<ActiveCommandProc> {
+    Vec::new()
+}
+
+#[allow(dead_code)]
+pub(crate) fn probe_active_command(cmd_started_ts: f64) -> Option<ActiveCommandProc> {
+    probe_active_commands(cmd_started_ts).into_iter().next()
 }
 
 #[cfg(test)]

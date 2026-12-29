@@ -820,6 +820,7 @@ struct SessionRuntimeState {
     compact_count: u32,
     pending_subagent_roles: std::collections::VecDeque<String>,
     pending_subagent_types: std::collections::VecDeque<String>,
+    bg_task_active: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -863,7 +864,7 @@ pub struct LocalTelemetry {
     subagent_types: HashMap<String, String>,
     session_last_hist_ts: HashMap<(String, String, String, String), f64>,
     summary_cache: SummaryMetaCache,
-    cached_proc_probe: Option<(f64, Option<proc_tree::ActiveCommandProc>)>,
+    cached_proc_probe: Option<(f64, Vec<proc_tree::ActiveCommandProc>)>,
 }
 
 fn format_model_display_name(model_id: &str) -> String {
