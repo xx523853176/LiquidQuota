@@ -70,6 +70,7 @@ pub(crate) fn save_config(
     new_config.y = old_cfg.y;
     new_config.last_mode = old_cfg.last_mode.clone();
     new_config.sparkline_window = old_cfg.sparkline_window.clone();
+    new_config.ignored_update_version = old_cfg.ignored_update_version.clone();
     let live_full_h = state
         .full_height
         .lock()

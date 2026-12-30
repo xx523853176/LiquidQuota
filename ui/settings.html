@@ -40,7 +40,6 @@
         </g>
       </svg>
       <span class="title-text" id="settingsTitleText">偏好设置</span>
-      <span class="ver-badge" id="appVersion">LiquidQuota</span>
     </div>
     <button class="close-btn" id="btnClose"><svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
   </header>
@@ -196,7 +195,7 @@
       </section>
 
       <section class="card">
-        <div class="card-title">窗口与快捷键</div>
+        <div class="card-title">系统设置</div>
         <div class="src-grid">
           <label class="src-tile">
             <span class="src-meta">
@@ -211,16 +210,60 @@
             <span class="switch"><input type="checkbox" id="swAutoStart"><span class="slider"></span></span>
           </label>
         </div>
-        <div class="hk-row">
-          <div class="hk-info">
-            <span class="hk-name">内置截图快捷键</span>
-            <span class="hk-sub">一键将挂件画面复制到剪贴板</span>
+        <label class="source-line update-auto-row">
+          <span class="hk-info">
+            <span class="hk-name">自动检查更新</span>
+            <span class="hk-sub">启动后静默检查新版本</span>
+          </span>
+          <span class="switch"><input type="checkbox" id="swAutoCheckUpdate"><span class="slider"></span></span>
+        </label>
+      </section>
+
+      <section class="card" id="updateCard">
+        <div class="card-title">版本与更新</div>
+        <div class="update-head">
+          <div class="update-brand-row">
+            <button type="button" class="update-repo-link" id="btnOpenReleasePage" title="在 GitHub 查看项目">
+              <span>LiquidQuota</span>
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 2.5H2.8A1.3 1.3 0 0 0 1.5 3.8v5.4a1.3 1.3 0 0 0 1.3 1.3h5.4a1.3 1.3 0 0 0 1.3-1.3V7"/>
+                <path d="M7.5 1.5h3v3"/>
+                <path d="M5.5 6.5l5-5"/>
+              </svg>
+            </button>
+            <span class="update-ver-pill" id="updateCurVer">v…</span>
+            <span class="update-state-txt" id="updateStatusText"></span>
           </div>
-          <button class="btn hk-btn" id="btnHotkey">Ctrl+Shift+S</button>
+          <button type="button" class="btn update-check-btn" id="btnCheckUpdate">检查更新</button>
         </div>
-        <div class="shot-note" id="shotNote">
-          原生材质下，全部窗口均支持 Win+Shift+S / 微信 / QQ 等外部截图工具直接截取
+        <div id="updateDetails" class="update-details" hidden>
+          <div class="update-ver-line">
+            <span class="update-new-badge" id="updateNewBadge"></span>
+            <span class="hk-sub" id="updatePublishedAt"></span>
+          </div>
+          <div class="update-notes" id="updateNotes" hidden></div>
+          <div class="status-msg" id="updateWarnText" hidden></div>
+          <div class="update-actions" id="updateActions">
+            <button type="button" class="btn primary update-primary-btn" id="btnStartUpdate">立即更新</button>
+            <button type="button" class="update-link-btn" id="btnSnoozeUpdate">稍后</button>
+            <button type="button" class="update-link-btn" id="btnIgnoreUpdate">忽略此版本</button>
+          </div>
+          <div id="updateConfirmBox" class="update-confirm" hidden>
+            <div class="update-confirm-txt">将自动下载校验并无感刷新窗口，所有配置与历史数据完整保留</div>
+            <div class="update-confirm-actions">
+              <button type="button" class="btn primary update-primary-btn" id="btnConfirmUpdate">确认更新</button>
+              <button type="button" class="btn update-check-btn" id="btnCancelConfirmUpdate">取消</button>
+            </div>
+          </div>
+          <div id="updateProgressBox" class="update-progress" hidden>
+            <div class="update-prog-track"><div class="update-prog-fill" id="updateProgFill" style="width:0%"></div></div>
+            <div class="update-prog-row">
+              <span class="hk-sub" id="updateProgText">准备中…</span>
+              <button type="button" class="update-link-btn" id="btnCancelDownload">取消</button>
+            </div>
+          </div>
         </div>
+        <div class="status-msg err" id="updateErrorText" hidden></div>
       </section>
     </div>
 
@@ -287,6 +330,20 @@
         <div class="btn-row even" style="padding-top:4px;border-top:1px solid var(--div);">
           <button class="btn primary" id="btnTestBubble">测试气泡</button>
           <button class="btn" id="btnEditBubbles">编辑语录</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">截图快捷键</div>
+        <div class="hk-row">
+          <div class="hk-info">
+            <span class="hk-name">内置截图快捷键</span>
+            <span class="hk-sub">一键将挂件画面复制到剪贴板</span>
+          </div>
+          <button class="btn hk-btn" id="btnHotkey">Ctrl+Shift+S</button>
+        </div>
+        <div class="shot-note" id="shotNote">
+          当前材质（亚克力 / 云母 / 磨砂玻璃）支持直接用 Win+Shift+S、微信、QQ 等外部工具截图，也可使用上方快捷键一键复制到剪贴板。
         </div>
       </section>
     </div>

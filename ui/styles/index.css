@@ -1324,3 +1324,40 @@
     flex-shrink: 0;
   }
   .notch-expand:hover { background: var(--btn-hv); color: var(--text-1); }
+
+  .update-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--c-ok-green);
+    background: transparent;
+    color: var(--c-ok-green);
+    font-family: var(--mono-font);
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: opacity 0.16s ease, transform 0.12s ease;
+  }
+  .update-pill:hover { opacity: 0.86; }
+  .update-pill:active { transform: scale(0.95); }
+
+  #dockStar,
+  #notchStar {
+    position: relative;
+  }
+  .star-update-dot {
+    position: absolute;
+    top: -1px;
+    right: -2px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--c-ok-green);
+    pointer-events: none;
+    z-index: 3;
+  }

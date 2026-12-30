@@ -45,6 +45,7 @@
           </g>
         </svg>
         <span class="brand-label" id="heroLabel">LIQUIDQUOTA</span>
+        <button type="button" class="update-pill" id="btnUpdatePill" style="display:none;" title="发现新版本，点击前往更新"></button>
         <button class="unpin-btn" id="btnUnpin"><svg width="7" height="7" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 2L8 8M8 2L2 8"/></svg></button>
       </div>
       <div class="live-pill" id="livePill">
@@ -136,6 +137,7 @@
   <!-- 2. Edge Dock 侧面贴边条（启用来源去色单色官方标准 Logo） -->
   <div class="dock-view" id="dockView">
     <div class="dock-top-peak" id="dockStar">
+      <span class="star-update-dot" id="dockUpdateDot" style="display:none;" aria-hidden="true"></span>
       <svg width="16" height="16" viewBox="0 0 28 28" style="flex-shrink:0;">
         <g clip-path="url(#starClip)">
           <rect width="28" height="28" fill="url(#gVert)"/>
@@ -156,6 +158,7 @@
   <div class="notch-view" id="notchView">
     <div class="notch-brand-group">
       <div class="notch-left" id="notchStar">
+        <span class="star-update-dot" id="notchUpdateDot" style="display:none;" aria-hidden="true"></span>
         <svg width="15" height="15" viewBox="0 0 28 28">
           <g clip-path="url(#starClip)">
             <rect width="28" height="28" fill="url(#gVert)"/>

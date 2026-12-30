@@ -2308,3 +2308,52 @@ setInterval(() => {
   if (typeof document !== "undefined" && document.hidden) return;
   refreshMainLiveCountdowns();
 }, 15000);
+
+// E5: 软件内更新提醒（Full 胶囊 + Dock/Notch 星核绿点，不触碰手势切片区）
+(() => {
+  const pill = document.getElementById("btnUpdatePill");
+  const dockDot = document.getElementById("dockUpdateDot");
+  const notchDot = document.getElementById("notchUpdateDot");
+  const dockStar = document.getElementById("dockStar");
+  const notchStar = document.getElementById("notchStar");
+
+  function applyUpdateBadge(status) {
+    const show = Boolean(status && status.effective_notify && status.latest_version);
+    const ver = show ? String(status.latest_version).replace(/^v/i, "") : "";
+    if (pill) {
+      pill.style.display = show ? "inline-flex" : "none";
+      if (show) {
+        pill.textContent = `↑ v${ver}`;
+        pill.title = `发现新版本 v${ver}，点击前往更新`;
+      }
+    }
+    if (dockDot) dockDot.style.display = show ? "block" : "none";
+    if (notchDot) notchDot.style.display = show ? "block" : "none";
+    const baseTip = "LiquidQuota";
+    const starTip = show ? `${baseTip} · 发现新版本 v${ver}` : "";
+    if (dockStar) {
+      if (show) dockStar.title = starTip;
+      else if (dockStar.title.includes("发现新版本")) dockStar.removeAttribute("title");
+    }
+    if (notchStar) {
+      if (show) notchStar.title = starTip;
+      else if (notchStar.title.includes("发现新版本")) notchStar.removeAttribute("title");
+    }
+  }
+
+  if (pill) {
+    pill.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (window.__TAURI__) {
+        invoke("open_settings_update").catch(() => {});
+      }
+    });
+    pill.addEventListener("mousedown", (e) => e.stopPropagation());
+    pill.addEventListener("dblclick", (e) => e.stopPropagation());
+  }
+
+  if (window.__TAURI__) {
+    listen("update-status-changed", (e) => applyUpdateBadge(e.payload));
+    invoke("get_update_status").then(applyUpdateBadge).catch(() => {});
+  }
+})();

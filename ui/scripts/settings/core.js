@@ -123,23 +123,57 @@ function toggleDebugTab() {
   }
 }
 
-document.getElementById("settingsTitleText")?.addEventListener("click", (e) => {
-  e.stopPropagation();
-  titleClickCount += 1;
-  if (titleClickResetTimer) clearTimeout(titleClickResetTimer);
-  titleClickResetTimer = setTimeout(() => {
-    titleClickCount = 0;
-    titleClickResetTimer = 0;
-  }, 2000);
-  if (titleClickCount >= 5) {
-    titleClickCount = 0;
-    if (titleClickResetTimer) {
-      clearTimeout(titleClickResetTimer);
-      titleClickResetTimer = 0;
+(() => {
+  const titleEl = document.getElementById("settingsTitleText");
+  if (!titleEl) return;
+  let titleDragSuppressed = false;
+
+  titleEl.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    titleDragSuppressed = false;
+    glass?.prepMonitorSnapshot?.();
+    const x0 = e.screenX;
+    const y0 = e.screenY;
+    const onMove = (me) => {
+      if (Math.hypot(me.screenX - x0, me.screenY - y0) >= 3) {
+        cleanup();
+        titleDragSuppressed = true;
+        glass?.beginDrag?.();
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove, true);
+      window.removeEventListener("mouseup", cleanup, true);
+      window.removeEventListener("blur", cleanup, true);
+    };
+    window.addEventListener("mousemove", onMove, true);
+    window.addEventListener("mouseup", cleanup, true);
+    window.addEventListener("blur", cleanup, true);
+  });
+
+  titleEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (titleDragSuppressed) {
+      titleDragSuppressed = false;
+      return;
     }
-    toggleDebugTab();
-  }
-});
+    titleClickCount += 1;
+    if (titleClickResetTimer) clearTimeout(titleClickResetTimer);
+    titleClickResetTimer = setTimeout(() => {
+      titleClickCount = 0;
+      titleClickResetTimer = 0;
+    }, 2000);
+    if (titleClickCount >= 5) {
+      titleClickCount = 0;
+      if (titleClickResetTimer) {
+        clearTimeout(titleClickResetTimer);
+        titleClickResetTimer = 0;
+      }
+      toggleDebugTab();
+    }
+  });
+})();
 
 function hideSettingsWindow() {
   if (recordingHotkey) {
@@ -163,9 +197,10 @@ btnCloseEl.addEventListener("click", (e) => {
 
 // 单个平台只显示自身的错误或正在进行的操作，整批结果保留在刷新记录中。
 let sourceAction = null;
-window.__TAURI__?.app?.getVersion?.().then(v=>{
-  document.getElementById("appVersion").textContent = "LiquidQuota v"+v;
-}).catch(()=>{});
+window.__TAURI__?.app?.getVersion?.().then((v) => {
+  const pill = document.getElementById("updateCurVer");
+  if (pill && v) pill.textContent = "v" + String(v).replace(/^v/i, "");
+}).catch(() => {});
 let settingToastTimer;
 function showSettingToast(message, kind) {
   const el = document.getElementById("settingToast");
@@ -408,8 +443,8 @@ function applyMaterialUI(mat) {
   const noteEl = document.getElementById("shotNote");
   if (noteEl) {
     noteEl.textContent = m === "liquid_glass"
-      ? "液态折射模式下请按下方快捷键截屏（主窗自动连带气泡/详情窗，详情与设置窗也可单独按键截取）"
-      : "原生材质下，全部窗口均支持 Win+Shift+S / 微信 / QQ 等外部截图工具直接截取";
+      ? "当前为液态玻璃效果，外部截图工具可能无法截取透明画面，请使用上方快捷键一键截屏（主浮窗会自动连带气泡和详情一起截取，详情与设置窗也可单独截取）。"
+      : "当前材质（亚克力 / 云母 / 磨砂玻璃）支持直接用 Win+Shift+S、微信、QQ 等外部工具截图，也可使用上方快捷键一键复制到剪贴板。";
   }
   glass?.setNativeBackdrop(m !== "liquid_glass", m);
   applyColorSchemeUI(currentConfig.color_scheme, m);
@@ -596,6 +631,8 @@ function syncConfigControls(cfg) {
 
   document.getElementById("swAlwaysOnTop").checked = Boolean(currentConfig.always_on_top);
   document.getElementById("swAutoStart").checked = Boolean(currentConfig.auto_start);
+  const swAutoUpd = document.getElementById("swAutoCheckUpdate");
+  if (swAutoUpd) swAutoUpd.checked = currentConfig.auto_check_update !== false;
   applyMaterialUI(currentConfig.window_material);
   applyColorSchemeUI(currentConfig.color_scheme, currentConfig.window_material);
   const curList = (window.LQCommon?.SUPPORTED_CURRENCIES || [
@@ -745,6 +782,9 @@ document.getElementById("swAlwaysOnTop").addEventListener("change", (e) => {
 });
 document.getElementById("swAutoStart").addEventListener("change", (e) => {
   persistConfigPatch({ auto_start: e.target.checked });
+});
+document.getElementById("swAutoCheckUpdate")?.addEventListener("change", (e) => {
+  persistConfigPatch({ auto_check_update: e.target.checked });
 });
 document.querySelectorAll("#matSeg .mat-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -1156,5 +1196,219 @@ if (window.__TAURI__) {
       return;
     }
     invoke("reveal_settings_window", { height: 468 }).catch(() => {});
+    checkPendingFocusUpdate();
   })();
+}
+
+// E5: 设置页「版本与更新」交互控制
+let latestUpdateStatus = null;
+let updateDownloading = false;
+
+function focusUpdateCard() {
+  const tabBtn = document.querySelector('[data-tab="general"]');
+  if (tabBtn) tabBtn.click();
+  const card = document.getElementById("updateCard");
+  if (!card) return;
+  card.scrollIntoView({ behavior: "smooth", block: "center" });
+  card.classList.add("is-highlighted");
+  setTimeout(() => card.classList.remove("is-highlighted"), 1200);
+}
+
+function checkPendingFocusUpdate() {
+  if (!window.__TAURI__) return;
+  invoke("take_settings_focus_update").then((should) => {
+    if (should) focusUpdateCard();
+  }).catch(() => {});
+}
+
+function fmtBytesMB(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 MB";
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+let updateConfirmOpen = false;
+
+function syncUpdateSubpanels(status) {
+  const actionsEl = document.getElementById("updateActions");
+  const confirmBox = document.getElementById("updateConfirmBox");
+  const progBox = document.getElementById("updateProgressBox");
+  const hasUpdate = Boolean(status && status.has_update && status.latest_version);
+
+  if (!hasUpdate) {
+    updateConfirmOpen = false;
+    if (actionsEl) actionsEl.hidden = true;
+    if (confirmBox) confirmBox.hidden = true;
+    if (progBox && !updateDownloading) progBox.hidden = true;
+    return;
+  }
+  if (updateDownloading) {
+    updateConfirmOpen = false;
+    if (actionsEl) actionsEl.hidden = true;
+    if (confirmBox) confirmBox.hidden = true;
+    if (progBox) progBox.hidden = false;
+    return;
+  }
+  if (updateConfirmOpen) {
+    if (actionsEl) actionsEl.hidden = true;
+    if (confirmBox) confirmBox.hidden = false;
+    if (progBox) progBox.hidden = true;
+    return;
+  }
+  if (actionsEl) actionsEl.hidden = false;
+  if (confirmBox) confirmBox.hidden = true;
+  if (progBox) progBox.hidden = true;
+}
+
+function renderUpdateUI(status) {
+  latestUpdateStatus = status || null;
+  const verPill = document.getElementById("updateCurVer");
+  const statusEl = document.getElementById("updateStatusText");
+  const detailsEl = document.getElementById("updateDetails");
+  const newBadgeEl = document.getElementById("updateNewBadge");
+  const pubEl = document.getElementById("updatePublishedAt");
+  const notesEl = document.getElementById("updateNotes");
+  const warnEl = document.getElementById("updateWarnText");
+  const errEl = document.getElementById("updateErrorText");
+  const startBtn = document.getElementById("btnStartUpdate");
+  const snoozeBtn = document.getElementById("btnSnoozeUpdate");
+  const ignoreBtn = document.getElementById("btnIgnoreUpdate");
+
+  if (!status || !statusEl) return;
+  const cur = String(status.current_version || "").replace(/^v/i, "");
+  const latest = status.latest_version ? String(status.latest_version).replace(/^v/i, "") : "";
+  if (verPill && cur) verPill.textContent = `v${cur}`;
+
+  if (errEl) {
+    errEl.hidden = !status.error;
+    errEl.textContent = status.error || "";
+  }
+
+  if (status.has_update && latest) {
+    statusEl.textContent = status.ignored
+      ? `已忽略 v${latest}`
+      : status.snoozed
+        ? `稍后提醒 v${latest}`
+        : `发现 v${latest}`;
+    if (detailsEl) detailsEl.hidden = false;
+    if (newBadgeEl) newBadgeEl.textContent = `新版本 v${latest}`;
+    if (pubEl) pubEl.textContent = status.published_at ? String(status.published_at).slice(0, 10) : "";
+    if (notesEl) {
+      notesEl.hidden = !status.release_notes;
+      notesEl.textContent = status.release_notes || "";
+    }
+    if (warnEl) {
+      warnEl.hidden = Boolean(status.can_auto_update);
+      warnEl.textContent = status.can_auto_update ? "" : (status.cannot_update_reason || "请点击上方项目链接前往发布页下载");
+    }
+    if (startBtn) {
+      startBtn.hidden = !status.can_auto_update;
+      startBtn.textContent = "立即更新";
+    }
+    if (snoozeBtn) snoozeBtn.hidden = status.snoozed || status.ignored;
+    if (ignoreBtn) ignoreBtn.hidden = status.ignored;
+  } else {
+    if (detailsEl) detailsEl.hidden = true;
+    if (status.post_updated) {
+      statusEl.textContent = "已更新";
+    } else if (status.checked_at > 0) {
+      statusEl.textContent = "已是最新";
+    } else {
+      statusEl.textContent = "";
+    }
+  }
+  syncUpdateSubpanels(status);
+}
+
+document.getElementById("btnCheckUpdate")?.addEventListener("click", async () => {
+  if (!window.__TAURI__) return;
+  const btn = document.getElementById("btnCheckUpdate");
+  const statusEl = document.getElementById("updateStatusText");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "检查中…";
+  try {
+    const res = await invoke("check_update", { manual: true });
+    renderUpdateUI(res);
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "检查失败";
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+document.getElementById("btnStartUpdate")?.addEventListener("click", () => {
+  updateConfirmOpen = true;
+  syncUpdateSubpanels(latestUpdateStatus);
+});
+
+document.getElementById("btnCancelConfirmUpdate")?.addEventListener("click", () => {
+  updateConfirmOpen = false;
+  syncUpdateSubpanels(latestUpdateStatus);
+});
+
+document.getElementById("btnConfirmUpdate")?.addEventListener("click", async () => {
+  if (!window.__TAURI__ || updateDownloading) return;
+  updateDownloading = true;
+  updateConfirmOpen = false;
+  const errEl = document.getElementById("updateErrorText");
+  const fill = document.getElementById("updateProgFill");
+  const txt = document.getElementById("updateProgText");
+  if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+  if (fill) fill.style.width = "0%";
+  if (txt) txt.textContent = "正在准备下载…";
+  syncUpdateSubpanels(latestUpdateStatus);
+  try {
+    await invoke("download_and_apply_update");
+  } catch (err) {
+    updateDownloading = false;
+    if (errEl) {
+      errEl.hidden = false;
+      errEl.textContent = String(err || "更新失败");
+    }
+    renderUpdateUI(latestUpdateStatus);
+  }
+});
+
+document.getElementById("btnCancelDownload")?.addEventListener("click", () => {
+  if (window.__TAURI__) invoke("cancel_update_download").catch(() => {});
+});
+
+document.getElementById("btnSnoozeUpdate")?.addEventListener("click", async () => {
+  const ver = latestUpdateStatus?.latest_version;
+  if (!window.__TAURI__ || !ver) return;
+  const res = await invoke("snooze_update_version", { version: ver }).catch(() => null);
+  if (res) renderUpdateUI(res);
+});
+
+document.getElementById("btnIgnoreUpdate")?.addEventListener("click", async () => {
+  const ver = latestUpdateStatus?.latest_version;
+  if (!window.__TAURI__ || !ver) return;
+  const res = await invoke("ignore_update_version", { version: ver }).catch(() => null);
+  if (res) renderUpdateUI(res);
+});
+
+document.getElementById("btnOpenReleasePage")?.addEventListener("click", () => {
+  const url = latestUpdateStatus?.release_url || "https://github.com/xx523853176/LiquidQuota/releases";
+  if (window.__TAURI__) {
+    invoke("open_external_url", { url }).catch(() => {});
+  }
+});
+
+if (window.__TAURI__) {
+  listen("update-status-changed", (e) => renderUpdateUI(e.payload));
+  listen("update-progress", (e) => {
+    const p = e.payload || {};
+    const fill = document.getElementById("updateProgFill");
+    const txt = document.getElementById("updateProgText");
+    const progBox = document.getElementById("updateProgressBox");
+    if (progBox) progBox.hidden = false;
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, Number(p.percent || 0)))}%`;
+    if (txt) {
+      const sizeStr = p.total > 0 ? ` (${fmtBytesMB(p.downloaded)} / ${fmtBytesMB(p.total)})` : "";
+      txt.textContent = `${p.message || "正在更新…"}${sizeStr}`;
+    }
+  });
+  listenWin("settings-focus-update", () => focusUpdateCard());
+  invoke("get_update_status").then(renderUpdateUI).catch(() => {});
+  checkPendingFocusUpdate();
 }

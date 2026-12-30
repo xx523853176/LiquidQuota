@@ -22,6 +22,7 @@ mod sync_progress;
 mod tasks;
 mod tooltip_win;
 mod turn_log;
+mod updater;
 mod util;
 mod window_ops;
 
@@ -116,6 +117,9 @@ pub(crate) struct AppState {
     pub(crate) bubble_engine: Mutex<bubble::BubbleEngine>,
     pub(crate) toast_state: Mutex<ToastQueueState>,
     pub(crate) tray_topmost: Mutex<Option<CheckMenuItem<tauri::Wry>>>,
+    pub(crate) tray_update: Mutex<Option<MenuItem<tauri::Wry>>>,
+    pub(crate) pending_settings_focus_update: AtomicBool,
+    pub(crate) update: updater::UpdateState,
     pub(crate) hidden_in_tray: AtomicBool,
     pub(crate) temp_unpinned: AtomicBool,
     pub(crate) active_detail_source: Mutex<Option<String>>,
@@ -888,6 +892,9 @@ fn restore_main_window(win: &WebviewWindow, cfg: &AppConfig) {
 }
 
 fn main() {
+    let startup_flags = updater::StartupUpdateFlags::from_args(std::env::args());
+    updater::handle_startup_housekeeping(&startup_flags);
+
     let data_dir = config::resolve_data_dir();
     let mut cfg = config::load_config(&data_dir);
     cfg.auto_start = config::is_windows_autostart_enabled();
@@ -957,6 +964,9 @@ fn main() {
         bubble_engine: Mutex::new(bubble_engine),
         toast_state: Mutex::new(ToastQueueState::default()),
         tray_topmost: Mutex::new(None),
+        tray_update: Mutex::new(None),
+        pending_settings_focus_update: AtomicBool::new(false),
+        update: updater::UpdateState::new(startup_flags.post_update),
         hidden_in_tray: AtomicBool::new(false),
         temp_unpinned: AtomicBool::new(false),
         active_detail_source: Mutex::new(None),
@@ -1031,11 +1041,16 @@ fn main() {
                 MenuItem::with_id(app, "tray_insights", "用量洞察...", true, None::<&str>)?;
             let item_settings =
                 MenuItem::with_id(app, "tray_settings", "偏好设置...", true, None::<&str>)?;
+            let item_update =
+                MenuItem::with_id(app, "tray_update", "检查更新...", true, None::<&str>)?;
             let item_sep = PredefinedMenuItem::separator(app)?;
             let item_exit = MenuItem::with_id(app, "tray_exit", "退出挂件", true, None::<&str>)?;
 
             if let Ok(mut guard) = state_for_setup.tray_topmost.lock() {
                 *guard = Some(item_topmost.clone());
+            }
+            if let Ok(mut guard) = state_for_setup.tray_update.lock() {
+                *guard = Some(item_update.clone());
             }
 
             let tray_menu = Menu::with_items(
@@ -1046,6 +1061,7 @@ fn main() {
                     &item_topmost,
                     &item_insights,
                     &item_settings,
+                    &item_update,
                     &item_sep,
                     &item_exit,
                 ],
@@ -1138,6 +1154,13 @@ fn main() {
                     "tray_settings" => {
                         let _ = window_ops::open_settings_window_inner(app);
                     }
+                    "tray_update" => {
+                        state_for_tray
+                            .pending_settings_focus_update
+                            .store(true, Ordering::SeqCst);
+                        let _ = window_ops::open_settings_window_inner(app);
+                        let _ = app.emit_to("settings", "settings-focus-update", ());
+                    }
                     "tray_exit" => {
                         app.exit(0);
                     }
@@ -1175,7 +1198,41 @@ fn main() {
                     tasks::spawn_windows_watchers(app.handle(), &state_for_setup, &win);
                 }
                 let _ = win.emit_to("main", "view-mode", &init_mode);
+                if startup_flags.start_hidden {
+                    state_for_setup.hidden_in_tray.store(true, Ordering::SeqCst);
+                    let _ = win.hide();
+                }
             }
+
+            if startup_flags.reopen_insights || startup_flags.reopen_settings {
+                let app_reopen = app.handle().clone();
+                let reopen_ins = startup_flags.reopen_insights;
+                let reopen_set = startup_flags.reopen_settings;
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    if reopen_ins {
+                        let _ = window_ops::open_insights_window_inner(&app_reopen);
+                    }
+                    if reopen_set {
+                        let _ = window_ops::open_settings_window_inner(&app_reopen);
+                    }
+                });
+            }
+
+            let should_auto_check = state_for_setup
+                .config
+                .lock()
+                .map(|c| c.auto_check_update)
+                .unwrap_or(true);
+            if should_auto_check {
+                let app_upd = app.handle().clone();
+                let st_upd = Arc::clone(&state_for_setup);
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    let _ = updater::run_check_update(&app_upd, &st_upd, false).await;
+                });
+            }
+
             #[cfg(all(debug_assertions, feature = "settings-preview"))]
             window_ops::build_settings_window(app.handle(), true)?;
             Ok(())
@@ -1372,7 +1429,15 @@ fn main() {
             commands::config::save_config,
             commands::config::sync_system_theme,
             commands::config::cycle_sparkline_window,
-            commands::config::set_sparkline_window
+            commands::config::set_sparkline_window,
+            updater::get_update_status,
+            updater::check_update,
+            updater::ignore_update_version,
+            updater::snooze_update_version,
+            updater::download_and_apply_update,
+            updater::cancel_update_download,
+            updater::open_settings_update,
+            updater::take_settings_focus_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

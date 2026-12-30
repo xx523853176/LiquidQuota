@@ -112,6 +112,10 @@ fn default_currency_mode() -> String {
     "auto".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_qwen_region() -> String {
     "beijing".to_string()
 }
@@ -175,6 +179,10 @@ pub struct AppConfig {
     pub bubble_on_reset: bool,
     pub bubble_on_idle: bool,
     pub screenshot_hotkey: String,
+    #[serde(default = "default_true")]
+    pub auto_check_update: bool,
+    #[serde(default)]
+    pub ignored_update_version: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -219,6 +227,8 @@ impl Default for AppConfig {
             bubble_on_reset: true,
             bubble_on_idle: true,
             screenshot_hotkey: "Ctrl+Shift+S".to_string(),
+            auto_check_update: true,
+            ignored_update_version: None,
             extra: Map::new(),
         }
     }
