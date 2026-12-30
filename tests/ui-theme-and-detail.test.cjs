@@ -700,4 +700,60 @@ describe("7. 后端优化静态守卫", () => {
     assert.equal(rsIds.length, 6, `registry.rs 应包含 6 个源，实际 ${rsIds.join(",")}`);
     assert.deepEqual(jsIds, rsIds, `前后端 Provider ID 顺序或集合不一致: rs=${rsIds.join(",")} js=${jsIds.join(",")}`);
   });
+
+  it("insights.html 按正确顺序加载拆分后的 slice-adapters.js 与 pricing-modal.js", () => {
+    const html = readText("ui/insights.html");
+    const order = [
+      'src="scripts/insights/core.js"',
+      'src="scripts/insights/slice-adapters.js"',
+      'src="scripts/insights/pricing-modal.js"',
+      'src="scripts/insights/tab-overview.js"',
+    ];
+    let prev = -1;
+    for (const marker of order) {
+      const idx = html.indexOf(marker);
+      assert.ok(idx > prev, `insights.html 脚本加载顺序异常或缺失: ${marker}`);
+      prev = idx;
+    }
+    const adapters = readText("ui/scripts/insights/slice-adapters.js");
+    assert.match(adapters, /function buildUnifiedInsights\s*\(/);
+    assert.match(adapters, /function mergeUsageSlices\s*\(/);
+    const pricingModal = readText("ui/scripts/insights/pricing-modal.js");
+    assert.match(pricingModal, /function renderPricingModal\s*\(/);
+    assert.match(pricingModal, /function updateRatesAttentionBadge\s*\(/);
+  });
+
+  it("docs/源码结构导航.md 与 src-tauri/src/、ui/ 实际源码文件双向一致（无遗漏、无死路径）", () => {
+    const mapText = readText("docs/源码结构导航.md");
+    const walk = (relDir, exts) => {
+      const out = [];
+      const absDir = path.join(ROOT, relDir);
+      for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+        const rel = `${relDir}/${entry.name}`;
+        if (entry.isDirectory()) out.push(...walk(rel, exts));
+        else if (exts.some((ext) => entry.name.endsWith(ext))) out.push(rel);
+      }
+      return out;
+    };
+    const actualFiles = [
+      ...walk("src-tauri/src", [".rs"]),
+      ...walk("ui", [".html", ".js", ".css"]),
+    ].sort();
+    const docPaths = new Set();
+    for (const m of mapText.matchAll(/`((?:src-tauri\/src|ui)\/[^`\s*{}]+\.(?:rs|html|js|css))`/g)) {
+      docPaths.add(m[1]);
+    }
+    const missingInDoc = actualFiles.filter((f) => !docPaths.has(f));
+    const staleInDoc = [...docPaths].filter((f) => !fs.existsSync(path.join(ROOT, f))).sort();
+    assert.deepEqual(
+      missingInDoc,
+      [],
+      `以下源码文件未登记在 docs/源码结构导航.md:\n  ${missingInDoc.join("\n  ")}`,
+    );
+    assert.deepEqual(
+      staleInDoc,
+      [],
+      `docs/源码结构导航.md 存在已删除或拼写错误的死路径:\n  ${staleInDoc.join("\n  ")}`,
+    );
+  });
 });
