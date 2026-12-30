@@ -799,7 +799,7 @@ pub(crate) async fn switch_source_detail(
     source_id: String,
 ) -> Result<(), String> {
     let id = source_id.trim();
-    if !matches!(id, "gem" | "ag_gem" | "ag_cg" | "studio" | "codex" | "wb") {
+    if !crate::providers::registry::is_valid_source(id) {
         return Ok(());
     }
     if !state.debug_mock_active.load(std::sync::atomic::Ordering::SeqCst)

@@ -55,14 +55,15 @@ pub(crate) const MAX_FULL_H: f64 = 680.0;
 pub(crate) const DOCK_W: f64 = 54.0;
 pub(crate) const NOTCH_H: f64 = 38.0;
 
-fn enabled_quota_ids(cfg: &AppConfig) -> impl Iterator<Item = &'static str> {
-    [
-        ("gem", cfg.show_gemini),
-        ("ag_gem", cfg.show_ag_gemini),
-        ("ag_cg", cfg.show_ag_cg),
-        ("studio", cfg.show_studio),
-        ("codex", cfg.show_codex),
-    ].into_iter().filter_map(|(id, enabled)| enabled.then_some(id))
+fn enabled_quota_ids<'a>(cfg: &'a AppConfig) -> impl Iterator<Item = &'static str> + 'a {
+    providers::registry::quota_source_ids().filter(move |id| match *id {
+        "gem" => cfg.show_gemini,
+        "ag_gem" => cfg.show_ag_gemini,
+        "ag_cg" => cfg.show_ag_cg,
+        "studio" => cfg.show_studio,
+        "codex" => cfg.show_codex,
+        _ => false,
+    })
 }
 
 pub(crate) fn enabled_source_count(cfg: &AppConfig) -> usize {
@@ -70,7 +71,8 @@ pub(crate) fn enabled_source_count(cfg: &AppConfig) -> usize {
 }
 
 fn source_enabled(cfg: &AppConfig, id: &str) -> bool {
-    (id == "wb" && cfg.show_workbuddy) || enabled_quota_ids(cfg).any(|s| s == id)
+    providers::registry::is_valid_source(id)
+        && ((id == "wb" && cfg.show_workbuddy) || enabled_quota_ids(cfg).any(|s| s == id))
 }
 
 pub(crate) fn compute_dock_height(count: usize, is_native: bool) -> f64 {
@@ -1330,6 +1332,7 @@ fn main() {
             commands::window::compact_menu_action,
             commands::window::close_app,
             commands::window::focus_agent_window,
+            commands::config::get_provider_registry,
             commands::insights::get_quota_snapshot,
             commands::insights::get_codex_local_summary,
             commands::insights::get_codex_history,

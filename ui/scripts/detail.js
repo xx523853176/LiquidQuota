@@ -1,4 +1,13 @@
-const { invoke, getWin, listen, listenWin, bindScreenshotHotkey, bindThemeSync } = window.LQCommon;
+const {
+  invoke,
+  getWin,
+  listen,
+  listenWin,
+  bindScreenshotHotkey,
+  bindThemeSync,
+  providerLabel,
+  providerColorVar,
+} = window.LQCommon;
 
 const LOCK_SVG = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`;
 
@@ -19,6 +28,10 @@ const SOURCE_COLOR_VARS = Object.freeze({
   codex: "var(--c-codex, #788493)",
   wb: "var(--c-wb, #2ED1B2)",
 });
+
+const getSourceLabel = (id) => providerLabel?.(id, SOURCE_LABELS[id] || id) || SOURCE_LABELS[id] || id;
+const getSourceColorVar = (id, fallback = "var(--c-blue, #5B9BFF)") =>
+  providerColorVar?.(id, SOURCE_COLOR_VARS[id] || fallback) || SOURCE_COLOR_VARS[id] || fallback;
 
 const MAX_DETAIL_HEIGHT = 500;
 
@@ -107,10 +120,10 @@ function renderSourceSwitcher(enabledSources) {
     const isActive = id === currentDetailSourceId;
     btn.className = isActive ? "switch-btn is-active" : "switch-btn";
     btn.dataset.sourceId = id;
-    btn.title = SOURCE_LABELS[id] || id;
-    btn.setAttribute("aria-label", `切换到 ${SOURCE_LABELS[id] || id}`);
+    btn.title = getSourceLabel(id);
+    btn.setAttribute("aria-label", `切换到 ${getSourceLabel(id)}`);
     btn.setAttribute("aria-pressed", isActive ? "true" : "false");
-    btn.style.setProperty("--src-accent", SOURCE_COLOR_VARS[id] || "var(--c-blue, #5B9BFF)");
+    btn.style.setProperty("--src-accent", getSourceColorVar(id));
 
     const icon = document.createElement("span");
     icon.className = "source-logo";
@@ -239,7 +252,7 @@ function renderDetail(d) {
 
   const dotEl = document.getElementById("srcDot");
   window.LQCommon.setLogo(dotEl, currentDetailSourceId);
-  dotEl.style.color = SOURCE_COLOR_VARS[currentDetailSourceId] || d.dot_color || "#5B9BFF";
+  dotEl.style.color = getSourceColorVar(currentDetailSourceId, d.dot_color || "#5B9BFF");
   document.getElementById("headTitle").textContent = d.head || "来源详情";
   const subEl = document.getElementById("subPlan");
   subEl.title = subEl.textContent = d.sub || "";

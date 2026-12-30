@@ -78,6 +78,186 @@
     studio: Object.freeze({ dark: "#34C78A", light: "#059669" }),
   });
 
+  // 与 src-tauri/src/providers/registry.rs 100% 对齐的首帧内置兜底注册表
+  const DEFAULT_PROVIDERS = Object.freeze([
+    Object.freeze({
+      id: "gem",
+      display_name: "Gemini Web",
+      short_name: "Gemini",
+      order: 1,
+      config_key: "show_gemini_web",
+      channel_group: "gem",
+      quota_primitive: "rolling_window",
+      has_weekly_default: true,
+      has_insights: true,
+      has_forecast: true,
+      has_detail_sparkline: false,
+      has_model_groups: false,
+      supports_work_state: true,
+      supports_focus_window: true,
+      css_var: "--c-gem",
+      default_currency: "USD",
+    }),
+    Object.freeze({
+      id: "ag_gem",
+      display_name: "AGY · Gemini",
+      short_name: "AG·Gem",
+      order: 2,
+      config_key: "show_agy",
+      channel_group: "agy",
+      quota_primitive: "rolling_window",
+      has_weekly_default: true,
+      has_insights: true,
+      has_forecast: true,
+      has_detail_sparkline: false,
+      has_model_groups: true,
+      supports_work_state: true,
+      supports_focus_window: true,
+      css_var: "--c-aggem",
+      default_currency: "USD",
+    }),
+    Object.freeze({
+      id: "ag_cg",
+      display_name: "AGY · Claude/GPT",
+      short_name: "AG·CG",
+      order: 3,
+      config_key: "show_agy",
+      channel_group: "agy",
+      quota_primitive: "rolling_window",
+      has_weekly_default: true,
+      has_insights: true,
+      has_forecast: true,
+      has_detail_sparkline: false,
+      has_model_groups: true,
+      supports_work_state: true,
+      supports_focus_window: true,
+      css_var: "--c-agcg",
+      default_currency: "USD",
+    }),
+    Object.freeze({
+      id: "codex",
+      display_name: "Codex",
+      short_name: "Codex",
+      order: 4,
+      config_key: "show_codex",
+      channel_group: "codex",
+      quota_primitive: "periodic_plan",
+      has_weekly_default: true,
+      has_insights: true,
+      has_forecast: true,
+      has_detail_sparkline: true,
+      has_model_groups: false,
+      supports_work_state: true,
+      supports_focus_window: true,
+      css_var: "--c-codex",
+      default_currency: "USD",
+    }),
+    Object.freeze({
+      id: "studio",
+      display_name: "AI Studio",
+      short_name: "Studio",
+      order: 5,
+      config_key: "show_ai_studio",
+      channel_group: "studio",
+      quota_primitive: "credit_pool",
+      has_weekly_default: false,
+      has_insights: false,
+      has_forecast: false,
+      has_detail_sparkline: false,
+      has_model_groups: false,
+      supports_work_state: false,
+      supports_focus_window: true,
+      css_var: "--c-studio",
+      default_currency: "USD",
+    }),
+    Object.freeze({
+      id: "wb",
+      display_name: "WorkBuddy",
+      short_name: "WB",
+      order: 6,
+      config_key: "show_workbuddy",
+      channel_group: "wb",
+      quota_primitive: "usage_balance",
+      has_weekly_default: false,
+      has_insights: true,
+      has_forecast: true,
+      has_detail_sparkline: false,
+      has_model_groups: true,
+      supports_work_state: true,
+      supports_focus_window: true,
+      css_var: "--c-wb",
+      default_currency: "CNY",
+    }),
+  ]);
+
+  let activeProviders = DEFAULT_PROVIDERS;
+  let providerMap = new Map(activeProviders.map(p => [p.id, p]));
+  let registrySyncPromise = null;
+
+  function applyProviderRegistry(list) {
+    if (!Array.isArray(list) || list.length === 0) return false;
+    const valid = list.filter(p => p && typeof p.id === "string" && p.id.length > 0);
+    if (valid.length === 0) return false;
+    activeProviders = Object.freeze(valid.map(p => Object.freeze({ ...p })));
+    providerMap = new Map(activeProviders.map(p => [p.id, p]));
+    return true;
+  }
+
+  function getProviders() {
+    return activeProviders;
+  }
+
+  function getProvider(id) {
+    return providerMap.get(id) || null;
+  }
+
+  function listProviders(predicate) {
+    return typeof predicate === "function" ? activeProviders.filter(predicate) : activeProviders.slice();
+  }
+
+  function providerLabel(id, fallback = "") {
+    return getProvider(id)?.display_name || fallback || id || "";
+  }
+
+  function providerShort(id, fallback = "") {
+    return getProvider(id)?.short_name || fallback || id || "";
+  }
+
+  function providerColorVar(id, fallback = "") {
+    const v = getProvider(id)?.css_var;
+    return v ? `var(${v})` : (fallback || "");
+  }
+
+  function providerHasInsights(id) {
+    return Boolean(getProvider(id)?.has_insights);
+  }
+
+  function providerConfigKey(id) {
+    return getProvider(id)?.config_key || "";
+  }
+
+  function isValidSource(id) {
+    return providerMap.has(id);
+  }
+
+  function isValidInsightsPool(id) {
+    return providerHasInsights(id);
+  }
+
+  function syncProviderRegistry() {
+    if (typeof root === "undefined" || !root.__TAURI__?.core?.invoke) {
+      return Promise.resolve(activeProviders);
+    }
+    if (registrySyncPromise) return registrySyncPromise;
+    registrySyncPromise = Promise.resolve(invoke("get_provider_registry"))
+      .then(list => {
+        applyProviderRegistry(list);
+        return activeProviders;
+      })
+      .catch(() => activeProviders);
+    return registrySyncPromise;
+  }
+
   // 16 个高区分度、色相交错的模型调色板（避免相邻颜色过于接近）
   const MODEL_PALETTE_DARK = Object.freeze([
     "#5B9BFF",
@@ -556,5 +736,17 @@
     formatMoney,
     VENDOR_ORDER,
     classifyModelVendor,
+    DEFAULT_PROVIDERS,
+    getProviders,
+    getProvider,
+    listProviders,
+    providerLabel,
+    providerShort,
+    providerColorVar,
+    providerHasInsights,
+    providerConfigKey,
+    isValidSource,
+    isValidInsightsPool,
+    syncProviderRegistry,
   });
 })();

@@ -1,8 +1,10 @@
 /* ==================== Tab 1: 任务关系流（AG + WB 统一三栏框架） ==================== */
 const sourceMarks = {
-  codex:["CODEX","Codex","--c-codex"], gem:["GEM","Gemini Web","--c-gem-web"],
-  ag_gem:["AGY","Antigravity · Gemini","--c-gem"], ag_cg:["AGY","Antigravity · Claude","--c-cg"],
-  wb:["WB","WorkBuddy","--c-wb"]
+  codex:["CODEX", window.LQCommon?.providerLabel?.("codex", "Codex") || "Codex", "--c-codex"],
+  gem:["GEM", window.LQCommon?.providerLabel?.("gem", "Gemini Web") || "Gemini Web", "--c-gem-web"],
+  ag_gem:["AGY", "Antigravity · Gemini", "--c-gem"],
+  ag_cg:["AGY", "Antigravity · Claude", "--c-cg"],
+  wb:["WB", window.LQCommon?.providerLabel?.("wb", "WorkBuddy") || "WorkBuddy", "--c-wb"]
 };
 function sourceBadge(s) {
   if (activePool!=="all") return "";

@@ -362,3 +362,8 @@ pub(crate) fn set_sparkline_window(
     Ok(snap)
 }
 
+#[tauri::command]
+pub(crate) fn get_provider_registry() -> &'static [providers::registry::ProviderDescriptor] {
+    providers::registry::all()
+}
+

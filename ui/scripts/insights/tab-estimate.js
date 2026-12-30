@@ -1,7 +1,7 @@
 /* ==================== Tab 3: 额度预估（insights-tab-estimate.js） ==================== */
 let wbEstSubTab = "rates";
 const CAP_POOL_META = {
-  codex: { name:"Codex", short:"Codex", color:"var(--c-codex)" },
+  codex: { name: window.LQCommon?.providerShort?.("codex", "Codex") || "Codex", short: "Codex", color: "var(--c-codex)" },
   ag_gem: { name: "AGY·Gemini", short: "AGY·Gem", color: "var(--c-gem)" },
   ag_cg: { name: "AGY·Claude", short: "AGY·Claude", color: "var(--c-cg)" },
 };

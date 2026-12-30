@@ -1,10 +1,11 @@
 // 平台入口只负责导航和展示，额度、登录与明细沿用现有命令。
+const providerMeta = id => window.LQCommon?.getProvider?.(id) || null;
 const PLATFORMS = {
-  gem: { name: "Gemini Web", toggle: "swGem", config: "show_gemini", channel: "gemini" },
+  gem: { name: providerMeta("gem")?.display_name || "Gemini Web", toggle: "swGem", config: "show_gemini", channel: "gemini" },
   agy: { name: "Antigravity", toggle: "swAgy", channel: "agy", color: "aggem" },
-  studio: { name: "AI Studio", toggle: "swStudio", config: "show_studio", channel: "studio" },
-  codex: { name: "Codex", toggle: "swCodex", config: "show_codex", channel: "codex" },
-  wb: { name: "WorkBuddy", toggle: "swWorkbuddy", config: "show_workbuddy" },
+  studio: { name: providerMeta("studio")?.display_name || "AI Studio", toggle: "swStudio", config: "show_studio", channel: "studio" },
+  codex: { name: providerMeta("codex")?.display_name || "Codex", toggle: "swCodex", config: "show_codex", channel: "codex" },
+  wb: { name: providerMeta("wb")?.display_name || "WorkBuddy", toggle: "swWorkbuddy", config: "show_workbuddy" },
 };
 const sourceEl = id => document.getElementById(id);
 let sourcePage = "";

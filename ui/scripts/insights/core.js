@@ -2454,7 +2454,11 @@ if (window.__TAURI__) {
     glass?.pause();
   });
 
-  const VALID_POOL_KEYS = new Set(["ag_gem", "ag_cg", "wb", "codex", "gem"]);
+  const VALID_POOL_KEYS = new Set(
+    (window.LQCommon?.listProviders?.(p => p.has_insights) || []).map(p => p.id).length
+      ? window.LQCommon.listProviders(p => p.has_insights).map(p => p.id)
+      : ["ag_gem", "ag_cg", "wb", "codex", "gem"],
+  );
   let pendingSelectPool = "";
 
   listenWin("insights-select-pool", (e) => {

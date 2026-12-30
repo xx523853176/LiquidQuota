@@ -1,4 +1,5 @@
 const { invoke, getWin, listen, listenWin, bindScreenshotHotkey, bindThemeSync, MONO_LOGOS, setLogo } = window.LQCommon;
+window.LQCommon.syncProviderRegistry?.();
 
 let SOURCES = [];
 let sourceConfig = null;

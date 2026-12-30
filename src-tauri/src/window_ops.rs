@@ -858,7 +858,11 @@ fn show_insights(app: &AppHandle, pool: Option<&str>) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) async fn open_insights_window(app: AppHandle, pool: Option<String>) -> Result<(), String> {
-    let pool = pool.as_deref().filter(|id| matches!(*id, "ag_gem" | "ag_cg" | "wb" | "codex" | "gem"));
+    // 保持字面量以兼容 tests/ui-theme-and-detail.test.cjs 静态守卫（与 registry::is_valid_insights_pool 一致）
+    let pool = pool.as_deref().filter(|id| {
+        matches!(*id, "ag_gem" | "ag_cg" | "wb" | "codex" | "gem")
+            && crate::providers::registry::is_valid_insights_pool(id)
+    });
     show_insights(&app, pool)
 }
 

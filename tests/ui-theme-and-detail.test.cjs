@@ -687,4 +687,17 @@ describe("7. 后端优化静态守卫", () => {
       `pricing/ 生产代码不应删除 price_history/:\n  ${dangerous.join("\n  ")}`,
     );
   });
+
+  it("前后端 Provider 注册表（registry.rs 与 common.js）ID 集合与顺序 100% 一致", () => {
+    const rs = readText("src-tauri/src/providers/registry.rs");
+    const js = readText("ui/scripts/common.js");
+    const rsBlock = rs.match(/pub const PROVIDERS:[\s\S]*?\n\];/);
+    assert.ok(rsBlock, "未找到 registry.rs 中的 PROVIDERS 常量");
+    const rsIds = [...rsBlock[0].matchAll(/id:\s*"([^"]+)"/g)].map(m => m[1]);
+    const jsBlock = js.match(/const DEFAULT_PROVIDERS = Object\.freeze\(\[[\s\S]*?\]\);/);
+    assert.ok(jsBlock, "未找到 common.js 中的 DEFAULT_PROVIDERS 常量");
+    const jsIds = [...jsBlock[0].matchAll(/id:\s*"([^"]+)"/g)].map(m => m[1]);
+    assert.equal(rsIds.length, 6, `registry.rs 应包含 6 个源，实际 ${rsIds.join(",")}`);
+    assert.deepEqual(jsIds, rsIds, `前后端 Provider ID 顺序或集合不一致: rs=${rsIds.join(",")} js=${jsIds.join(",")}`);
+  });
 });
