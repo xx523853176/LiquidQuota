@@ -1,11 +1,8 @@
-//! Read-only CLI queries. No shell, interactive prompts, or logging of account payloads.
-use super::google_web::{agy_cache_from_rows, now_unix_secs, parse_any_ts};
-use crate::config::{AgyCache, AppConfig};
-use serde_json::{json, Value};
+//! Generic read-only CLI runner & executable locator. No shell, interactive prompts, or platform-specific parsing.
 use std::{
     collections::HashSet,
     env,
-    io::{BufReader, Read},
+    io::BufReader,
     path::{Path, PathBuf},
     process::{ChildStdin, ChildStdout, Command, Stdio},
     time::Duration,
@@ -152,7 +149,11 @@ fn resolve_custom_path(name: &str, custom_path: &str) -> Result<PathBuf, &'stati
     }
 }
 
-fn executable(name: &str, custom_path: Option<&str>) -> Result<PathBuf, &'static str> {
+fn executable(
+    name: &str,
+    custom_path: Option<&str>,
+    extra_candidates: &[PathBuf],
+) -> Result<PathBuf, &'static str> {
     // L1: Optional explicit user path (strict validation, never silently ignored).
     if let Some(custom) = custom_path.map(str::trim).filter(|s| !s.is_empty()) {
         return resolve_custom_path(name, custom);
@@ -205,76 +206,23 @@ fn executable(name: &str, custom_path: Option<&str>) -> Result<PathBuf, &'static
         }
     }
 
-    // L4: Microsoft Store Appx fallback for Codex desktop bundle.
-    #[cfg(windows)]
-    if name == "codex" {
-        if let Some(exe) = desktop_codex() {
-            return Ok(exe);
+    // L4: Optional platform-supplied fallback executable paths.
+    for exe in extra_candidates {
+        if exe.is_file() {
+            return Ok(exe.clone());
         }
     }
     Err("未找到官方 CLI")
-}
-
-// The Microsoft Store edition bundles its CLI outside the desktop shell's PATH.
-#[cfg(windows)]
-fn desktop_codex() -> Option<PathBuf> {
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Storage::Packaging::Appx::{
-        GetPackagePathByFullName, GetPackagesByPackageFamily,
-    };
-    let family: Vec<_> = "OpenAI.Codex_2p2nqsd0c76g0\0".encode_utf16().collect();
-    let (mut count, mut len) = (0, 0);
-    // SAFETY: query the required sizes first, then keep the UTF-16 buffer alive
-    // for the entire lifetime of the name pointers returned by Windows.
-    unsafe {
-        GetPackagesByPackageFamily(
-            family.as_ptr(),
-            &mut count,
-            null_mut(),
-            &mut len,
-            null_mut(),
-        );
-        if count == 0 || len == 0 {
-            return None;
-        }
-        let mut names = vec![null_mut(); count as usize];
-        let mut buf = vec![0u16; len as usize];
-        if GetPackagesByPackageFamily(
-            family.as_ptr(),
-            &mut count,
-            names.as_mut_ptr(),
-            &mut len,
-            buf.as_mut_ptr(),
-        ) != 0
-        {
-            return None;
-        }
-        for name in names.into_iter().take(count as usize) {
-            let mut size = 0;
-            GetPackagePathByFullName(name, &mut size, null_mut());
-            if size == 0 {
-                continue;
-            }
-            let mut path = vec![0u16; size as usize];
-            if GetPackagePathByFullName(name, &mut size, path.as_mut_ptr()) == 0 {
-                let root = PathBuf::from(String::from_utf16_lossy(&path[..size as usize - 1]));
-                let exe = root.join("app/resources/codex.exe");
-                if exe.is_file() {
-                    return Some(exe);
-                }
-            }
-        }
-    }
-    None
 }
 
 pub(super) async fn query<T: Send + 'static>(
     name: &'static str,
     custom_path: Option<&str>,
     args: &[&str],
+    extra_candidates: &[PathBuf],
     read: impl FnOnce(ChildStdin, BufReader<ChildStdout>) -> Query<T> + Send + 'static,
 ) -> Query<T> {
-    let path = executable(name, custom_path)?;
+    let path = executable(name, custom_path, extra_candidates)?;
     let mut cmd = Command::new(path);
     #[cfg(windows)]
     {
@@ -303,79 +251,9 @@ pub(super) async fn query<T: Send + 'static>(
         .map_err(|_| "官方 CLI 读取失败")?
 }
 
-fn agy_summary(data: &Value, cfg: &AppConfig) -> Option<AgyCache> {
-    if data["status"] != "SUCCESS" || data["command"]["name"] != "usage" {
-        return None;
-    }
-    let mut rows = Vec::new();
-    for group in data.pointer("/command/data/groups")?.as_array()? {
-        for bucket in group["buckets"].as_array()? {
-            let Some(id) = bucket["id"].as_str() else {
-                continue;
-            };
-            if !matches!(id, "gemini-5h" | "gemini-weekly" | "3p-5h" | "3p-weekly")
-                || bucket["disabled"] == true
-            {
-                continue;
-            }
-            let Some(rem) = bucket["remaining_fraction"].as_f64() else {
-                continue;
-            };
-            if !(0.0..=1.0).contains(&rem) {
-                return None;
-            }
-            let reset = parse_any_ts(&bucket["reset_time"]).filter(|&t| t > 0.0);
-            // Normalize into the existing quota row format for identical precision and thresholds.
-            rows.push(json!([id, null, null, rem, null, reset]));
-        }
-    }
-    let mut a = agy_cache_from_rows(&Value::Array(rows))?;
-    if (cfg.show_ag_gemini && (a.gem_cur_pct.is_none() || a.gem_wk_pct.is_none()))
-        || (cfg.show_ag_cg && (a.cg_cur_pct.is_none() || a.cg_wk_pct.is_none()))
-    {
-        return None;
-    }
-    a.mode = "cli".into();
-    a.updated_at = now_unix_secs();
-    Some(a)
-}
-
-pub(super) async fn agy(cfg: &AppConfig, prev: &AgyCache) -> Query<AgyCache> {
-    let custom = Some(cfg.agy_cli_path.as_str()).filter(|s| !s.trim().is_empty());
-    let data = query("agy", custom, &["usage", "--json"], |stdin, stdout| {
-        drop(stdin);
-        serde_json::from_reader(stdout.take(1024 * 1024))
-            .map_err(|_| "CLI 未返回用量，请检查版本和登录状态")
-    })
-    .await?;
-    let mut a = agy_summary(&data, cfg).ok_or("CLI 额度不完整或账号不支持")?;
-    a.plan.clone_from(&prev.plan);
-    a.gem_models.clone_from(&prev.gem_models);
-    a.cg_models.clone_from(&prev.cg_models);
-    Ok(a)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn usage_requires_enabled_pools_and_handles_empty_or_missing_windows() {
-        let mut cfg = AppConfig::default();
-        cfg.show_ag_cg = false;
-        let data = json!({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
-            {"id":"gemini-5h","remaining_fraction":0,"reset_time":"2027-01-01T00:00:00Z"},
-            {"id":"gemini-weekly","remaining_fraction":0.75},
-            {"id":"3p-5h","remaining_amount":10}
-        ]}]}}});
-        let a = agy_summary(&data, &cfg).unwrap();
-        assert!(a.gem_cur_exhausted && a.gem_cur_reset_ts.is_some());
-        assert_eq!(a.gem_wk_pct, Some(25.0));
-        assert!(a.gem_wk_reset_ts.is_none());
-        cfg.show_ag_cg = true;
-        assert!(agy_summary(&data, &cfg).is_none());
-        assert!(agy_summary(&json!({"status":"ERROR"}), &cfg).is_none());
-    }
 
     #[test]
     fn custom_path_validates_exe_and_dir_strictly() {
@@ -388,23 +266,23 @@ mod tests {
         std::fs::write(&bad_exe, b"stub").unwrap();
 
         assert_eq!(
-            executable("agy", Some(agy_exe.to_str().unwrap())).unwrap(),
+            executable("agy", Some(agy_exe.to_str().unwrap()), &[]).unwrap(),
             agy_exe
         );
         assert_eq!(
-            executable("agy", Some(dir.to_str().unwrap())).unwrap(),
+            executable("agy", Some(dir.to_str().unwrap()), &[]).unwrap(),
             agy_exe
         );
         assert_eq!(
-            executable("agy", Some(bad_exe.to_str().unwrap())).unwrap_err(),
+            executable("agy", Some(bad_exe.to_str().unwrap()), &[]).unwrap_err(),
             INVALID_CUSTOM_PATH
         );
         assert_eq!(
-            executable("agy", Some(dir.join("missing.exe").to_str().unwrap())).unwrap_err(),
+            executable("agy", Some(dir.join("missing.exe").to_str().unwrap()), &[]).unwrap_err(),
             INVALID_CUSTOM_PATH
         );
         // Empty custom path falls through to auto-detection (no custom error).
-        if let Err(err) = executable("agy", Some("   ")) {
+        if let Err(err) = executable("agy", Some("   "), &[]) {
             assert_ne!(err, INVALID_CUSTOM_PATH);
         }
         let _ = std::fs::remove_dir_all(&dir);

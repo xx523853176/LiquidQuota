@@ -2,6 +2,7 @@ mod calibration;
 pub(crate) use crate::quota_log::forecast::solver::{
     assess_fees, estimate_trimmed_pool_cap, PoolCapSample,
 };
+pub(crate) mod cli;
 mod insights;
 pub(crate) mod joint;
 pub(crate) mod proc_tree;

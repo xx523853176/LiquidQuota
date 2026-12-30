@@ -723,6 +723,15 @@ describe("7. 后端优化静态守卫", () => {
     assert.match(pricingModal, /function updateRatesAttentionBadge\s*\(/);
   });
 
+  it("providers/cli.rs 生产代码保持纯通用底座，禁止引用具体平台业务模块或缓存", () => {
+    const raw = readText("src-tauri/src/providers/cli.rs");
+    const prod = raw.split("#[cfg(test)]")[0];
+    // 剔除字符串字面量，仅检查代码/导入/类型引用（允许路径常量如 ".antigravity/bin"）
+    const codeOnly = prod.replace(/"(?:\\.|[^"\\])*"/g, '""');
+    const hit = codeOnly.match(/\b(AgyCache|CodexCache|google_web|workbuddy|antigravity)\b/);
+    assert.equal(hit, null, `providers/cli.rs 生产代码不应耦合具体平台符号: ${hit && hit[0]}`);
+  });
+
   it("docs/源码结构导航.md 与 src-tauri/src/、ui/ 实际源码文件双向一致（无遗漏、无死路径）", () => {
     const mapText = readText("docs/源码结构导航.md");
     const walk = (relDir, exts) => {
@@ -754,6 +763,29 @@ describe("7. 后端优化静态守卫", () => {
       staleInDoc,
       [],
       `docs/源码结构导航.md 存在已删除或拼写错误的死路径:\n  ${staleInDoc.join("\n  ")}`,
+    );
+  });
+
+  it("Cargo.toml、tauri.conf.json 与 Cargo.lock 三处版本号完全一致", () => {
+    const cargoToml = readText("src-tauri/Cargo.toml");
+    const tomlMatch = cargoToml.match(/\[package\][\s\S]*?\bversion\s*=\s*"([^"]+)"/);
+    assert.ok(tomlMatch, "未在 src-tauri/Cargo.toml 中找到 package.version");
+    const tomlVer = tomlMatch[1];
+
+    const tauriConf = JSON.parse(readText("src-tauri/tauri.conf.json"));
+    assert.equal(
+      tauriConf.version,
+      tomlVer,
+      `tauri.conf.json (${tauriConf.version}) 与 Cargo.toml (${tomlVer}) 版本号不一致`,
+    );
+
+    const cargoLock = readText("src-tauri/Cargo.lock");
+    const lockMatch = cargoLock.match(/\[\[package\]\]\s*\r?\nname\s*=\s*"liquid_quota"\s*\r?\nversion\s*=\s*"([^"]+)"/);
+    assert.ok(lockMatch, "未在 src-tauri/Cargo.lock 中找到 liquid_quota 版本号");
+    assert.equal(
+      lockMatch[1],
+      tomlVer,
+      `Cargo.lock (${lockMatch[1]}) 与 Cargo.toml (${tomlVer}) 版本号不一致`,
     );
   });
 });

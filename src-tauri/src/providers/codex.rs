@@ -2,10 +2,9 @@
 pub(crate) mod local;
 pub(crate) mod valuation;
 
-use super::{
-    cli::{query, Query},
-    google_web::{format_reset_ts, now_unix_secs, parse_any_ts},
-};
+use super::cli::{query, Query};
+use crate::util::{format_reset_ts, now_unix_secs, parse_any_ts};
+use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -213,13 +212,76 @@ fn read_quota(mut input: impl Write, output: impl BufRead, mut stage: impl FnMut
     Ok(cache)
 }
 
+// The Microsoft Store edition bundles its CLI outside the desktop shell's PATH.
+#[cfg(windows)]
+fn desktop_codex() -> Option<PathBuf> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::Packaging::Appx::{
+        GetPackagePathByFullName, GetPackagesByPackageFamily,
+    };
+    let family: Vec<_> = "OpenAI.Codex_2p2nqsd0c76g0\0".encode_utf16().collect();
+    let (mut count, mut len) = (0, 0);
+    // SAFETY: query the required sizes first, then keep the UTF-16 buffer alive
+    // for the entire lifetime of the name pointers returned by Windows.
+    unsafe {
+        GetPackagesByPackageFamily(
+            family.as_ptr(),
+            &mut count,
+            null_mut(),
+            &mut len,
+            null_mut(),
+        );
+        if count == 0 || len == 0 {
+            return None;
+        }
+        let mut names = vec![null_mut(); count as usize];
+        let mut buf = vec![0u16; len as usize];
+        if GetPackagesByPackageFamily(
+            family.as_ptr(),
+            &mut count,
+            names.as_mut_ptr(),
+            &mut len,
+            buf.as_mut_ptr(),
+        ) != 0
+        {
+            return None;
+        }
+        for name in names.into_iter().take(count as usize) {
+            let mut size = 0;
+            GetPackagePathByFullName(name, &mut size, null_mut());
+            if size == 0 {
+                continue;
+            }
+            let mut path = vec![0u16; size as usize];
+            if GetPackagePathByFullName(name, &mut size, path.as_mut_ptr()) == 0 {
+                let root = PathBuf::from(String::from_utf16_lossy(&path[..size as usize - 1]));
+                let exe = root.join("app/resources/codex.exe");
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub async fn fetch(
     custom_path: Option<&str>,
     progress: crate::sync_progress::Reporter,
 ) -> Query<CodexCache> {
-    query("codex", custom_path, &["app-server"], move |input, output| {
-        read_quota(input, output, |stage| progress("codex", stage))
-    }).await
+    let mut extra_candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    if let Some(exe) = desktop_codex() {
+        extra_candidates.push(exe);
+    }
+    query(
+        "codex",
+        custom_path,
+        &["app-server"],
+        &extra_candidates,
+        move |input, output| read_quota(input, output, |stage| progress("codex", stage)),
+    )
+    .await
 }
 
 #[cfg(test)]

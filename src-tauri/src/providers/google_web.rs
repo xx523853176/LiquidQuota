@@ -4,7 +4,7 @@ use crate::config::{
     StudioCache,
 };
 use crate::scheduler::{TARGET_AGY, TARGET_CODEX, TARGET_GEM, TARGET_STUDIO};
-use super::{cli, codex};
+use super::{antigravity, codex};
 use chrono::Local;
 use reqwest::Client;
 use serde_json::Value;
@@ -2121,7 +2121,7 @@ fn apply_codex(
 }
 
 async fn agy_with_web_fallback(
-    cli_result: Option<cli::Query<AgyCache>>,
+    cli_result: Option<antigravity::cli::Query<AgyCache>>,
     web: impl std::future::Future<Output = AttemptOutcome<AgyCache>>,
 ) -> (AttemptOutcome<AgyCache>, String) {
     match cli_result {
@@ -2201,7 +2201,7 @@ pub async fn refresh_direct_subset(
             }
             let cli_result = if cfg.prefer_agy_cli {
                 progress("agy", "查询官方 CLI");
-                Some(cli::agy(cfg, &prev_agy).await)
+                Some(antigravity::cli::agy(cfg, &prev_agy).await)
             } else {
                 None
             };
