@@ -4,10 +4,14 @@
   const dialog = document.createElement("dialog");
   dialog.id="ruleDialog";
   dialog.setAttribute("aria-labelledby","ruleTitle");
-  dialog.innerHTML='<header><strong id="ruleTitle">计算说明</strong><small>LiquidQuota 2.5.0</small><button type="button" aria-label="关闭计算说明" autofocus>关闭</button></header>'+
+  dialog.innerHTML='<header><strong id="ruleTitle">计算说明</strong><small id="ruleVer">LiquidQuota</small><button type="button" aria-label="关闭计算说明" autofocus>关闭</button></header>'+
     '<div class="rule-layout"><nav aria-label="说明章节">'+rules.labels.map((label,i)=>'<button type="button" data-chapter="'+i+'">'+label+'</button>').join("")+
     '</nav><div class="rule-content" tabindex="0">'+rules.html+'</div></div>';
   document.body.append(dialog);
+  window.__TAURI__?.app?.getVersion?.().then((v)=>{
+    const el=dialog.querySelector("#ruleVer");
+    if(el && v) el.textContent="LiquidQuota v"+String(v).replace(/^v/i,"");
+  }).catch(()=>{});
   const sections=Array.from(dialog.querySelectorAll("article"));
   // Keep the maintenance index in the Markdown source, away from the user guide.
   const examples=[
