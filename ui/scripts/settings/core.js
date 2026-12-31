@@ -62,7 +62,7 @@ const glass = window.LiquidGlass.create({
   enableSpringEar: false,
   autoStart: false,
   getModeInt: () => 0,
-  shouldStartDrag: (e) => !e.target.closest(".tab-btn, .mat-btn, .title-text, button, input, select, label, .switch, .slider, .pill-toggle"),
+  shouldStartDrag: (e) => !e.target.closest(".tab-btn, .mat-btn, .title-text, .update-notes, button, input, select, label, .switch, .slider, .pill-toggle"),
 });
 
 function switchSettingsTab(target) {
@@ -1228,6 +1228,19 @@ function fmtBytesMB(bytes) {
 }
 
 let updateConfirmOpen = false;
+let updateActionError = "";
+
+function formatShortUpdateError(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "更新失败，请重试";
+  if (/已取消下载/.test(s)) return "";
+  if (/timed out|超时/i.test(s)) return "下载超时，请重试";
+  if (/校验|sha-?256/i.test(s)) return "安装包校验失败";
+  if (/权限|写入|只读/i.test(s)) return "目录无写入权限";
+  if (/下载中断|连接|dns|network|http|connect|send/i.test(s)) return "下载失败，请检查网络";
+  if (/白名单/.test(s)) return "下载地址校验未通过";
+  return s.length > 18 ? `${s.slice(0, 17)}…` : s;
+}
 
 function syncUpdateSubpanels(status) {
   const actionsEl = document.getElementById("updateActions");
@@ -1269,7 +1282,6 @@ function renderUpdateUI(status) {
   const pubEl = document.getElementById("updatePublishedAt");
   const notesEl = document.getElementById("updateNotes");
   const warnEl = document.getElementById("updateWarnText");
-  const errEl = document.getElementById("updateErrorText");
   const startBtn = document.getElementById("btnStartUpdate");
   const snoozeBtn = document.getElementById("btnSnoozeUpdate");
   const ignoreBtn = document.getElementById("btnIgnoreUpdate");
@@ -1279,10 +1291,8 @@ function renderUpdateUI(status) {
   const latest = status.latest_version ? String(status.latest_version).replace(/^v/i, "") : "";
   if (verPill && cur) verPill.textContent = `v${cur}`;
 
-  if (errEl) {
-    errEl.hidden = !status.error;
-    errEl.textContent = status.error || "";
-  }
+  statusEl.classList.remove("is-err");
+  statusEl.title = "";
 
   if (status.has_update && latest) {
     statusEl.textContent = status.ignored
@@ -1292,7 +1302,18 @@ function renderUpdateUI(status) {
         : `发现 v${latest}`;
     if (detailsEl) detailsEl.hidden = false;
     if (newBadgeEl) newBadgeEl.textContent = `新版本 v${latest}`;
-    if (pubEl) pubEl.textContent = status.published_at ? String(status.published_at).slice(0, 10) : "";
+    if (pubEl) {
+      const errRaw = updateActionError || status.error || "";
+      if (errRaw) {
+        pubEl.textContent = formatShortUpdateError(errRaw);
+        pubEl.title = errRaw;
+        pubEl.classList.add("is-err");
+      } else {
+        pubEl.textContent = status.published_at ? String(status.published_at).slice(0, 10) : "";
+        pubEl.title = "";
+        pubEl.classList.remove("is-err");
+      }
+    }
     if (notesEl) {
       notesEl.hidden = !status.release_notes;
       notesEl.textContent = status.release_notes || "";
@@ -1319,7 +1340,11 @@ function renderUpdateUI(status) {
     }
   } else {
     if (detailsEl) detailsEl.hidden = true;
-    if (status.post_updated) {
+    if (status.error) {
+      statusEl.textContent = "检查失败";
+      statusEl.title = status.error;
+      statusEl.classList.add("is-err");
+    } else if (status.post_updated) {
       statusEl.textContent = "已更新";
     } else if (status.checked_at > 0) {
       statusEl.textContent = "已是最新";
@@ -1332,21 +1357,31 @@ function renderUpdateUI(status) {
 
 document.getElementById("btnCheckUpdate")?.addEventListener("click", async () => {
   if (!window.__TAURI__) return;
+  updateActionError = "";
   const btn = document.getElementById("btnCheckUpdate");
   const statusEl = document.getElementById("updateStatusText");
   if (btn) btn.disabled = true;
-  if (statusEl) statusEl.textContent = "检查中…";
+  if (statusEl) {
+    statusEl.classList.remove("is-err");
+    statusEl.title = "";
+    statusEl.textContent = "检查中…";
+  }
   try {
     const res = await invoke("check_update", { manual: true });
     renderUpdateUI(res);
   } catch (e) {
-    if (statusEl) statusEl.textContent = "检查失败";
+    if (statusEl) {
+      statusEl.textContent = "检查失败";
+      statusEl.title = String(e || "");
+      statusEl.classList.add("is-err");
+    }
   } finally {
     if (btn) btn.disabled = false;
   }
 });
 
 document.getElementById("btnStartUpdate")?.addEventListener("click", () => {
+  updateActionError = "";
   updateConfirmOpen = true;
   syncUpdateSubpanels(latestUpdateStatus);
 });
@@ -1360,10 +1395,9 @@ document.getElementById("btnConfirmUpdate")?.addEventListener("click", async () 
   if (!window.__TAURI__ || updateDownloading) return;
   updateDownloading = true;
   updateConfirmOpen = false;
-  const errEl = document.getElementById("updateErrorText");
+  updateActionError = "";
   const fill = document.getElementById("updateProgFill");
   const txt = document.getElementById("updateProgText");
-  if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
   if (fill) fill.style.width = "0%";
   if (txt) txt.textContent = "正在准备下载…";
   syncUpdateSubpanels(latestUpdateStatus);
@@ -1371,9 +1405,10 @@ document.getElementById("btnConfirmUpdate")?.addEventListener("click", async () 
     await invoke("download_and_apply_update");
   } catch (err) {
     updateDownloading = false;
-    if (errEl) {
-      errEl.hidden = false;
-      errEl.textContent = String(err || "更新失败");
+    const raw = String(err || "更新失败");
+    if (!/已取消下载/.test(raw)) {
+      updateActionError = raw;
+      showSettingToast(formatShortUpdateError(raw), "err");
     }
     renderUpdateUI(latestUpdateStatus);
   }

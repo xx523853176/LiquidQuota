@@ -1395,6 +1395,9 @@
     text-overflow: ellipsis;
     min-width: 0;
   }
+  .update-state-txt.is-err {
+    color: #EF4444;
+  }
   .update-check-btn {
     flex: 0 0 auto;
     width: auto;
@@ -1424,11 +1427,22 @@
     justify-content: space-between;
     gap: 8px;
   }
+  .update-ver-right {
+    text-align: right;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .update-ver-right.is-err {
+    color: #EF4444;
+  }
   .update-new-badge {
     font-family: var(--mono-font);
     font-size: 11px;
     font-weight: 600;
     color: var(--c-ok-green);
+    flex-shrink: 0;
   }
   .update-notes {
     font-size: 11px;
@@ -1438,10 +1452,25 @@
     border: 1px solid var(--tile-bd);
     border-radius: 8px;
     padding: 7px 9px;
-    max-height: 88px;
+    max-height: 116px;
     overflow-y: auto;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .update-notes::-webkit-scrollbar {
+    width: 4px;
+  }
+  .update-notes::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .update-notes::-webkit-scrollbar-thumb {
+    background: var(--tile-bd);
+    border-radius: 999px;
+  }
+  .update-notes::-webkit-scrollbar-thumb:hover {
+    background: var(--text-3);
   }
   .update-actions {
     display: flex;
