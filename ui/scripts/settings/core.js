@@ -1343,10 +1343,10 @@ function renderUpdateUI(status) {
       statusEl.textContent = "检查失败";
       statusEl.title = status.error;
       statusEl.classList.add("is-err");
-    } else if (status.post_updated) {
-      statusEl.textContent = "已更新";
     } else if (status.checked_at > 0) {
       statusEl.textContent = "已是最新";
+    } else if (status.post_updated) {
+      statusEl.textContent = "已更新";
     } else {
       statusEl.textContent = "";
     }
