@@ -1437,40 +1437,36 @@
   .update-ver-right.is-err {
     color: #EF4444;
   }
-  .update-new-badge {
+  .update-new-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: none;
+    background: transparent;
     font-family: var(--mono-font);
     font-size: 11px;
     font-weight: 600;
     color: var(--c-ok-green);
+    cursor: pointer;
+    white-space: nowrap;
     flex-shrink: 0;
+    transition: opacity 0.15s ease;
   }
-  .update-notes {
-    font-size: 11px;
-    line-height: 1.5;
-    color: var(--text-2);
-    background: var(--tile-bg);
-    border: 1px solid var(--tile-bd);
-    border-radius: 8px;
-    padding: 7px 9px;
-    max-height: 116px;
-    overflow-y: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: text;
-    -webkit-user-select: text;
+  .update-new-link span {
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
   }
-  .update-notes::-webkit-scrollbar {
-    width: 4px;
+  .update-new-link:hover {
+    opacity: 0.8;
   }
-  .update-notes::-webkit-scrollbar-track {
-    background: transparent;
+  .update-new-link:hover span {
+    text-decoration-color: currentColor;
   }
-  .update-notes::-webkit-scrollbar-thumb {
-    background: var(--tile-bd);
-    border-radius: 999px;
-  }
-  .update-notes::-webkit-scrollbar-thumb:hover {
-    background: var(--text-3);
+  .update-new-link svg {
+    opacity: 0.8;
+    flex-shrink: 0;
   }
   .update-actions {
     display: flex;

@@ -62,7 +62,7 @@ const glass = window.LiquidGlass.create({
   enableSpringEar: false,
   autoStart: false,
   getModeInt: () => 0,
-  shouldStartDrag: (e) => !e.target.closest(".tab-btn, .mat-btn, .title-text, .update-notes, button, input, select, label, .switch, .slider, .pill-toggle"),
+  shouldStartDrag: (e) => !e.target.closest(".tab-btn, .mat-btn, .title-text, button, input, select, label, .switch, .slider, .pill-toggle"),
 });
 
 function switchSettingsTab(target) {
@@ -1279,8 +1279,8 @@ function renderUpdateUI(status) {
   const statusEl = document.getElementById("updateStatusText");
   const detailsEl = document.getElementById("updateDetails");
   const newBadgeEl = document.getElementById("updateNewBadge");
+  const releaseBtn = document.getElementById("btnOpenReleasePage");
   const pubEl = document.getElementById("updatePublishedAt");
-  const notesEl = document.getElementById("updateNotes");
   const warnEl = document.getElementById("updateWarnText");
   const startBtn = document.getElementById("btnStartUpdate");
   const snoozeBtn = document.getElementById("btnSnoozeUpdate");
@@ -1302,6 +1302,7 @@ function renderUpdateUI(status) {
         : `发现 v${latest}`;
     if (detailsEl) detailsEl.hidden = false;
     if (newBadgeEl) newBadgeEl.textContent = `新版本 v${latest}`;
+    if (releaseBtn) releaseBtn.title = `在 GitHub 查看 v${latest} 更新说明`;
     if (pubEl) {
       const errRaw = updateActionError || status.error || "";
       if (errRaw) {
@@ -1309,18 +1310,14 @@ function renderUpdateUI(status) {
         pubEl.title = errRaw;
         pubEl.classList.add("is-err");
       } else {
-        pubEl.textContent = status.published_at ? String(status.published_at).slice(0, 10) : "";
+        pubEl.textContent = "";
         pubEl.title = "";
         pubEl.classList.remove("is-err");
       }
     }
-    if (notesEl) {
-      notesEl.hidden = !status.release_notes;
-      notesEl.textContent = status.release_notes || "";
-    }
     if (warnEl) {
       warnEl.hidden = Boolean(status.can_auto_update);
-      warnEl.textContent = status.can_auto_update ? "" : (status.cannot_update_reason || "请点击上方项目链接前往发布页下载");
+      warnEl.textContent = status.can_auto_update ? "" : (status.cannot_update_reason || "请点击上方版本链接前往发布页下载");
     }
     if (startBtn) {
       startBtn.hidden = !status.can_auto_update;
@@ -1433,8 +1430,14 @@ document.getElementById("btnIgnoreUpdate")?.addEventListener("click", async () =
   if (res) renderUpdateUI(res);
 });
 
+document.getElementById("btnOpenRepoPage")?.addEventListener("click", () => {
+  if (window.__TAURI__) {
+    invoke("open_external_url", { url: "https://github.com/xx523853176/LiquidQuota" }).catch(() => {});
+  }
+});
+
 document.getElementById("btnOpenReleasePage")?.addEventListener("click", () => {
-  const url = latestUpdateStatus?.release_url || "https://github.com/xx523853176/LiquidQuota/releases";
+  const url = latestUpdateStatus?.release_url || "https://github.com/xx523853176/LiquidQuota/releases/latest";
   if (window.__TAURI__) {
     invoke("open_external_url", { url }).catch(() => {});
   }

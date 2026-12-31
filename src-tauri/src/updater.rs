@@ -14,12 +14,10 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) const REPO_SLUG: &str = "xx523853176/LiquidQuota";
-const API_LATEST_URL: &str = "https://api.github.com/repos/xx523853176/LiquidQuota/releases/latest";
 const WEB_LATEST_URL: &str = "https://github.com/xx523853176/LiquidQuota/releases/latest";
 const DOWNLOAD_PREFIX: &str = "https://github.com/xx523853176/LiquidQuota/releases/download/";
 const MIN_EXE_BYTES: u64 = 1_000_000;
 const MAX_EXE_BYTES: u64 = 150_000_000;
-const MAX_NOTES_CHARS: usize = 600;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StartupUpdateFlags {
@@ -226,17 +224,6 @@ pub(crate) fn extract_exe_from_zip(zip_path: &Path, dest: &Path) -> Result<u64, 
     Err("安装包中未找到 LiquidQuota.exe".to_string())
 }
 
-fn truncate_notes(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.chars().count() <= MAX_NOTES_CHARS {
-        trimmed.to_string()
-    } else {
-        let mut out: String = trimmed.chars().take(MAX_NOTES_CHARS).collect();
-        out.push('…');
-        out
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Default)]
 pub(crate) struct UpdateCheckResult {
     pub current_version: String,
@@ -268,7 +255,6 @@ pub(crate) struct UpdateProgressEvent {
 
 pub(crate) struct UpdateState {
     pub last_check: Mutex<Option<UpdateCheckResult>>,
-    pub etag: Mutex<Option<String>>,
     pub snoozed_version: Mutex<Option<String>>,
     pub downloading: AtomicBool,
     pub cancel_flag: Arc<AtomicBool>,
@@ -279,7 +265,6 @@ impl UpdateState {
     pub(crate) fn new(post_updated: bool) -> Self {
         Self {
             last_check: Mutex::new(None),
-            etag: Mutex::new(None),
             snoozed_version: Mutex::new(None),
             downloading: AtomicBool::new(false),
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -353,14 +338,6 @@ fn sync_tray_update_item(app: &AppHandle, state: &Arc<AppState>, res: &UpdateChe
     let _ = app.emit("update-status-changed", res);
 }
 
-fn build_check_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .use_rustls_tls()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("初始化网络客户端失败: {e}"))
-}
-
 fn build_download_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .use_rustls_tls()
@@ -377,7 +354,7 @@ async fn check_via_web_redirect() -> Result<UpdateCheckResult, String> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|e| format!("初始化降级客户端失败: {e}"))?;
+        .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
     let resp = client
         .get(WEB_LATEST_URL)
         .header("User-Agent", format!("LiquidQuota/{}", env!("CARGO_PKG_VERSION")))
@@ -420,8 +397,7 @@ pub(crate) async fn run_check_update(
     state: &Arc<AppState>,
     manual: bool,
 ) -> UpdateCheckResult {
-    let cur_ver = env!("CARGO_PKG_VERSION").to_string();
-    let (ignored_ver, snoozed_ver, prev_res, prev_etag) = {
+    let (ignored_ver, snoozed_ver, prev_res) = {
         let ig = state
             .config
             .lock()
@@ -429,140 +405,10 @@ pub(crate) async fn run_check_update(
             .and_then(|c| c.ignored_update_version.clone());
         let sn = state.update.snoozed_version.lock().ok().and_then(|g| g.clone());
         let pr = state.update.last_check.lock().ok().and_then(|g| g.clone());
-        let et = state.update.etag.lock().ok().and_then(|g| g.clone());
-        (ig, sn, pr, et)
+        (ig, sn, pr)
     };
 
-    let client = match build_check_client() {
-        Ok(c) => c,
-        Err(e) => {
-            let mut r = prev_res.unwrap_or_default();
-            r.error = if manual { Some(e) } else { None };
-            r.checked_at = now_unix_secs();
-            let out = build_result_with_prefs(r, ignored_ver.as_deref(), snoozed_ver.as_deref(), state.update.post_updated);
-            return out;
-        }
-    };
-
-    let mut req = client
-        .get(API_LATEST_URL)
-        .header("User-Agent", format!("LiquidQuota/{cur_ver}"))
-        .header("Accept", "application/vnd.github+json");
-    if let Some(ref etag) = prev_etag {
-        if !etag.is_empty() && !manual {
-            req = req.header("If-None-Match", etag);
-        }
-    }
-
-    let api_outcome = match req.send().await {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            if status == 304 {
-                if let Some(mut cached) = prev_res.clone() {
-                    cached.checked_at = now_unix_secs();
-                    cached.error = None;
-                    let out = build_result_with_prefs(
-                        cached,
-                        ignored_ver.as_deref(),
-                        snoozed_ver.as_deref(),
-                        state.update.post_updated,
-                    );
-                    if let Ok(mut g) = state.update.last_check.lock() {
-                        *g = Some(out.clone());
-                    }
-                    sync_tray_update_item(app, state, &out);
-                    return out;
-                }
-                Err("未命中本地更新缓存".to_string())
-            } else if status == 403 || status == 429 {
-                check_via_web_redirect().await
-            } else if status == 200 {
-                let new_etag = resp
-                    .headers()
-                    .get(reqwest::header::ETAG)
-                    .and_then(|v| v.to_str().ok())
-                    .map(ToString::to_string);
-                match resp.json::<serde_json::Value>().await {
-                    Ok(val) => {
-                        let tag = val
-                            .get("tag_name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let latest_norm = norm_ver(&tag);
-                        let release_url = val
-                            .get("html_url")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(WEB_LATEST_URL)
-                            .to_string();
-                        let release_notes = truncate_notes(
-                            val.get("body").and_then(|v| v.as_str()).unwrap_or(""),
-                        );
-                        let published_at = val
-                            .get("published_at")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-
-                        let mut zip_url = String::new();
-                        let mut sha256_url = String::new();
-                        if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
-                            for a in assets {
-                                let name = a
-                                    .get("name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_ascii_lowercase();
-                                let dl = a
-                                    .get("browser_download_url")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                if name.ends_with("-win64.zip") && zip_url.is_empty() {
-                                    zip_url = dl;
-                                } else if name.ends_with("-win64.zip.sha256")
-                                    && sha256_url.is_empty()
-                                {
-                                    sha256_url = dl;
-                                }
-                            }
-                        }
-                        if zip_url.is_empty() && !tag.is_empty() {
-                            zip_url = format!("{DOWNLOAD_PREFIX}{tag}/LiquidQuota-{tag}-win64.zip");
-                        }
-                        if sha256_url.is_empty() && !zip_url.is_empty() {
-                            sha256_url = format!("{zip_url}.sha256");
-                        }
-                        if let Some(et) = new_etag {
-                            if let Ok(mut g) = state.update.etag.lock() {
-                                *g = Some(et);
-                            }
-                        }
-                        let has_update = is_newer_stable_version(&cur_ver, &latest_norm);
-                        Ok(UpdateCheckResult {
-                            current_version: cur_ver,
-                            latest_version: (!latest_norm.is_empty()).then_some(latest_norm),
-                            has_update,
-                            release_url,
-                            release_notes,
-                            published_at,
-                            zip_url,
-                            sha256_url,
-                            checked_at: now_unix_secs(),
-                            ..Default::default()
-                        })
-                    }
-                    Err(e) => Err(format!("解析更新响应失败: {e}")),
-                }
-            } else {
-                Err(format!("检查更新失败 (HTTP {status})"))
-            }
-        }
-        Err(e) => Err(format!("检查更新网络异常: {e}")),
-    };
-
-    let out = match api_outcome {
+    let out = match check_via_web_redirect().await {
         Ok(res) => build_result_with_prefs(
             res,
             ignored_ver.as_deref(),
