@@ -1235,9 +1235,11 @@ function formatShortUpdateError(raw) {
   if (!s) return "更新失败，请重试";
   if (/已取消下载/.test(s)) return "";
   if (/timed out|超时/i.test(s)) return "下载超时，请重试";
-  if (/校验|sha-?256/i.test(s)) return "安装包校验失败";
+  if (/下载校验文件失败|下载安装包失败|下载中断|error sending|connect|dns|network|tls|ssl|reset|unreachable|refused|eof/i.test(s)) {
+    return "网络连接失败";
+  }
+  if (/校验不匹配|未解析到有效|非有效 Windows 可执行文件|缺少配套/.test(s)) return "安装包校验失败";
   if (/权限|写入|只读/i.test(s)) return "目录无写入权限";
-  if (/下载中断|连接|dns|network|http|connect|send/i.test(s)) return "下载失败，请检查网络";
   if (/白名单/.test(s)) return "下载地址校验未通过";
   return s.length > 18 ? `${s.slice(0, 17)}…` : s;
 }
@@ -1405,7 +1407,6 @@ document.getElementById("btnConfirmUpdate")?.addEventListener("click", async () 
     const raw = String(err || "更新失败");
     if (!/已取消下载/.test(raw)) {
       updateActionError = raw;
-      showSettingToast(formatShortUpdateError(raw), "err");
     }
     renderUpdateUI(latestUpdateStatus);
   }
