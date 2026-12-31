@@ -1446,7 +1446,23 @@
   .update-actions {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
+  }
+  .update-ghost-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-3);
+    font-size: 11px;
+    padding: 4px 7px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .update-ghost-btn:hover {
+    background: var(--tile-hv);
+    color: var(--text-1);
   }
   .update-link-btn {
     border: none;
@@ -1480,6 +1496,7 @@
   .update-confirm-actions {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
   }
   .update-progress {

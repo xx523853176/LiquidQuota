@@ -636,11 +636,8 @@ pub(crate) fn ignore_update_version(
     version: String,
 ) -> Result<UpdateCheckResult, String> {
     let norm = norm_ver(&version);
-    if norm.is_empty() {
-        return Err("版本号不能为空".to_string());
-    }
     if let Ok(mut cfg) = state.config.lock() {
-        cfg.ignored_update_version = Some(norm);
+        cfg.ignored_update_version = if norm.is_empty() { None } else { Some(norm) };
         config::save_config(&state.data_dir, &cfg)?;
     }
     let res = get_update_status(state.clone());
@@ -669,7 +666,7 @@ pub(crate) fn cancel_update_download(state: tauri::State<'_, Arc<AppState>>) {
 }
 
 #[tauri::command]
-pub(crate) fn open_settings_update(
+pub(crate) async fn open_settings_update(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<(), String> {

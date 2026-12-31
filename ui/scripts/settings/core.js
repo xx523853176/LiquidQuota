@@ -1304,9 +1304,19 @@ function renderUpdateUI(status) {
     if (startBtn) {
       startBtn.hidden = !status.can_auto_update;
       startBtn.textContent = "立即更新";
+      startBtn.title = `下载并更新至 v${latest}`;
     }
-    if (snoozeBtn) snoozeBtn.hidden = status.snoozed || status.ignored;
-    if (ignoreBtn) ignoreBtn.hidden = status.ignored;
+    if (snoozeBtn) {
+      snoozeBtn.hidden = status.snoozed || status.ignored;
+      snoozeBtn.title = "仅本次运行隐藏提醒，下次启动后再提醒";
+    }
+    if (ignoreBtn) {
+      ignoreBtn.hidden = false;
+      ignoreBtn.textContent = status.ignored ? "取消忽略" : "忽略此版本";
+      ignoreBtn.title = status.ignored
+        ? `恢复 v${latest} 的更新提醒`
+        : `不再提醒 v${latest}，直到发布更新版本`;
+    }
   } else {
     if (detailsEl) detailsEl.hidden = true;
     if (status.post_updated) {
@@ -1383,7 +1393,8 @@ document.getElementById("btnSnoozeUpdate")?.addEventListener("click", async () =
 document.getElementById("btnIgnoreUpdate")?.addEventListener("click", async () => {
   const ver = latestUpdateStatus?.latest_version;
   if (!window.__TAURI__ || !ver) return;
-  const res = await invoke("ignore_update_version", { version: ver }).catch(() => null);
+  const target = latestUpdateStatus?.ignored ? "" : ver;
+  const res = await invoke("ignore_update_version", { version: target }).catch(() => null);
   if (res) renderUpdateUI(res);
 });
 

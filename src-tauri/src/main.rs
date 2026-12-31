@@ -1158,8 +1158,11 @@ fn main() {
                         state_for_tray
                             .pending_settings_focus_update
                             .store(true, Ordering::SeqCst);
-                        let _ = window_ops::open_settings_window_inner(app);
-                        let _ = app.emit_to("settings", "settings-focus-update", ());
+                        let app_clone = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = window_ops::open_settings_window_inner(&app_clone);
+                            let _ = app_clone.emit_to("settings", "settings-focus-update", ());
+                        });
                     }
                     "tray_exit" => {
                         app.exit(0);
