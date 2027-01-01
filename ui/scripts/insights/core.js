@@ -1173,9 +1173,27 @@ if (window.__TAURI__) {
       if (latestUnified) applyUnifiedRender();
     }
   });
+  let wbDoneExpiryTimer = 0;
+  function scheduleWbDoneExpiry(wbSum) {
+    if (wbDoneExpiryTimer) {
+      clearTimeout(wbDoneExpiryTimer);
+      wbDoneExpiryTimer = 0;
+    }
+    const until = Number(wbSum?.done_until || 0);
+    const delayMs = Math.ceil(until * 1000 - Date.now()) + 150;
+    if (until > 0 && delayMs > 0 && delayMs < 120000) {
+      wbDoneExpiryTimer = setTimeout(() => {
+        wbDoneExpiryTimer = 0;
+        if (!isWindowHidden && (activePool === "wb" || (activePool === "all" && wbTabEnabled))) {
+          applyUnifiedRender();
+        }
+      }, delayMs);
+    }
+  }
   listen("workbuddy-updated", (e) => {
     if (!e.payload) return;
     latestWbSummary = e.payload;
+    scheduleWbDoneExpiry(latestWbSummary);
     if (!isWindowHidden && (activePool === "wb" || (activePool === "all" && wbTabEnabled))) {
       applyUnifiedRender();
     }

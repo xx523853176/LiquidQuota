@@ -204,9 +204,12 @@ function renderFlowTab(d) {
           </div>
         `;
       }
+      const wbCompleted = wbRunCnt === 0 && Number(latestWbSummary?.done_until || 0) > (Date.now() / 1000);
       const wbLiveRowHtml = wbRunCnt > 0
         ? `<div class="pc-live-row"><div class="pc-live-badges"><span class="pc-badge run">${wbRunCnt} 运行</span></div></div>`
-        : "";
+        : wbCompleted
+          ? `<div class="pc-live-row"><div class="pc-live-badges"><span class="pc-badge run">✓ 已完成</span></div></div>`
+          : "";
       return `
         <div class="pool-card ${isAct ? "active" : ""} ${isSpot ? "spotlight" : ""} ${isDim ? "dimmed" : ""}" id="poolCard_wb" data-pool-card="wb">
           <div class="pc-top">

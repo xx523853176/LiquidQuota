@@ -1204,14 +1204,15 @@ function applyWorkStateToDockAndNotch() {
   for (const el of nodes) {
     const sid = el.dataset.srcId;
     const pres = getSourceWorkPresentation(workStateFor(sid,bySource));
+    const lampCls = (sid === "gem" && pres.cls === "work-done") ? "" : pres.cls;
     const src = SOURCES.find(s => s.id === sid);
     const stale = isSourceAuthStale(src);
     // 本地任务和远程额度独立。缓存读数继续淡化，只有空闲时才让同步警告占用灯位。
     el.classList.toggle("is-stale", stale);
     el.classList.toggle("stale-auth", stale && isSourceAuthExpired(src));
-    el.classList.toggle("stale-indicator", stale && !pres.cls);
+    el.classList.toggle("stale-indicator", stale && !lampCls);
     for (const cls of ["work-run", "work-wait", "work-warn", "work-done"]) {
-      el.classList.toggle(cls, pres.cls === cls);
+      el.classList.toggle(cls, lampCls === cls);
     }
     el.title = [stale ? staleSourceTooltip(src) : "", el.dataset.baseTitle, pres.detail, "中键 / Alt+左键：切回窗口"].filter(Boolean).join("\n");
   }
@@ -1459,8 +1460,13 @@ function renderWorkStatusUI() {
 
     pill.style.setProperty("--work-acc", acc);
     if (pres.cls === "work-done") {
-      pill.className = "src-work-pill run done";
-      pill.innerHTML = '<span class="wp-dot done"></span><span class="wp-txt">'+(s.id==="gem"?"活动结束":"已完成")+'</span>';
+      if (s.id === "gem") {
+        pill.className = "src-work-pill done-muted";
+        pill.innerHTML = '<span class="wp-txt">活动结束</span>';
+      } else {
+        pill.className = "src-work-pill run done";
+        pill.innerHTML = '<span class="wp-dot done"></span><span class="wp-txt">已完成</span>';
+      }
     } else if (pres.cls === "work-warn") {
       const secTxt = secs > 0 ? ` ${fmtWorkSecsCompact(secs)}` : "";
       const warnLabel = action || (st === "rate_limited" ? "触发限流" : "响应超时");

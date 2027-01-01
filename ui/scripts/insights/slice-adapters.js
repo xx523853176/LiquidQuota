@@ -411,6 +411,19 @@ function adaptRequestSlice(summary, winKey, granKey, source) {
     return b.last_ts - a.last_ts;
   });
 
+  if (
+    source === "wb"
+    && Number(s.done_until || 0) > (Date.now() / 1000)
+    && activeSidSet.size === 0
+    && Number(s.working_sessions || 0) === 0
+  ) {
+    const latestDone = sessions.find((item) => !item.is_active && !item.interrupted);
+    if (latestDone) {
+      latestDone.work_state = "just_done";
+      latestDone.action_label = "已完成";
+    }
+  }
+
   const models = [...modelMap.values()].map((ma) => {
     const den = ma.input_tokens + ma.cache_read_tokens;
     return { ...ma, cache_hit_pct: den > 0 ? (ma.cache_read_tokens / den) * 100 : 0 };

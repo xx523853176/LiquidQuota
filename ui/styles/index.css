@@ -750,6 +750,17 @@
     line-height: 14px;
     transform: translateY(var(--pill-opt-y));
   }
+  .src-work-pill.done-muted {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.18);
+    color: var(--text-2);
+  }
+  body.native-backdrop.native-light .src-work-pill.done-muted,
+  body:not(.native-backdrop).lg-light .src-work-pill.done-muted {
+    background: rgba(15, 23, 42, 0.06);
+    border-color: rgba(15, 23, 42, 0.16);
+    color: var(--text-2);
+  }
   .src-work-pill.run {
     background: rgba(74, 222, 128, 0.12);
     border-color: rgba(74, 222, 128, 0.36);

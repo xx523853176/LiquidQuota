@@ -360,11 +360,16 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
         }
     });
 
-    // 3b2. WorkBuddy 本机只读遥测（事件唤醒 + 250ms 硬节流 + 5s 兜底）
+    // 3b2. WorkBuddy 本机只读遥测（事件唤醒 + 250ms 硬节流 + 5s 兜底 + 消耗防抖定向刷新云端账单）
     let app_wb = app.clone();
     let state_wb = Arc::clone(state);
     tauri::async_runtime::spawn(async move {
         let mut last_sig = String::new();
+        let mut prev_credits: Option<f64> = None;
+        let mut prev_requests: Option<u32> = None;
+        let mut prev_working: u32 = 0;
+        let mut pending_wb_billing_at: Option<Instant> = None;
+        let mut last_wb_billing_sync_at: Option<Instant> = None;
         let mut wb_watcher = crate::fs_watch::FsWakeWatcher::new();
         if let Ok(wb) = state_wb.workbuddy.lock() {
             if let Some(root) = wb.root_dir() {
@@ -374,8 +379,19 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
         }
         let mut last_wb_scan_at = Instant::now() - Duration::from_secs(1);
         loop {
+            let sleep_dur = pending_wb_billing_at
+                .map(|due| {
+                    let cooled_due = last_wb_billing_sync_at
+                        .map(|t| (t + Duration::from_secs(20)).max(due))
+                        .unwrap_or(due);
+                    cooled_due
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_secs(5))
+                })
+                .unwrap_or_else(|| Duration::from_secs(5));
+
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                _ = tokio::time::sleep(sleep_dur) => {}
                 _ = wb_watcher.notified() => {
                     let _ = wb_watcher.take_dirty();
                     let elapsed = last_wb_scan_at.elapsed();
@@ -385,12 +401,13 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
                 }
             }
             last_wb_scan_at = Instant::now();
-            let enabled = state_wb
+            let (enabled, allow_auto_net) = state_wb
                 .config
                 .lock()
-                .map(|c| c.show_workbuddy)
-                .unwrap_or(false);
+                .map(|c| (c.show_workbuddy, c.refresh_seconds != 0))
+                .unwrap_or((false, false));
             if !enabled {
+                pending_wb_billing_at = None;
                 continue;
             }
             let local_wb = Arc::clone(&state_wb);
@@ -410,18 +427,60 @@ pub(crate) fn spawn_core_tasks(app: &AppHandle, state: &Arc<AppState>) {
             .await
             .ok()
             .flatten();
-            let Some((sig, maybe_summary)) = scan_wb else {
-                continue;
-            };
-            if let Some(mut summary) = maybe_summary {
-                let pricing = state_wb
-                    .telemetry
-                    .lock()
-                    .map(|t| t.get_pricing_info())
-                    .unwrap_or_default();
-                workbuddy_telemetry::apply_pricing(&mut summary, &pricing);
-                last_sig = sig;
-                let _ = app_wb.emit("workbuddy-updated", &summary);
+            if let Some((sig, maybe_summary)) = scan_wb {
+                if let Some(mut summary) = maybe_summary {
+                    let pricing = state_wb
+                        .telemetry
+                        .lock()
+                        .map(|t| t.get_pricing_info())
+                        .unwrap_or_default();
+                    workbuddy_telemetry::apply_pricing(&mut summary, &pricing);
+                    last_sig = sig;
+                    let _ = app_wb.emit("workbuddy-updated", &summary);
+
+                    if prev_credits.is_none() {
+                        prev_credits = Some(summary.total_credits);
+                        prev_requests = Some(summary.total_requests);
+                        prev_working = summary.working_sessions;
+                    } else {
+                        let credits_grew =
+                            prev_credits.is_some_and(|p| summary.total_credits > p + 1e-6);
+                        let reqs_grew =
+                            prev_requests.is_some_and(|p| summary.total_requests > p);
+                        let task_finished =
+                            prev_working > 0 && summary.working_sessions < prev_working;
+                        prev_credits = Some(summary.total_credits);
+                        prev_requests = Some(summary.total_requests);
+                        prev_working = summary.working_sessions;
+                        if allow_auto_net && (credits_grew || reqs_grew || task_finished) {
+                            pending_wb_billing_at =
+                                Some(Instant::now() + Duration::from_millis(3500));
+                        }
+                    }
+                }
+            }
+
+            if let Some(due) = pending_wb_billing_at {
+                let now = Instant::now();
+                let cooled_due = last_wb_billing_sync_at
+                    .map(|t| (t + Duration::from_secs(20)).max(due))
+                    .unwrap_or(due);
+                if now >= cooled_due {
+                    pending_wb_billing_at = None;
+                    if allow_auto_net && !state_wb.wb_login_watching.load(Ordering::SeqCst) {
+                        last_wb_billing_sync_at = Some(now);
+                        let app_sync = app_wb.clone();
+                        let state_sync = Arc::clone(&state_wb);
+                        tauri::async_runtime::spawn(async move {
+                            let _ = crate::commands::sync::sync_wb_billing(
+                                &app_sync,
+                                &state_sync,
+                                true,
+                            )
+                            .await;
+                        });
+                    }
+                }
             }
         }
     });
