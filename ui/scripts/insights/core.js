@@ -1242,6 +1242,7 @@ if (window.__TAURI__) {
     }
     if (wbRes.status === "fulfilled" && wbRes.value) {
       latestWbSummary = wbRes.value;
+      scheduleWbDoneExpiry(latestWbSummary);
     }
     if (wbBillRes.status === "fulfilled" && wbBillRes.value) {
       latestWbBilling = wbBillRes.value;

@@ -790,8 +790,20 @@ impl WorkbuddyTelemetry {
             && !latest_sid.is_empty() && !session_meta_map.get(&latest_sid).is_some_and(|s|s.interrupted)
         {
             let session = live_sessions.iter().find(|s|s.id.trim()==latest_sid);
+            let latest_sid_req_ts = self
+                .requests
+                .values()
+                .filter(|r| r.session_id.trim() == latest_sid && r.last_ts_ms > 0)
+                .map(|r| r.last_ts_ms)
+                .max();
             let completed = session.filter(|s|s.status.eq_ignore_ascii_case("completed"))
-                .map(|s|s.last_activity_ms.max(s.updated_ms));
+                .map(|s| {
+                    let ts = s.last_activity_ms.max(s.updated_ms);
+                    match latest_sid_req_ts {
+                        Some(req_ts) => ts.min(req_ts.saturating_add(15_000)),
+                        None => ts,
+                    }
+                });
             let billed = latest_request_entry.filter(|(rid,r)|r.session_id.trim()==latest_sid
                 && self.credits.contains_key(*rid) && session.is_none())
                 .map(|(_,r)|r.last_ts_ms);
